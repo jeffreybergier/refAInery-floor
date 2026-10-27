@@ -92,7 +92,9 @@ run configurations are not reinterpreted using the new input schema.
 
 `availableTools` remains an optional compatibility field. If omitted, the
 orchestrator gets `update_plan`, `spawn_subagent`, and `finish_request`; the
-subagent gets `read`, `write`, `edit`, `bash`, and `finish_task`.
+subagent gets `read`, `write`, `edit`, `bash`, and `finish_task`. Both roles
+also always receive `list_skills` and `read_skill`, including when an explicit
+`availableTools` list omits them. `allowedSkills` controls their accessible data.
 
 Explicit lists must contain unique role-authorized IDs and retain all required
 workflow tools. They can restrict optional tools. For compatibility, production
@@ -110,11 +112,34 @@ types, not scheduling: the orchestrator need not use both or run a tester before
 completion. Tester guidance is not a read-only permission boundary, particularly
 when `bash` is enabled.
 
-The JSON Schema validates structure; the loader enforces role policy. Neither
+The JSON Schema validates structure; the loader enforces role policy. Server
+boot runs this loader before registry initialization or opening the port, and
+run preflight repeats it before accepting a request. Unknown tools, role-forbidden
+tools, and missing required workflow tools are startup errors. Neither
 personality text nor prompt precedence is a security boundary. Tool permissions,
 state transitions, assignment budgets, and workspace isolation remain enforced
 by code. Ambient Pi tools/extensions cannot re-enable denied capabilities.
 See `source/extensions/README.md` for provider-native web capability details.
+
+## Skills
+
+`allowedSkills` is an optional unique array of filenames such as `["review.md"]`.
+Omission and `[]` grant no access. Each filename must refer to a regular file in
+this environment's flat `skills/` directory. Names start with an ASCII letter or
+digit, contain only ASCII letters/digits/dots/underscores/hyphens, end in `.md`,
+and have at most 128 characters. Symlink files and symlink skill directories are
+rejected. Non-Markdown files are ignored; a missing directory means no skills.
+
+Each skill starts with YAML frontmatter containing exactly `name` and
+`description`, both nonblank strings, followed by Markdown. All discovered skill
+files are validated, even when no personality allows them. Missing references
+and malformed frontmatter fail boot and run preflight.
+
+`list_skills({})` returns allowed `{filename, title, description}` entries, using
+`name` as the title. `read_skill({"filename":"review.md"})` returns the complete
+original file, including frontmatter, and rejects unauthorized filenames. The
+handlers only access saved in-memory contents, not files or other tools. Full
+contents and allowlists are frozen with each run; Pi's native skills remain off.
 
 ## Human review and saved runs
 

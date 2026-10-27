@@ -16,7 +16,7 @@ export function validateCheckpoint(value: unknown, previous?: Checkpoint): asser
   if (!checkpoint(value)) throw new Error("Invalid production checkpoint");
   const state = value;
   const allowed = state.configuration.subagentIds;
-  if (state.configuration.toolCatalogVersion === "refainery-tools-v4" && !allowed) {
+  if (["refainery-tools-v4", "refainery-tools-v5"].includes(state.configuration.toolCatalogVersion) && !allowed) {
     throw new Error("Missing frozen subagent allowlist");
   }
   if (allowed) {

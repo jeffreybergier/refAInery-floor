@@ -44,11 +44,24 @@
           "description": "Original harness templates before personality composition; optional for historical checkpoints.",
           "$ref": "#/$defs/agentTextSet"
         },
+        "skills": {
+          "description": "Complete frozen skill files; optional for historical checkpoints.",
+          "type": "array", "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["filename", "title", "description", "content"],
+            "properties": {
+              "filename": { "$ref": "#/$defs/text" },
+              "title": { "$ref": "#/$defs/text" },
+              "description": { "$ref": "#/$defs/text" },
+              "content": { "$ref": "#/$defs/text" }
+            }
+          }
+        },
         "extensions": { "type": "array", "items": {
           "type": "object", "additionalProperties": false, "required": ["name", "code", "sha256"],
-          "properties": { "name": { "enum": ["workflow", "web-search"] }, "code": { "$ref": "#/$defs/text" }, "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
+          "properties": { "name": { "enum": ["workflow", "web-search", "skills"] }, "code": { "$ref": "#/$defs/text" }, "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
         } },
-        "sdkVersion": { "const": "1.4.0" }, "toolCatalogVersion": { "enum": ["refainery-tools-v1", "refainery-tools-v2", "refainery-tools-v3", "refainery-tools-v4"] }
+        "sdkVersion": { "const": "1.4.0" }, "toolCatalogVersion": { "enum": ["refainery-tools-v1", "refainery-tools-v2", "refainery-tools-v3", "refainery-tools-v4", "refainery-tools-v5"] }
       }
     },
     "plan": { "anyOf": [{ "$ref": "#/$defs/markdown" }, { "type": "null" }] },

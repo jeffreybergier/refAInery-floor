@@ -97,6 +97,25 @@ short example above intentionally exhausts before completing a run.
 `--prompt-file request.md` can override the scenario's prompt, but does not make
 the scripted provider understand or dynamically solve that request.
 
+## Configuration-owned skills
+
+Each environment may contain a flat `skills/` directory with one `.md` file per
+skill. Use YAML frontmatter with nonblank `name` and `description` strings, then
+Markdown instructions. In each selected personality's `agents/<id>.json`, set
+`"allowedSkills": ["review.md"]`; omission or `[]` grants no skills. This works
+for both orchestrator and subagent personalities.
+
+The harness automatically provides `list_skills({})` (allowed filename, title
+from `name`, and description) and `read_skill({"filename":"review.md"})` (the
+complete original file including frontmatter). Neither requires `read`, `bash`,
+or worker filesystem access. Pi's native skills remain disabled. Full contents
+and allowlists are frozen into each run's configuration; tool calls use that
+snapshot, not the live config checkout.
+
+Boot and run preflight reject malformed skills, missing allowed files, unknown
+or role-forbidden tools, and missing required workflow tools. See the config
+repository's README for the file format and examples.
+
 ## Agent roles and personalities
 
 The harness owns the fundamental orchestrator and subagent contracts. Review

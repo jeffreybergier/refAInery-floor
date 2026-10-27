@@ -62,7 +62,7 @@ test('explicit selection loads exactly the listed personalities with independent
       assert.ok(p.resolvedPrompts[slot].includes(value));
       assert.ok(!p.resolvedPrompts[slot].includes(`${id === 'tester' ? 'implementer' : 'tester'} `));
     }
-    assert.deepEqual(p.availableTools, overlay(id).availableTools);
+    assert.deepEqual(p.availableTools, [...overlay(id).availableTools, 'list_skills', 'read_skill']);
     assert.ok(p.instructions.includes(`${id} instructions`));
   }
 });

@@ -305,6 +305,7 @@ test('SDK integration explicitly registers workflow tools without ambient defaul
   const personality={schemaVersion:1,id:'orchestrator',name:'Orchestrator',role:'orchestrator',instructions:'Offline test',availableTools:['update_plan']};
   config.personalities=[personality];const flow=new Workflow(store,request,config);
   await store.document(`${flow.prefix}/config/extensions/web-search.ts`,'export const createWebSearchExtension = () => () => {};');
+  await store.document(`${flow.prefix}/config/extensions/skills.ts`,'export const createSkillsExtension = () => () => {};');
   await store.document(`${flow.prefix}/config/extensions/workflow.ts`, `export const createWorkflowExtension = (Type, allowed, host) => pi => {
     pi.registerTool({name:'update_plan',label:'Plan',description:'Save plan',parameters:Type.Object({markdown:Type.String()}),
       execute:async()=>({content:[{type:'text',text:'offline'}],details:undefined})});

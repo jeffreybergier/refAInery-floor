@@ -2,10 +2,12 @@ import { join } from "node:path";
 import { createAppServer } from "./server.ts";
 import { Store, readJSON } from "./backend/storage.ts";
 import { Registry } from "./backend/registry.ts";
+import { loadConfiguration } from "./backend/config.ts";
 import { configRoot, storageRoot, environment, modelConfiguration } from "./environment.ts";
 
 async function main() {
   const mode = environment();
+  await loadConfiguration(configRoot); // Fail before registry work or opening the server.
   const model = await modelConfiguration();
   const store = new Store(storageRoot);
   const registry = mode === "test"

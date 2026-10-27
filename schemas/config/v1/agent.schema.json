@@ -34,6 +34,14 @@
         "subagentReview": { "type": "string" }
       }
     },
+    "allowedSkills": {
+      "type": "array", "uniqueItems": true,
+      "items": {
+        "type": "string", "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*\\.md(?![\\s\\S])"
+      },
+      "description": "Skill filenames in this environment's skills directory. Omission allows none. Every listed file must exist and be valid."
+    },
     "availableTools": {
       "type": "array",
       "uniqueItems": true,
@@ -43,7 +51,7 @@
         "maxLength": 128,
         "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*(?![\\s\\S])"
       },
-      "description": "Optional legacy capability restriction. Omission uses the harness role tools. Explicit lists must be a subset of role tools and retain required workflow tools; the backend enforces this policy."
+      "description": "Optional legacy capability restriction. Omission uses the harness role tools. Explicit lists must be a subset of role tools and retain required workflow tools; the backend enforces this policy at boot and run preflight. list_skills and read_skill are always added; allowedSkills controls access."
     }
   }
 }

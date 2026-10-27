@@ -113,6 +113,7 @@ export class PiAdapter {
     const path = relative(runRoot, manager.getSessionFile()!);
     const web = await import(pathToFileURL(this.store.path(this.workflow.prefix, "config/extensions/web-search.ts")).href);
     const workflow = await import(pathToFileURL(this.store.path(this.workflow.prefix, "config/extensions/workflow.ts")).href);
+    const skills = await import(pathToFileURL(this.store.path(this.workflow.prefix, "config/extensions/skills.ts")).href);
     const model = this.runtime.getModel(this.scripted ? "faux" : "openrouter", this.selected);
     if (!model) throw new Error("Configured model unavailable");
     const settingsManager = SettingsManager.inMemory({
@@ -127,6 +128,7 @@ export class PiAdapter {
       systemPrompt: personality.instructions,
       extensionFactories: [
         web.createWebSearchExtension(personality.availableTools, model),
+        skills.createSkillsExtension(Type, this.workflow.state.configuration.skills ?? [], personality.allowedSkills ?? []),
         workflow.createWorkflowExtension(Type, personality.availableTools,
           async (callId: string, name: string, args: Raw) => {
             if (this.fatal) throw new Error("Run halted");

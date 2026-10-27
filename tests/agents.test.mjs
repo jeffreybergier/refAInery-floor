@@ -63,7 +63,7 @@ test('personality supplements core text and retains original guidance for audit'
     composePrompt(subagentText.instructions, overlay.prompts.instructions), subagentText.handover)));
   assert.ok(worker.instructions.includes(instructions));
   assert.equal(config.agentText.subagent.instructions, composePrompt(subagentText.instructions, overlay.prompts.instructions));
-  assert.deepEqual(worker.availableTools, ['read', 'write', 'edit', 'bash', 'finish_task']);
+  assert.deepEqual(worker.availableTools, ['read', 'write', 'edit', 'bash', 'finish_task', 'list_skills', 'read_skill']);
   await save(root, { ...overlay, prompts: { instructions: 'Different personality' } });
   assert.deepEqual(worker.personalityPrompts, overlay.prompts);
   assert.notEqual((await loadConfiguration(root)).personalities[1].instructions, worker.instructions);
@@ -138,7 +138,7 @@ test('the loader reports the personality and slot when an insertion point is mis
 test('explicit tools remain role-bounded and workflow tools cannot be removed', async t => {
   const root = await setup(t);
   await save(root, { ...overlay, availableTools: ['read', 'finish_task'] });
-  assert.deepEqual((await loadConfiguration(root)).personalities[1].availableTools, ['read', 'finish_task']);
+  assert.deepEqual((await loadConfiguration(root)).personalities[1].availableTools, ['read', 'finish_task', 'list_skills', 'read_skill']);
   for (const tools of [['spawn_subagent', 'finish_task'], ['unknown', 'finish_task'], []]) {
     await save(root, { ...overlay, availableTools: tools });
     await assert.rejects(loadConfiguration(root), /Unauthorized tool|Missing workflow tool/);

@@ -6,18 +6,19 @@ import { instructions, workflowMessages, systemPrompt, resolveAgentText, type Pe
 import { createHash } from "node:crypto";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { safeRead } from "./storage.ts";
+import { loadSkills } from "./skills.ts";
 
 export interface Personality {
   schemaVersion: 1; id: string; name: string; role: "orchestrator" | "subagent";
-  instructions: string; availableTools: string[];
+  instructions: string; availableTools: string[]; allowedSkills?: string[];
   personalityPrompts?: PersonalityPrompts;
   resolvedPrompts?: Record<string, string>;
 }
 export const SDK_VERSION = "1.4.0";
-export const CATALOG_VERSION = "refainery-tools-v4";
+export const CATALOG_VERSION = "refainery-tools-v5";
 interface PersonalityOverlay {
   schemaVersion: 1; id: string; name: string; role: Personality["role"];
-  prompts?: PersonalityPrompts; availableTools?: string[];
+  prompts?: PersonalityPrompts; availableTools?: string[]; allowedSkills?: string[];
 }
 export async function loadConfiguration(root: string) {
   const schema = JSON.parse(await readFile(new URL("../../schemas/config/v1/agent.schema.json", import.meta.url), "utf8"));
@@ -26,6 +27,7 @@ export async function loadConfiguration(root: string) {
   const selectionSchema = JSON.parse(await readFile(new URL("../../schemas/config/v1/subagents.schema.json", import.meta.url), "utf8"));
   const validateSelection = ajv.compile<{ schemaVersion: 1; allowed: string[] }>(selectionSchema);
   await realpath(root); // A missing configuration root is not an absent overlay.
+  const skills = await loadSkills(root);
   const runtimeSchema = JSON.parse(await readFile(new URL("../../schemas/config/v1/runtime.schema.json", import.meta.url), "utf8"));
   const validateRuntime = ajv.compile<{ schemaVersion: 1; maxInferenceCalls: number }>(runtimeSchema);
   let runtime = { schemaVersion: 1 as const, maxInferenceCalls: 0 };
@@ -80,9 +82,17 @@ export async function loadConfiguration(root: string) {
       overlay = data;
     }
     // Legacy explicit allowlists remain bounded by harness-owned role policy.
-    const availableTools = overlay?.availableTools ?? [...base.availableTools];
-    if (availableTools.some((tool) => !(base.allowedTools as readonly string[]).includes(tool))) throw new Error("Unauthorized tool");
+    const skillTools = ["list_skills", "read_skill"];
+    const availableTools = [...new Set([...(overlay?.availableTools ?? base.availableTools), ...skillTools])];
+    const unauthorized = availableTools.find(tool => ![...base.allowedTools, ...skillTools].includes(tool));
+    if (unauthorized) throw new Error(`Unauthorized tool for personality ${base.id}: ${unauthorized}`);
     if (base.requiredTools.some((tool) => !availableTools.includes(tool))) throw new Error("Missing workflow tool");
+    const allowedSkills = overlay?.allowedSkills ?? [];
+    for (const filename of allowedSkills) {
+      if (!skills.some(skill => skill.filename === filename)) {
+        throw new Error(`Personality ${base.id} allows missing skill: ${filename}`);
+      }
+    }
     const resolvedPrompts = base.role === "orchestrator"
       ? resolveAgentText(agentTemplates.orchestrator, overlay?.prompts, base.id)
       : resolveAgentText(agentTemplates.subagent, overlay?.prompts, base.id);
@@ -96,16 +106,16 @@ export async function loadConfiguration(root: string) {
       ? orchestratorInstructionsPrompt(resolvedPrompts.instructions, subagentIds)
       : instructionsPrompt(resolvedPrompts.instructions, agentTemplates.subagent.handover);
     personalities.push({ schemaVersion: 1, id: base.id, role: base.role,
-      name: overlay?.name ?? base.name, availableTools,
+      name: overlay?.name ?? base.name, availableTools, allowedSkills,
       instructions: systemPrompt(instructions), resolvedPrompts,
       ...(overlay?.prompts ? { personalityPrompts: structuredClone(overlay.prompts) } : {}),
     });
   }
   const extensions = [];
-  for (const name of ["workflow", "web-search"]) {
+  for (const name of ["workflow", "web-search", "skills"]) {
     const code = await readFile(new URL(`../extensions/${name}.ts`, import.meta.url), "utf8");
     extensions.push({ name, code, sha256: createHash("sha256").update(code).digest("hex") });
   }
-  return { runtime, personalities, subagentIds, agentTemplates, agentText, extensions, sdkVersion: SDK_VERSION, toolCatalogVersion: CATALOG_VERSION };
+  return { runtime, personalities, subagentIds, agentTemplates, agentText, extensions, skills, sdkVersion: SDK_VERSION, toolCatalogVersion: CATALOG_VERSION };
 }
 export type Configuration = Awaited<ReturnType<typeof loadConfiguration>>;
