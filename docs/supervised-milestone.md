@@ -43,9 +43,12 @@ that selection. Test personalities omit native web capabilities; their scripts
 only call local/workflow tools. Old configurations without a selection manifest
 retain the legacy worker. See `schemas/config/v1/README.md` for the full contract.
 
-Existing resource limits remain: twelve inference requests across all sessions,
-2,048 output tokens per call, no provider/agent retries, and a three-minute
-deadline per prompted phase. Long-context handback is not live-validated.
+`runtime.json` configures `maxInferenceCalls` across all sessions in a run.
+The default is `0` (unlimited); positive integers cap model calls, including tool
+continuations and reminders. The setting is frozen per run. Other resource
+limits remain: 2,048 output tokens per call, no provider/agent retries, and a
+three-minute deadline per prompted phase. Long-context handback is not
+live-validated.
 
 ## Ownership and sequencing
 

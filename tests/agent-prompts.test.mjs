@@ -10,7 +10,7 @@ import { PiAdapter, exportSession } from '../source/backend/pi.ts';
 import { Store, names } from '../source/backend/storage.ts';
 import { Workflow, enqueue } from '../source/backend/workflow.ts';
 
-async function setup(t, role, text, responses, maxCalls = 12, personalityId = null) {
+async function setup(t, role, text, responses, maxCalls = undefined, personalityId = null) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-prompt-slots-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const store = new Store(root), config = await loadConfiguration(root);
@@ -53,7 +53,7 @@ async function setup(t, role, text, responses, maxCalls = 12, personalityId = nu
   await adapter.initialize();
   const agent = await adapter.create(personality);
   t.after(() => agent.session.dispose());
-  return { agent, store, flow, contexts };
+  return { agent, adapter, store, flow, contexts };
 }
 const plainText = message => typeof message.content === 'string'
   ? message.content : message.content.filter(part => part.type === 'text').map(part => part.text).join('');
@@ -126,6 +126,38 @@ for (const stopReason of ['error', 'aborted', 'length']) {
     assert.equal(contexts.length, 1);
   });
 }
+
+for (const limit of [undefined, 0]) {
+  test(`inference limit ${limit}: more than 15 calls are allowed`, async t => {
+    const { agent, contexts } = await setup(t, 'orchestrator',
+      { firstReply: '\n', finalAnswer: '\n' }, Array.from({ length: 17 }, () => ({})), limit);
+    for (let i = 0; i < 17; i++) await agent.prompt(`Round ${i}`);
+    assert.equal(contexts.length, 17);
+  });
+}
+
+test('positive inference limit is shared across sessions and blocks the next call', async t => {
+  const { agent, adapter, contexts, store, flow } = await setup(t, 'orchestrator',
+    { firstReply: '\n', finalAnswer: '\n' }, [{}, {}, {}], 2);
+  const second = await adapter.create(agent.personality);
+  t.after(() => second.session.dispose());
+  await agent.prompt('First');
+  await second.prompt('Second');
+  await assert.rejects(agent.prompt('Third'), error => {
+    assert.match(String(error.cause ?? error), /Inference budget exhausted \(2\/2 calls\)/);
+    return true;
+  });
+  assert.equal(contexts.length, 2);
+  assert.equal((await names(store.path(flow.prefix, 'inferences'))).length, 2);
+});
+
+test('unlimited inference does not bypass a halted run', async t => {
+  const { agent, adapter, contexts } = await setup(t, 'orchestrator',
+    { firstReply: '\n', finalAnswer: '\n' }, [{}], 0);
+  adapter.fatal = true;
+  await assert.rejects(agent.prompt('Halted'), /Run halted/);
+  assert.equal(contexts.length, 0);
+});
 
 test('finalAnswer does not bypass the inference budget', async t => {
   const { agent, contexts } = await setup(t, 'orchestrator', { firstReply: '\n', finalAnswer: 'Reminder' }, [{}, {}], 1);

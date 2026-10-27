@@ -323,7 +323,8 @@ test('SDK integration explicitly registers workflow tools without ambient defaul
     const { workflowMessages } = await import('../source/agents/shared.ts');
     assert.equal(blocked.reason, workflowMessages.terminalCallRequired);
   }
-  await assert.rejects(agent.session.agent.streamFunction(agent.session.model,{messages:[]}),/budget/);
+  adapter.fatal = true; // Zero now means unlimited; halt explicitly to stay offline.
+  await assert.rejects(agent.session.agent.streamFunction(agent.session.model,{messages:[]}),/Run halted/);
   assert.deepEqual(await names(store.path(flow.prefix,'inferences')),[]);
 });
 

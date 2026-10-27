@@ -59,7 +59,7 @@ export class PiAdapter {
   readonly handbackAtTokens: number;
   constructor(store: Store, workflow: Workflow, registry: Registry,
     selected: string, apiKey: string, sandbox: Sandbox,
-    maxCalls = 12, handbackAtTokens = 217232,
+    maxCalls = 0, handbackAtTokens = 217232,
     scripted?: ScriptedResponses) {
     this.scripted = scripted;
     this.store = store; this.workflow = workflow; this.registry = registry;
@@ -195,7 +195,10 @@ export class PiAdapter {
     };
     const original = session.agent.streamFunction;
     session.agent.streamFunction = async (requested, context, options) => {
-      if (this.fatal || this.calls >= this.maxCalls) throw new Error("Inference budget exhausted or run halted");
+      if (this.fatal) throw new Error("Run halted");
+      if (this.maxCalls > 0 && this.calls >= this.maxCalls) {
+        throw new Error(`Inference budget exhausted (${this.calls}/${this.maxCalls} calls)`);
+      }
       const estimate = Math.max(session.getContextUsage()?.tokens ?? 0, Math.ceil(JSON.stringify(context).length / 3));
       if (estimate >= this.handbackAtTokens && !contextHandback) {
         if (personality.role !== "subagent") throw new Error("Orchestrator context guard reached");

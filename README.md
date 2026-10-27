@@ -189,10 +189,26 @@ scratch workspace. The trusted controller has Docker socket access to manage
 workers. This implementation adds no network-egress policy or additional
 credential/mount enforcement. It does not grant agents access to app checkouts.
 
-The workflow is still supervised and single-request. Existing limits and
-recovery behavior remain: twelve inference calls across all sessions, no automatic
-queue draining or replay. Multiple worker assignments are supported sequentially;
+The workflow is still supervised and single-request, with no automatic queue
+draining or replay. Multiple worker assignments are supported sequentially;
 each gets a fresh sandbox using the same workspace and pinned image.
+
+### Inference call limit
+
+Edit `refAInery-config/prod/runtime.json` (or `test/runtime.json`):
+
+```json
+{"schemaVersion": 1, "maxInferenceCalls": 0}
+```
+
+`0` means no inference call limit and is also the default when the file is
+absent. A positive integer caps total model calls across the orchestrator and
+all workers in one run, including tool continuations and final-answer reminders;
+it does not count assignments or completed workflow rounds. Invalid files fail
+preflight rather than silently disabling the limit. The resolved setting is
+frozen into new run configurations; edits do not affect an in-progress run.
+Unlimited calls can incur unbounded model costs. Existing cancellation,
+three-minute prompt timeout, context guards, and fatal-error stops still apply.
 
 New request IDs use the first two UUID sections, e.g. `request-550e8400-e29b`.
 Their shared working directory is `workspaces/<request-id>` under storage,

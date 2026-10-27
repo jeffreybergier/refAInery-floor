@@ -26,6 +26,20 @@ export async function loadConfiguration(root: string) {
   const selectionSchema = JSON.parse(await readFile(new URL("../../schemas/config/v1/subagents.schema.json", import.meta.url), "utf8"));
   const validateSelection = ajv.compile<{ schemaVersion: 1; allowed: string[] }>(selectionSchema);
   await realpath(root); // A missing configuration root is not an absent overlay.
+  const runtimeSchema = JSON.parse(await readFile(new URL("../../schemas/config/v1/runtime.schema.json", import.meta.url), "utf8"));
+  const validateRuntime = ajv.compile<{ schemaVersion: 1; maxInferenceCalls: number }>(runtimeSchema);
+  let runtime = { schemaVersion: 1 as const, maxInferenceCalls: 0 };
+  let hasRuntime = true;
+  try { await lstat(join(root, "runtime.json")); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    hasRuntime = false;
+  }
+  if (hasRuntime) {
+    const data: unknown = JSON.parse(await safeRead(root, "runtime.json"));
+    if (!validateRuntime(data)) throw new Error(`Invalid runtime configuration: ${JSON.stringify(validateRuntime.errors)}`);
+    runtime = data;
+  }
   // lstat distinguishes an absent manifest from a broken or escaping symlink.
   let explicitSelection = true;
   try { await lstat(join(root, "subagents.json")); }
@@ -92,6 +106,6 @@ export async function loadConfiguration(root: string) {
     const code = await readFile(new URL(`../extensions/${name}.ts`, import.meta.url), "utf8");
     extensions.push({ name, code, sha256: createHash("sha256").update(code).digest("hex") });
   }
-  return { personalities, subagentIds, agentTemplates, agentText, extensions, sdkVersion: SDK_VERSION, toolCatalogVersion: CATALOG_VERSION };
+  return { runtime, personalities, subagentIds, agentTemplates, agentText, extensions, sdkVersion: SDK_VERSION, toolCatalogVersion: CATALOG_VERSION };
 }
 export type Configuration = Awaited<ReturnType<typeof loadConfiguration>>;

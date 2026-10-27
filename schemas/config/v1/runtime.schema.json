@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "refAInery runtime configuration v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "maxInferenceCalls"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "maxInferenceCalls": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "Run-wide model call limit across all sessions; 0 disables the limit."
+    }
+  }
+}

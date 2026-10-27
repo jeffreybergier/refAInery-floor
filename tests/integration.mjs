@@ -295,6 +295,33 @@ for (const withPlan of [false, true]) {
   }
 }
 
+// Exercise config -> runner -> shared adapter -> frozen checkpoint, beyond
+// both the former 12-call cap and the reported 15-round threshold.
+for (const limit of [0, 15]) {
+  const runtimeConfig = join(storage, `runtime-config-${limit}`);
+  const runtimeStorage = join(storage, `runtime-run-${limit}`);
+  await mkdir(runtimeConfig);
+  await mkdir(runtimeStorage);
+  await writeFile(join(runtimeConfig, 'runtime.json'), JSON.stringify({ schemaVersion: 1, maxInferenceCalls: limit }));
+  const responses = [
+    ...Array.from({ length: 16 }, (_, i) => ({ agent: 'orchestrator',
+      tool: 'update_plan', arguments: { markdown: `# Revision ${i}` } })),
+    { agent: 'orchestrator', tool: 'finish_request',
+      arguments: { outcome: 'success', summary: 'Completed beyond the old cap.',
+        rationale: 'All scripted plan revisions completed.' } },
+  ];
+  const execution = runOnce({ ...options, config: runtimeConfig, storage: runtimeStorage,
+    scenario: { ...scenario, responses } });
+  if (limit === 0) assert.equal((await execution).outcome, 'completed');
+  else await assert.rejects(execution, /Milestone incomplete/);
+  const saved = await loadProduction(new Store(runtimeStorage));
+  const checkpoint = saved.runs[0].checkpoints.at(-1);
+  assert.equal(checkpoint.configuration.runtime.maxInferenceCalls, limit);
+  assert.equal(saved.inferences.length, limit || 17);
+  const frozen = JSON.parse(await readFile(join(runtimeStorage, 'runs', checkpoint.runId, 'config', 'frozen.json'), 'utf8'));
+  assert.deepEqual(frozen.runtime, { schemaVersion: 1, maxInferenceCalls: limit });
+}
+
 // Scripted errors use the real interruption path too; keep them out of the
 // completed dataset used by the browser checks.
 for (const [name, responses] of [
