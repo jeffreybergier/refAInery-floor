@@ -21,7 +21,7 @@ export interface Attempt extends Execution {
 export interface Checkpoint {
   schemaVersion: 2; runId: string; requestId: string; number: number; savedAt: string;
   status: string; phase: string; startedAt: string; endedAt: string | null;
-  configuration: Configuration & { id: string; models: { id: string; provider: string; modelId: string; contextWindow: number }[]; orchestratorModel: string };
+  configuration: Configuration & { id: string; models: { id: string; provider: string; modelId: string; contextWindow: number; compactionReserveTokens?: number }[]; orchestratorModel: string };
   plan: string | null; plans: { path: string; turnId: string; at: string }[];
   orchestrator: { sessionId: string; sessionPath: string; transcript: TranscriptState; turns: Execution[] };
   tasks: { id: string; title: string; model: string; personality?: string; assignment: string; attempts: Attempt[] }[];

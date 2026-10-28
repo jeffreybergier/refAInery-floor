@@ -206,14 +206,22 @@ tool or a required accepted/rejected ceremony. Production records use pending
 versus decision-recorded states; preview accepted/rejected examples stay fictional.
 Terminal workflow tools must be called alone and yield control.
 
-A subagent writes a handover and stops when its assignment finishes or it cannot
-continue. Pi compaction is disabled, including cancellation of manual compaction;
-there is no application-estimated context cutoff or forced context handback.
-Agent requests omit output-token limits, including SDK-derived token budgets.
-The provider owns its capacity and defaults; actual provider errors are reported
-without automatic compaction/replay. A subagent may still voluntarily report
-`context-limit` in its handover. A crash without a handover is an interruption,
-not a completed result.
+A subagent writes a handover and stops when its assignment finishes or Pi signals
+its configured context threshold. Model configuration owns `contextWindow` and
+`compactionReserveTokens`; both are frozen per run. Pi threshold detection is
+enabled, but the application always cancels compaction. For workers it instead
+queues the unchanged `contextHandback` application instruction as a persisted
+system-role message (mapped to system/developer by the provider adapter), and
+restricts tools to `finish_task` with `stopReason: "context-limit"`. This transition
+is latched once per worker so the reserve is used for handoff rather than repeated
+compaction notifications. Manual compaction is cancelled too. Orchestrator
+context exhaustion is an explicit interruption, not a worker handoff.
+
+There is no application-estimated context cutoff. Agent requests omit output-token
+limits, including SDK-derived token budgets. Actual provider errors remain visible
+without compaction, failed-attempt omission or automatic replay. A large turn can
+exceed available capacity before handoff. A subagent may also voluntarily report
+`context-limit`. A crash without a handover is an interruption, not a completed result.
 
 On each normal handback, including a context-limit handback:
 
@@ -286,12 +294,13 @@ same model.
   when it starts. Configuration changes affect future runs, not the active run or
   its recovery. No silent model fallback.
 - Provider/model identifiers are stored, never credentials.
-- V1 hardcodes `contextWindow` to **250000 tokens** in the allowed model definition,
-  for both orchestrator and subagents. Freeze it with the run configuration and
-  explicitly supply it to Pi rather than inheriting a changing default.
-- This is the configured context capacity, not an exact handover trigger. The Pi
-  integration must reserve room to produce the handover before context is exhausted
-  and verify compaction behavior. The selected backend must support this capacity;
+- `model.json` configures `contextWindow` and optional `compactionReserveTokens`
+  for the selected model/provider. Omission resolves to the catalog capacity and
+  Pi's reserve. Both resolved values are frozen and explicitly supplied to Pi.
+  The old fixed 250000-token definition and minimum-capacity check are retired.
+- Pi detects context usage above `contextWindow - compactionReserveTokens`.
+  The reserve leaves room for the handover; compaction itself is always cancelled.
+  The configured window cannot exceed the provider's advertised capacity;
   changing metadata cannot increase its actual limit.
 
 Proposed configuration shape (identifiers are placeholders, not a final schema):
@@ -303,7 +312,8 @@ Proposed configuration shape (identifiers are placeholders, not a final schema):
       "id": "default",
       "provider": "provider-id",
       "modelId": "model-id",
-      "contextWindow": 250000
+      "contextWindow": 262144,
+      "compactionReserveTokens": 16384
     }
   ],
   "orchestratorModel": "default"

@@ -15,6 +15,8 @@ export function validateRequest(value: unknown): asserts value is RequestRecord 
 export function validateCheckpoint(value: unknown, previous?: Checkpoint): asserts value is Checkpoint {
   if (!checkpoint(value)) throw new Error("Invalid production checkpoint");
   const state = value;
+  if (state.configuration.models.some(model => model.compactionReserveTokens !== undefined &&
+      model.compactionReserveTokens >= model.contextWindow)) throw new Error("Invalid model context reserve");
   const allowed = state.configuration.subagentIds;
   if (["refainery-tools-v4", "refainery-tools-v5"].includes(state.configuration.toolCatalogVersion) && !allowed) {
     throw new Error("Missing frozen subagent allowlist");

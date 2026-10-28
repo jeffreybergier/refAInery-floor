@@ -16,6 +16,7 @@ import type { ScriptedResponses } from "./scenario.ts";
 import { subagentText } from "../agents/subagent.ts";
 import { orchestratorText } from "../agents/orchestrator.ts";
 import { workflowMessages, resolveAgentText } from "../agents/shared.ts";
+import { resolveModelLimits } from "./model-limits.ts";
 
 type Raw = Record<string, unknown>;
 export interface Inference {
@@ -45,8 +46,11 @@ export function observeProvider(record: Inference, event: unknown) {
   }
 }
 
+export class ContextCapacityError extends Error {}
+
 export class PiAdapter {
   private runtime!: ModelRuntime;
+  private limits!: ReturnType<typeof resolveModelLimits>;
   private calls = 0;
   private fatal = false;
   private sessions = new Set<AgentSession>();
@@ -80,14 +84,16 @@ export class PiAdapter {
   async initialize() {
     const catalog = this.registry.current;
     const entry = catalog?.models.find((m) => m.id === this.selected);
-    if (!entry || entry.context_length < 250000 || !entry.supported_parameters?.includes("tools")) {
+    if (!entry || !entry.supported_parameters?.includes("tools")) {
       throw new Error("Selected model lacks verified catalog capacity/tools");
     }
+    const frozenModel = this.workflow.state.configuration.models[0];
+    this.limits = resolveModelLimits(frozenModel, entry.context_length);
     this.runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(),
       modelsStore: new InMemoryModelsStore(), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
     if (this.scripted) {
       const faux = fauxProvider({ provider: "faux", api: "refainery-scripted",
-        models: [{ id: this.selected, contextWindow: entry.context_length }],
+        models: [{ id: this.selected, contextWindow: this.limits.contextWindow }],
         tokenSize: { min: 4, max: 4 } });
       this.scripted.bind(faux);
       this.runtime.registerNativeProvider(faux.provider);
@@ -100,10 +106,10 @@ export class PiAdapter {
     this.runtime.registerProvider("openrouter", {
       api: "openai-completions", baseUrl: "https://openrouter.ai/api/v1", models: [{
         id: this.selected, name: this.selected, api: "openai-completions", reasoning: true,
-        input: ["text"], contextWindow: entry.context_length,
+        input: ["text"], contextWindow: this.limits.contextWindow,
         // Required SDK metadata, not a request budget: onPayload below removes
         // output-token fields. Only the provider decides the output allowance.
-        maxTokens: entry.context_length,
+        maxTokens: this.limits.contextWindow,
         cost: { input: price("prompt"), output: price("completion"), cacheRead: price("input_cache_read"), cacheWrite: price("input_cache_write") },
       }],
     });
@@ -116,6 +122,14 @@ export class PiAdapter {
       ?? resolveAgentText(personality.role === "orchestrator" ? orchestratorText : subagentText);
     const firstReply = text.firstReply;
     const finalAnswer = text.finalAnswer;
+    const contextHandbackPrompt = personality.resolvedPrompts?.contextHandback
+      ?? this.workflow.state.configuration.agentText?.subagent.contextHandback
+      ?? subagentText.contextHandback;
+    let contextHandback = false;
+    let contextFailure: ContextCapacityError | undefined;
+    const yielded = () => personality.role === "orchestrator"
+      ? !!this.workflow.state.pendingAction
+      : !!this.workflow.state.tasks.at(-1)?.attempts.at(-1)?.handover;
     const runRoot = this.store.path(this.workflow.prefix);
     const agentDir = this.store.path(this.workflow.prefix, "pi-private", personality.id);
     await mkdir(agentDir, { recursive: true, mode: 0o700 });
@@ -134,7 +148,11 @@ export class PiAdapter {
     const model = this.runtime.getModel(this.scripted ? "faux" : "openrouter", this.selected);
     if (!model) throw new Error("Configured model unavailable");
     const settingsManager = SettingsManager.inMemory({
-      compaction: { enabled: false }, cacheWarming: "off", defaultTools: [],
+      // Enable Pi's detection only. The hook below always cancels compaction.
+      // No summary is ever made. A zero retention budget lets Pi prepare its
+      // notification even for models smaller than its default retained tail.
+      compaction: { enabled: true, reserveTokens: this.limits.compactionReserveTokens, keepRecentTokens: 0 },
+      cacheWarming: "off", defaultTools: [],
       retry: { enabled: false, provider: { maxRetries: 0 } },
       enableInstallTelemetry: false, enableAnalytics: false,
     });
@@ -148,9 +166,44 @@ export class PiAdapter {
         workflow.createWorkflowExtension(Type, personality.availableTools,
           async (callId: string, name: string, args: Raw) => {
             if (this.fatal) throw new Error("Run halted");
+            if (contextHandback && name === "finish_task" && args.stopReason !== "context-limit") {
+              throw new Error(workflowMessages.contextStopReasonRequired);
+            }
             return this.workflow.action(personality.role, sessionId, callId, name, args);
           }, this.workflow.state.configuration.subagentIds),
-        (pi: ExtensionAPI) => { pi.on("session_before_compact", () => ({ cancel: true })); },
+        (pi: ExtensionAPI) => {
+          pi.on("session_before_compact", (event) => {
+            try {
+              if (event.reason === "manual" || this.fatal || contextHandback || yielded()) return { cancel: true };
+              // Latch once so the reserve can be used for handoff, not repeated
+              // compaction notifications. Never prompt recursively in this hook.
+              settingsManager.setCompactionEnabled(false);
+              if (personality.role !== "subagent" || event.reason !== "threshold") {
+                contextFailure = new ContextCapacityError(personality.role === "orchestrator"
+                  ? "Orchestrator context threshold reached; no worker handoff tool is available."
+                  : "Provider context overflow reached before a safe worker handoff.");
+                this.fatal = true;
+                session.agent.abort();
+              } else {
+                contextHandback = true;
+                session.sessionManager.appendCustomEntry("refainery-context-handback", {
+                  reason: event.reason, tokensBefore: event.preparation.tokensBefore, ...this.limits,
+                });
+                session.setActiveToolsByName(["finish_task"]);
+                // Pi persists system-role steering as application/developer
+                // instructions. Its provider adapter chooses developer/system
+                // wire roles; custom messages would instead become user text.
+                session.agent.steer({ role: "system", content: contextHandbackPrompt, timestamp: Date.now() });
+              }
+            } catch {
+              // Extension errors must never fall through to Pi's compactor.
+              contextFailure = new ContextCapacityError("Could not prepare the context-limit handoff.");
+              this.fatal = true;
+              session.agent.abort();
+            }
+            return { cancel: true };
+          });
+        },
       ],
     });
     await resourceLoader.reload();
@@ -202,6 +255,7 @@ export class PiAdapter {
       if (calls.some((c) => terminal.includes(c.name)) && calls.length !== 1) {
         return { block: true, reason: workflowMessages.terminalCallRequired };
       }
+      if (contextHandback && context.toolCall.name !== "finish_task") return { block: true, reason: workflowMessages.handbackRequired };
       return oldBefore?.(context, signal);
     };
     let current: Inference | null = null;
@@ -248,7 +302,12 @@ export class PiAdapter {
         catch { this.fatal = true; session.agent.abort(); throw new Error("Cannot persist Pi turn"); }
         return;
       }
-      if (event.type !== "message_end" || event.message.role !== "assistant" || !current) return;
+      if (event.type !== "message_end" || event.message.role !== "assistant") return;
+      // Pi's overflow recovery can omit the failed attempt before its compaction
+      // hook. Preserve that history and report provider failures instead of
+      // entering recovery or trying a handoff after the reserve is exhausted.
+      if (["error", "aborted", "length"].includes(event.message.stopReason)) settingsManager.setCompactionEnabled(false);
+      if (!current) return;
       const record = current; current = null;
       record.revision = 2; record.endedAt = now(); record.status = event.message.stopReason;
       record.normalizedUsage = { input: event.message.usage.input, output: event.message.usage.output,
@@ -267,16 +326,14 @@ export class PiAdapter {
           await session.prompt(prompt);
           if (!this.fatal && finalAnswer.trim()) {
             const last = session.messages.at(-1);
-            const yielded = personality.role === "orchestrator"
-              ? !!this.workflow.state.pendingAction
-              : !!this.workflow.state.tasks.at(-1)?.attempts.at(-1)?.handover;
-            if (!yielded && last?.role === "assistant" && last.stopReason === "stop" &&
+            if (!yielded() && last?.role === "assistant" && last.stopReason === "stop" &&
                 !last.errorMessage && !last.content.some((part) => part.type === "toolCall")) {
               // One reminder per externally prompted round, within the same
               // timer/inference budget. Never retry provider errors or tool calls.
               await session.prompt(finalAnswer);
             }
           }
+          if (contextFailure) throw contextFailure;
           if (this.fatal) throw new Error("Run halted");
           const last = session.messages.filter((message) => message.role === "assistant").at(-1);
           if (last?.role === "assistant" && ["error", "aborted", "length"].includes(last.stopReason)) {

@@ -49,8 +49,17 @@ continuations and reminders. The same file configures `promptTimeoutMs`, the
 per-prompted-phase deadline including tool continuations and reminders: `0`
 (or omission) disables it; `180000` restores the former three-minute timeout.
 Both settings are frozen per run. Agent requests carry no application output-token
-cap, including no inherited SDK token-budget fields. There is no estimated-context
-cutoff or forced handback. Pi compaction is disabled (automatic and manual).
+cap, including no inherited SDK token-budget fields. There is no application
+context estimator or hard-coded context cutoff. `model.json` optionally supplies
+`contextWindow` and `compactionReserveTokens`, frozen per run; omission uses the
+provider catalog capacity and Pi's reserve. Pi's threshold detection is enabled,
+but every compaction is cancelled. Its threshold hook steers a worker with the
+unchanged `contextHandback` application instruction and enables only `finish_task`
+with `stopReason: "context-limit"`, once per session. This uses Pi's persisted
+system-role steering (system/developer on the wire), not user-role custom text.
+Actual compaction, manual compaction, and overflow-recovery omission/replay are
+not used. The orchestrator's threshold is an explicit interruption because it
+has no worker finish tool.
 Model/provider defaults and capacities, transport/tool timeouts, cancellation and
 fatal-error stops still apply. The former 90-second provider-timeout override is
 removed; no provider/agent retries or automatic replay are enabled.

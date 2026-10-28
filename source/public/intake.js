@@ -172,7 +172,7 @@ function renderConfiguration(preview) {
     card.append(element("h3", "h6", `${run.title} · ${config.id}`),
       element("p", "small", `Orchestrator selection: ${config.orchestratorModel}`));
     for (const model of config.models) card.append(element("p", "small text-break",
-      `${model.id}: ${model.provider} / ${model.modelId} · ${model.contextWindow.toLocaleString("en-US")} tokens`));
+      `${model.id}: ${model.provider} / ${model.modelId} · ${model.contextWindow.toLocaleString("en-US")} tokens${model.compactionReserveTokens === undefined ? "" : ` · Pi context threshold: >${(model.contextWindow - model.compactionReserveTokens).toLocaleString("en-US")} (${model.compactionReserveTokens.toLocaleString("en-US")} reserved)`}`));
     for (const agent of config.personalities ?? []) card.append(element("p", "small text-break", `${agent.name} (${agent.role}): ${agent.availableTools.join(", ") || "no tools"}`));
     card.append(element("p", "small text-body-secondary mb-0", "Frozen for this run and recovery. Subagents select from this allowlist; no silent fallback."));
     column.append(card);
@@ -227,7 +227,7 @@ async function refresh(automatic = false) {
       const notes = {
         "workflow-contract-note": `${label} supervised workflow: one request, sequential workers, optional plan revisions and saved decisions. No automatic recovery or queue draining.`,
         "token-history-note": "Interval charts are not implemented. Per-call usage and reported costs are available in the run inspector.",
-        "telemetry-note": "Saved state is not a worker heartbeat. Context capacity comes from the model catalog; compaction and forced context handback are disabled.",
+        "telemetry-note": "Saved state is not a worker heartbeat. Context capacity and reserve are frozen model settings. Pi detects the threshold to request worker handoff; actual compaction is always cancelled.",
         "queue-contract-note": "Unclaimed intake records define queue membership; dispatch is explicit and blocked by unfinished runs.",
         "configuration-note": "Frozen model/personality definitions for each run. Test uses a local catalog and scripted Pi provider; production uses OpenRouter.",
         "storage-contract-note": "Native Pi JSONL transcripts plus an append-only workflow journal. Plans and handovers are accepted journal documents; the viewer refreshes saved progress every two seconds.",

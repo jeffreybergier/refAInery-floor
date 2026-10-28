@@ -24,7 +24,9 @@ const legacyScenario = { ...scenario, responses: scenario.responses.map(step => 
   ...(step.tool === 'spawn_subagent' ? { arguments: { ...step.arguments, personality: 'worker' } } : {}),
 })) };
 const options = { storage, config, prompt: scenario.prompt, scenario,
-  selectedModel: model.model, registryURL: join(config, model.registry), apiKey: '' };
+  selectedModel: model.model, contextWindow: model.contextWindow,
+  compactionReserveTokens: model.compactionReserveTokens,
+  registryURL: join(config, model.registry), apiKey: '' };
 const result = await runOnce(options);
 assert.equal(result.outcome, 'completed');
 const store = new Store(storage);
@@ -84,6 +86,19 @@ for (const mode of ['test', 'prod']) {
     await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
   }
 }
+// Invalid context configuration fails before intake or worker creation and
+// reports the actionable configuration error instead of a generic milestone.
+for (const [name, limits, message] of [
+  ['oversized-context', { contextWindow: 300000 }, /exceeds the provider catalog/],
+  ['oversized-reserve', { contextWindow: 32768, compactionReserveTokens: 32768 }, /leave room/],
+]) {
+  const root = join(storage, name);
+  await mkdir(root);
+  await assert.rejects(runOnce({ ...options, ...limits, storage: root }), message);
+  const saved = await loadProduction(new Store(root));
+  assert.equal(saved.requests.length, 0);
+  assert.equal(saved.runs.length, 0);
+}
 // Optional personalities: the same complete workflow works with no agent files.
 const defaultConfig = join(storage, 'default-config');
 const defaultStorage = join(storage, 'default-run');
@@ -130,6 +145,40 @@ for (const [name, outcome, stopReason, beforeDispatch] of [
   }
   assert.equal(data.inferences.length, responses.length);
   if (!beforeDispatch) assert.equal(state.tasks[0].attempts[0].stopReason, stopReason);
+}
+// Let Pi itself cross the configured context threshold, hand off, and return
+// control to the orchestrator for a fresh worker. No model service is involved.
+{
+  const root = join(storage, 'pi-triggered-context-handoff');
+  await mkdir(root);
+  const assign = personality => ({ agent: 'orchestrator', tool: 'spawn_subagent', arguments: {
+    personality, model: 'default', title: 'Context handoff', assignment: 'Continue useful work', rationale: 'Check continuity',
+  } });
+  const responses = [
+    assign('implementer'),
+    { agent: 'implementer', text: 'Preserved implementation progress. '.repeat(5000), tool: 'list_skills', arguments: {} },
+    { agent: 'implementer', tool: 'finish_task', arguments: { markdown: 'Context handoff: preserve this progress.', stopReason: 'context-limit' } },
+    assign('tester'),
+    { agent: 'tester', tool: 'finish_task', arguments: { markdown: 'Verified the handoff.', stopReason: 'success' } },
+    { agent: 'orchestrator', tool: 'finish_request', arguments: { outcome: 'success', summary: 'Handoff reviewed and verified.', rationale: 'Fresh worker completed verification.' } },
+  ];
+  const result = await runOnce({ ...options, storage: root, contextWindow: 60000, compactionReserveTokens: 20000,
+    prompt: 'Test Pi-driven handoff', scenario: { prompt: 'Test Pi-driven handoff', responses } });
+  assert.equal(result.outcome, 'completed');
+  const data = await loadProduction(new Store(root));
+  const state = data.runs[0].checkpoints[0];
+  assert.equal(state.configuration.models[0].contextWindow, 60000);
+  assert.equal(state.configuration.models[0].compactionReserveTokens, 20000);
+  assert.deepEqual(state.tasks.map(task => task.attempts[0].stopReason), ['context-limit', 'success']);
+  assert(state.tasks.every(task => task.attempts[0].transcript.state === 'saved'));
+  assert.equal(data.inferences.length, responses.length);
+  const native = (await Promise.all(data.runs[0].sessions.map(session =>
+    readFile(join(root, 'runs', result.runId, session.path), 'utf8'))))
+    .flatMap(text => text.trim().split('\n').map(JSON.parse));
+  assert.equal(native.filter(entry => entry.customType === 'refainery-context-handback').length, 1);
+  assert.equal(native.filter(entry => entry.message?.role === 'system' &&
+    entry.message.content === state.configuration.agentText.subagent.contextHandback).length, 1);
+  assert.equal(native.some(entry => ['compaction', 'context_edit'].includes(entry.type)), false);
 }
 // Sequential verification workers share files, not running processes. Plans are
 // optional and an existing revision may be reused across every review turn.

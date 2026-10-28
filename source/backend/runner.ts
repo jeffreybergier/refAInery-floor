@@ -4,14 +4,15 @@ import { readJournal } from "./journal.ts";
 import { loadConfiguration } from "./config.ts";
 import { Registry } from "./registry.ts";
 import { Workflow, enqueue, queuedRequests, notDue, type Checkpoint } from "./workflow.ts";
-import { PiAdapter } from "./pi.ts";
+import { PiAdapter, ContextCapacityError } from "./pi.ts";
 import { Sandbox, createWorkspace } from "./sandbox.ts";
 import { ScriptedResponses, type Scenario } from "./scenario.ts";
 import { firstPrompt as orchestratorFirstPrompt, subagentReview } from "../agents/orchestrator.ts";
 import { firstPrompt as subagentFirstPrompt } from "../agents/subagent.ts";
 import { resolveWorkspaceInstructions } from "../agents/shared.ts";
+import { resolveModelLimits, ModelConfigurationError, type ModelLimits } from "./model-limits.ts";
 
-export interface RunOptions {
+export interface RunOptions extends ModelLimits {
   storage: string; config: string; prompt: string; selectedModel: string;
   registryURL: string; apiKey: string; signal?: AbortSignal;
   scenario?: Scenario;
@@ -49,7 +50,8 @@ export async function runOnce(options: RunOptions) {
     await registry.start();
     if (!registry.current || registry.reference().registryFreshness !== "fresh") throw new Error("Fresh registry required for milestone");
     const selected = registry.current.models.find((m) => m.id === options.selectedModel);
-    if (!selected || selected.context_length < 250000) throw new Error("Selected model capacity unavailable");
+    if (!selected) throw new Error("Selected model unavailable");
+    const modelLimits = resolveModelLimits(options, selected.context_length);
     const request = await enqueue(store, options.prompt);
     const workspace = store.path("workspaces", request.id);
     await createWorkspace(workspace);
@@ -58,7 +60,7 @@ export async function runOnce(options: RunOptions) {
         personality.instructions, `/workspace/${request.id}`);
     }
     engine = new Workflow(store, request, { ...config, id: identity("config"),
-      models: [{ id: "default", provider: scripted ? "faux" : "openrouter", modelId: options.selectedModel, contextWindow: selected.context_length }], orchestratorModel: "default" });
+      models: [{ id: "default", provider: scripted ? "faux" : "openrouter", modelId: options.selectedModel, ...modelLimits }], orchestratorModel: "default" });
     await engine.save();
     for (const extension of config.extensions) {
       await store.document(`${engine.prefix}/config/extensions/${extension.name}.ts`, extension.code);
@@ -166,7 +168,8 @@ export async function runOnce(options: RunOptions) {
     await worker?.session.agent.waitForIdle();
     if (engine) {
       engine.state.status = "interrupted"; engine.state.phase = "recovery-required";
-      engine.state.failure = "Execution stopped; inspect records before explicit recovery. No automatic replay.";
+      engine.state.failure = cause instanceof ContextCapacityError ? cause.message
+        : "Execution stopped; inspect records before explicit recovery. No automatic replay.";
       for (const execution of [...engine.state.orchestrator.turns, ...engine.state.tasks.flatMap((t) => t.attempts)]) {
         if (!execution.endedAt || execution.status === "running") {
           execution.endedAt ??= now(); execution.status = "interrupted";
@@ -174,6 +177,7 @@ export async function runOnce(options: RunOptions) {
       }
       try { await engine.save(); } catch { /* last committed checkpoint remains authoritative */ }
     }
+    if (cause instanceof ModelConfigurationError || cause instanceof ContextCapacityError) throw cause;
     throw new Error("Milestone incomplete; inspect saved state. No automatic retry.", { cause });
   } finally {
     options.signal?.removeEventListener("abort", abort);

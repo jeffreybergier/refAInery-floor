@@ -19,7 +19,13 @@ checkpoint schema and design fixtures are not runtime storage.
   workspaces/<request-id>/              # Worker scratch, not published to Git
 ```
 
-The frozen configuration is written once before the first checkpoint. There are
+The frozen configuration is written once before the first checkpoint. Its model
+records include resolved `contextWindow` and `compactionReserveTokens` for new
+runs; historical records may omit the reserve. The window is model/provider
+configuration, not a hard-coded capacity or output-token budget. Pi's threshold
+notification requests a worker handoff while actual compaction is cancelled.
+The native session preserves a `refainery-context-handback` custom audit entry
+and the exact system-role handoff instruction; it contains no compaction summary. There are
 no numbered checkpoint files, per-inference directories, required HTML exports,
 physical plan/handover files, or separate sandbox JSON files. A plan/handover's
 `plans/000001.md` / `handovers/<attempt-id>.md` identifier is a **virtual document

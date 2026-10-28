@@ -218,6 +218,47 @@ The workflow is still supervised and single-request, with no automatic queue
 draining or replay. Multiple worker assignments are supported sequentially;
 each gets a fresh sandbox using the same workspace and pinned image.
 
+### Model context capacity and Pi-triggered handoff
+
+Configure the selected model in `refAInery-config/prod/model.json` (or
+`test/model.json`), for example:
+
+```json
+{
+  "provider": "openrouter",
+  "model": "qwen/qwen3.8-27b",
+  "registry": "https://openrouter.ai/api/v1/models",
+  "contextWindow": 262144,
+  "compactionReserveTokens": 16384
+}
+```
+
+`contextWindow` is the maximum context capacity supplied to Pi for this model
+and provider, not an output-token cap. It must not exceed the provider catalog's
+advertised capacity. Omission uses that catalog capacity. The optional
+`compactionReserveTokens` defaults to Pi's own reserve (currently 16,384); both
+values must be positive safe integers, with reserve smaller than the window.
+There is no hard-coded 250,000-token model requirement. Both resolved values are
+frozen in the run's model snapshot, so edits apply to new runs only.
+
+Pi detects when its context accounting exceeds `contextWindow - reserve`:
+with the production settings above, **above 245,760 tokens**. Detection is
+intentionally enabled, but refAInery **always cancels actual compaction**. For a
+worker, the threshold hook records one notification, limits its tools to
+`finish_task`, and queues the existing `contextHandback` text unchanged as an
+application instruction. Pi stores it as a system-role message; its provider
+adapter maps instructions to the supported system/developer wire role, not a
+user message. The worker must submit its handover with `stopReason:
+"context-limit"`; normal persistence and orchestrator review then proceed.
+
+The notification is latched for that worker, preventing repeated compaction
+attempts while it uses the reserve to finish. No history is summarized, omitted,
+or replaced. Manual compaction is also cancelled. Actual provider errors are
+preserved without overflow-compaction/replay. A large turn can still exhaust
+provider capacity before handoff; the reserve is headroom, not a guarantee.
+The orchestrator has no `finish_task`: its threshold is an explicit interruption,
+not a fabricated worker handover. Its context exhaustion is recorded for review.
+
 ### Archive a stopped run
 
 An unfinished run blocks new intake, even when you reuse the same prompt file.
@@ -256,8 +297,8 @@ it does not count assignments or completed workflow rounds. Invalid files fail
 preflight rather than silently disabling the limit. The resolved setting is
 frozen into new run configurations; edits do not affect an in-progress run.
 `promptTimeoutMs` sets the deadline in milliseconds for each prompted phase
-(orchestrator or worker), including its tool continuations and final-answer or
-reminders. `0` disables this timer; omission also defaults to `0`.
+(orchestrator or worker), including its tool continuations, final-answer reminders,
+and context handoff. `0` disables this timer; omission also defaults to `0`.
 For the previous three-minute deadline, set `180000`. Positive values must be
 integers no greater than `2147483647` (the timer's supported range).
 Both limits are frozen per run. Unlimited execution can incur unbounded model
@@ -268,8 +309,8 @@ refAInery does not send an output-token cap (`max_tokens`,
 `max_completion_tokens`, or `max_output_tokens`) with agent requests. SDK defaults
 are removed at the final request-payload boundary, rather than replaced with a
 larger arbitrary limit. Model/provider defaults and actual capacity still apply.
-There is no application-estimated context cutoff or forced context handback.
-Pi automatic compaction remains disabled, and manual compaction is cancelled.
+There is no application-estimated context cutoff. Pi's own threshold detection
+requests worker handoff as described above; actual compaction is always cancelled.
 The former 90-second provider-timeout override is also removed; transport-level
 defaults still apply. Provider errors remain visible rather than being hidden by
 compaction or automatic replay.

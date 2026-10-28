@@ -65,7 +65,13 @@ const finalOptions = { storage: join(root, 'test'), config, prompt: 'Final publi
   git: { root, environment: 'test' }, scenario: { prompt: 'Final publication failure', responses: [
     { agent: 'orchestrator', tool: 'finish_request', arguments: { outcome: 'success', summary: 'Done', rationale: 'Done' } },
   ] } };
-try { await assert.rejects(runOnce(finalOptions), /Milestone incomplete/); }
+try {
+  await assert.rejects(runOnce(finalOptions), error => {
+    assert.match(error.message, /Milestone incomplete/);
+    assert.match(error.cause?.message ?? '', /Injected final Git publication failure/);
+    return true;
+  });
+}
 finally { GitPublisher.prototype.publish = originalPublish; }
 assert.match(await readFile(join(root, 'test/.writer-lock/owner.json'), 'utf8'), /pid/);
 const failed = (await loadProduction(new Store(join(root, 'test')))).runs.find(run => run.id !== result.runId);

@@ -21,7 +21,8 @@ try {
   const prompt = values["prompt-file"] ? await readFile(values["prompt-file"], "utf8") : scenario?.prompt;
   if (!prompt) throw new Error("A production request needs --prompt-file");
   const result = await runOnce({ storage: storageRoot, config: configRoot, prompt,
-    selectedModel: model.model, registryURL: scenario ? join(configRoot, model.registry) : model.registry,
+    selectedModel: model.model, contextWindow: model.contextWindow,
+    compactionReserveTokens: model.compactionReserveTokens, registryURL: scenario ? join(configRoot, model.registry) : model.registry,
     apiKey, scenario, signal: controller.signal,
     git: mode === "prod" ? { root: gitRoot!, environment: "prod" } : undefined,
     onProgress: (stage) => console.log(`refAInery ${mode}: ${stage}`) });

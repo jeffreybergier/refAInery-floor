@@ -22,7 +22,7 @@
         "models": { "type": "array", "minItems": 1, "maxItems": 1, "items": {
           "type": "object", "additionalProperties": false,
           "required": ["id", "provider", "modelId", "contextWindow"],
-          "properties": { "id": { "const": "default" }, "provider": { "enum": ["openrouter", "faux"] }, "modelId": { "$ref": "#/$defs/text" }, "contextWindow": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 } }
+          "properties": { "id": { "const": "default" }, "provider": { "enum": ["openrouter", "faux"] }, "modelId": { "$ref": "#/$defs/text" }, "contextWindow": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }, "compactionReserveTokens": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 } }
         } },
         "runtime": {
           "description": "Frozen runtime limits; optional for historical checkpoints.",

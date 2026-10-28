@@ -19,6 +19,9 @@ try {
   assert.match(await page.locator('#snapshot-time').textContent(),/TEST saved workflow/);
   assert.match(await page.locator('#outcome-chart').textContent(),/decisions recorded/);
   assert.match(await page.locator('#configuration-models').textContent(),/faux \/ scripted-workflow/);
+  const savedModel=(await (await fetch(origin+'/api/v1/preview')).json()).runs[0].checkpoints[0].configuration.models[0];
+  assert.ok((await page.locator('#configuration-models').textContent()).includes(
+    `Pi context threshold: >${(savedModel.contextWindow-savedModel.compactionReserveTokens).toLocaleString('en-US')}`));
   await page.locator('.floor-job-button').last().click();
   const inspector=page.locator('.floor-inspector');
   assert.match(await inspector.textContent(),/Plan history/);
