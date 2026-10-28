@@ -13,7 +13,7 @@ async function root(t) {
 
 test('absent runtime configuration defaults to unlimited', async t => {
   assert.deepEqual((await loadConfiguration(await root(t))).runtime,
-    { schemaVersion: 1, maxInferenceCalls: 0 });
+    { schemaVersion: 1, maxInferenceCalls: 0, promptTimeoutMs: 0 });
 });
 
 for (const limit of [0, 1, 15, 100]) {
@@ -23,11 +23,24 @@ for (const limit of [0, 1, 15, 100]) {
     await writeFile(join(path, 'runtime.json'), JSON.stringify(runtime));
     const config = await loadConfiguration(path);
     await writeFile(join(path, 'runtime.json'), JSON.stringify({ ...runtime, maxInferenceCalls: 999 }));
+    assert.deepEqual(config.runtime, { ...runtime, promptTimeoutMs: 0 });
+  });
+}
+
+for (const promptTimeoutMs of [0, 1, 180000, 2147483647]) {
+  test(`prompt timeout accepts and freezes ${promptTimeoutMs} milliseconds`, async t => {
+    const path = await root(t);
+    const runtime = { schemaVersion: 1, maxInferenceCalls: 15, promptTimeoutMs };
+    await writeFile(join(path, 'runtime.json'), JSON.stringify(runtime));
+    const config = await loadConfiguration(path);
+    await writeFile(join(path, 'runtime.json'), JSON.stringify({ ...runtime, promptTimeoutMs: 999 }));
     assert.deepEqual(config.runtime, runtime);
   });
 }
 
 for (const value of [
+  ...[-1, 1.5, '180000', null, false, 2147483648].map(promptTimeoutMs =>
+    ({ schemaVersion: 1, maxInferenceCalls: 0, promptTimeoutMs })),
   { schemaVersion: 1, maxInferenceCalls: -1 },
   { schemaVersion: 1, maxInferenceCalls: 1.5 },
   { schemaVersion: 1, maxInferenceCalls: '15' },

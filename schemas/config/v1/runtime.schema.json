@@ -11,6 +11,12 @@
       "minimum": 0,
       "maximum": 9007199254740991,
       "description": "Run-wide model call limit across all sessions; 0 disables the limit."
+    },
+    "promptTimeoutMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2147483647,
+      "description": "Deadline in milliseconds per prompted phase, including tool continuations and reminders; 0 or omission disables the timeout."
     }
   }
 }

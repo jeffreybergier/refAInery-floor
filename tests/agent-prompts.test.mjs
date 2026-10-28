@@ -12,7 +12,7 @@ import { readJournal } from '../source/backend/journal.ts';
 const calls = async (store, flow) => (await readJournal(store, flow.prefix)).entries.filter(e => e.type === 'inference' && e.data.revision === 2).map(e => e.data);
 import { Workflow, enqueue } from '../source/backend/workflow.ts';
 
-async function setup(t, role, text, responses, maxCalls = undefined, personalityId = null) {
+async function setup(t, role, text, responses, maxCalls = undefined, personalityId = null, promptTimeoutMs = 0) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-prompt-slots-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const store = new Store(root), config = await loadConfiguration(root);
@@ -52,7 +52,7 @@ async function setup(t, role, text, responses, maxCalls = undefined, personality
     current: { models: [{ id: 'test', context_length: 250000, supported_parameters: ['tools'] }] },
     reference: () => ({ registrySnapshotId: null, registryFreshness: 'fresh' }),
   };
-  const adapter = new PiAdapter(store, flow, registry, 'test', '', { workspace, tools: () => [] }, maxCalls, 217232, scripted);
+  const adapter = new PiAdapter(store, flow, registry, 'test', '', { workspace, tools: () => [] }, maxCalls, 217232, scripted, promptTimeoutMs);
   await adapter.initialize();
   const agent = await adapter.create(personality);
   t.after(() => agent.session.dispose());
@@ -62,6 +62,39 @@ const plainText = message => typeof message.content === 'string'
   ? message.content : message.content.filter(part => part.type === 'text').map(part => part.text).join('');
 
 for (const role of ['orchestrator', 'subagent']) {
+  for (const timeout of [0, 25]) {
+    test(`${role}: prompt timeout ${timeout} controls the phase deadline`, async t => {
+      const { agent } = await setup(t, role, { finalAnswer: '\n' }, [], undefined, null, timeout);
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const abort = t.mock.method(agent.session.agent, 'abort', () => {});
+      t.mock.method(agent.session, 'prompt', async () => {
+        t.mock.timers.tick(timeout || 180001);
+      });
+      if (timeout) {
+        await assert.rejects(agent.prompt('Task'), /Run halted/);
+        assert.equal(abort.mock.callCount(), 1);
+      } else {
+        await agent.prompt('Task');
+        assert.equal(abort.mock.callCount(), 0);
+      }
+    });
+  }
+
+  for (const fails of [false, true]) {
+    test(`${role}: prompt timer is cleared on ${fails ? 'failure' : 'success'}`, async t => {
+      const { agent } = await setup(t, role, { finalAnswer: '\n' }, [], undefined, null, 25);
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const abort = t.mock.method(agent.session.agent, 'abort', () => {});
+      t.mock.method(agent.session, 'prompt', async () => {
+        if (fails) throw new Error('Prompt failed');
+      });
+      if (fails) await assert.rejects(agent.prompt('Task'), /Prompt failed/);
+      else await agent.prompt('Task');
+      t.mock.timers.tick(26);
+      assert.equal(abort.mock.callCount(), 0);
+    });
+  }
+
   test(`${role}: firstReply is one persisted assistant seed before inference, not usage`, async t => {
     const seed = `Seeded ${role} reply`;
     const { agent, store, flow, contexts } = await setup(t, role, { firstReply: seed, finalAnswer: '\n' }, [{}, {}]);

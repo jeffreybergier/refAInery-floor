@@ -45,10 +45,12 @@ retain the legacy worker. See `schemas/config/v1/README.md` for the full contrac
 
 `runtime.json` configures `maxInferenceCalls` across all sessions in a run.
 The default is `0` (unlimited); positive integers cap model calls, including tool
-continuations and reminders. The setting is frozen per run. Other resource
-limits remain: 2,048 output tokens per call, no provider/agent retries, and a
-three-minute deadline per prompted phase. Long-context handback is not
-live-validated.
+continuations and reminders. The same file configures `promptTimeoutMs`, the
+per-prompted-phase deadline including tool continuations and reminders: `0`
+(or omission) disables it; `180000` restores the former three-minute timeout.
+Both settings are frozen per run. Other resource limits remain: 2,048 output
+tokens per call, no provider/agent retries, and separate provider/network/tool
+timeouts. Long-context handback is not live-validated.
 
 ## Ownership and sequencing
 

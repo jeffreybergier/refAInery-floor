@@ -218,12 +218,12 @@ The workflow is still supervised and single-request, with no automatic queue
 draining or replay. Multiple worker assignments are supported sequentially;
 each gets a fresh sandbox using the same workspace and pinned image.
 
-### Inference call limit
+### Inference call limit and prompt timeout
 
 Edit `refAInery-config/prod/runtime.json` (or `test/runtime.json`):
 
 ```json
-{"schemaVersion": 1, "maxInferenceCalls": 0}
+{"schemaVersion": 1, "maxInferenceCalls": 0, "promptTimeoutMs": 0}
 ```
 
 `0` means no inference call limit and is also the default when the file is
@@ -232,8 +232,14 @@ all workers in one run, including tool continuations and final-answer reminders;
 it does not count assignments or completed workflow rounds. Invalid files fail
 preflight rather than silently disabling the limit. The resolved setting is
 frozen into new run configurations; edits do not affect an in-progress run.
-Unlimited calls can incur unbounded model costs. Existing cancellation,
-three-minute prompt timeout, context guards, and fatal-error stops still apply.
+`promptTimeoutMs` sets the deadline in milliseconds for each prompted phase
+(orchestrator or worker), including its tool continuations and final-answer or
+handback reminders. `0` disables this timer; omission also defaults to `0`.
+For the previous three-minute deadline, set `180000`. Positive values must be
+integers no greater than `2147483647` (the timer's supported range).
+Both limits are frozen per run. Unlimited execution can incur unbounded model
+costs. Cancellation, provider/network/tool timeouts, context guards, and
+fatal-error stops still apply; this setting controls only the phase deadline.
 
 New request IDs use the first two UUID sections, e.g. `request-550e8400-e29b`.
 Their shared working directory is `workspaces/<request-id>` under storage,

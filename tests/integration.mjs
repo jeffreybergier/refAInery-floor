@@ -321,7 +321,7 @@ for (const limit of [0, 15]) {
   assert.equal(checkpoint.configuration.runtime.maxInferenceCalls, limit);
   assert.equal(saved.inferences.length, limit || 17);
   const frozen = JSON.parse(await readFile(join(runtimeStorage, 'runs', checkpoint.runId, 'config', 'frozen.json'), 'utf8'));
-  assert.deepEqual(frozen.runtime, { schemaVersion: 1, maxInferenceCalls: limit });
+  assert.deepEqual(frozen.runtime, { schemaVersion: 1, maxInferenceCalls: limit, promptTimeoutMs: 0 });
 }
 
 // Scripted errors use the real interruption path too; keep them out of the

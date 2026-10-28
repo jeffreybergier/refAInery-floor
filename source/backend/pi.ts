@@ -57,13 +57,15 @@ export class PiAdapter {
   private apiKey: string;
   readonly sandbox: Sandbox;
   readonly maxCalls: number;
+  readonly promptTimeoutMs: number;
   readonly scripted?: ScriptedResponses;
   readonly handbackAtTokens: number;
   constructor(store: Store, workflow: Workflow, registry: Registry,
     selected: string, apiKey: string, sandbox: Sandbox,
     maxCalls = 0, handbackAtTokens = 217232,
-    scripted?: ScriptedResponses) {
+    scripted?: ScriptedResponses, promptTimeoutMs = 0) {
     this.scripted = scripted;
+    this.promptTimeoutMs = promptTimeoutMs;
     this.store = store; this.workflow = workflow; this.registry = registry;
     this.selected = selected; this.apiKey = apiKey; this.sandbox = sandbox;
     this.maxCalls = maxCalls; this.handbackAtTokens = handbackAtTokens;
@@ -255,7 +257,9 @@ export class PiAdapter {
     return { session, sessionId, path, personality,
       prompt: async (prompt: string) => {
         if (this.scripted) this.scripted.agent = personality.id;
-        const timer = setTimeout(() => { this.fatal = true; session.agent.abort(); }, 180000);
+        const timer = this.promptTimeoutMs > 0
+          ? setTimeout(() => { this.fatal = true; session.agent.abort(); }, this.promptTimeoutMs)
+          : undefined;
         try {
           await session.prompt(prompt);
           if (contextHandback && personality.role === "subagent" && this.workflow.state.phase === "executing" && !this.fatal) {
@@ -279,7 +283,7 @@ export class PiAdapter {
             throw new Error("Pi turn did not finish successfully", { cause: last.errorMessage });
           }
         } finally {
-          clearTimeout(timer);
+          if (timer !== undefined) clearTimeout(timer);
           if (!this.fatal) await this.persist(session);
         }
       },

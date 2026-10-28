@@ -87,7 +87,7 @@ export async function runOnce(options: RunOptions) {
     const sandboxImage = await sandbox.start();
     await engine.journal.append("sandbox", { image: sandboxImage, name: sandbox.name, network: "none", hostMount: "workspace-only", workspace: sandbox.workspace, workerWorkspace: sandbox.workerWorkspace });
     const adapter = new PiAdapter(store, engine, registry, options.selectedModel, options.apiKey, sandbox,
-      config.runtime.maxInferenceCalls, 217232, scripted);
+      config.runtime.maxInferenceCalls, 217232, scripted, config.runtime.promptTimeoutMs);
     await adapter.initialize();
     options.apiKey = "";
     orchestrator = await adapter.create(config.personalities.find((p) => p.role === "orchestrator")!);

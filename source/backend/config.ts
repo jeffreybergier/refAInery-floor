@@ -29,8 +29,8 @@ export async function loadConfiguration(root: string) {
   await realpath(root); // A missing configuration root is not an absent overlay.
   const skills = await loadSkills(root);
   const runtimeSchema = JSON.parse(await readFile(new URL("../../schemas/config/v1/runtime.schema.json", import.meta.url), "utf8"));
-  const validateRuntime = ajv.compile<{ schemaVersion: 1; maxInferenceCalls: number }>(runtimeSchema);
-  let runtime = { schemaVersion: 1 as const, maxInferenceCalls: 0 };
+  const validateRuntime = ajv.compile<{ schemaVersion: 1; maxInferenceCalls: number; promptTimeoutMs?: number }>(runtimeSchema);
+  let runtime = { schemaVersion: 1 as const, maxInferenceCalls: 0, promptTimeoutMs: 0 };
   let hasRuntime = true;
   try { await lstat(join(root, "runtime.json")); }
   catch (error) {
@@ -40,7 +40,7 @@ export async function loadConfiguration(root: string) {
   if (hasRuntime) {
     const data: unknown = JSON.parse(await safeRead(root, "runtime.json"));
     if (!validateRuntime(data)) throw new Error(`Invalid runtime configuration: ${JSON.stringify(validateRuntime.errors)}`);
-    runtime = data;
+    runtime = { ...data, promptTimeoutMs: data.promptTimeoutMs ?? 0 };
   }
   // lstat distinguishes an absent manifest from a broken or escaping symlink.
   let explicitSelection = true;
