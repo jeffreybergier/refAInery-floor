@@ -215,16 +215,16 @@ boundary. Automatic continuation through compaction is not intended behavior. A 
 
 On each normal handback, including a context-limit handback:
 
-1. The subagent writes its Markdown handover and stops.
-2. The application exports that subagent's Pi session to an HTML file.
-3. The application saves a checkpoint referencing both files.
+1. The subagent submits its Markdown handover; the journal records the accepted text.
+2. The application publishes the stopped subagent's synced native Pi session prefix.
+3. The worker sandbox is stopped and a durable review checkpoint is saved.
 4. Control returns to the orchestrator to review the handover and decide next steps.
 
-The orchestrator's session is exported only when the overall run ends, not after
-individual turns. The final checkpoint references that HTML export and records
-the run's outcome. HTML is for human inspection; the handover is for continuing
-work. Export failures must remain explicit and recoverable, never represented as
-successfully saved files or repaired by rerunning the agent.
+All native sessions publish progress at completed Pi turns and control boundaries,
+including the orchestrator's in-progress session. Storage v2 does not require HTML
+exports. The viewer reads native JSONL; optional HTML downloads are derived safe
+views. Publication failure stops dispatch, never fabricates success or reruns the
+agent to repair a missing presentation artifact.
 
 ## 4. Handover document — agreed format
 
@@ -422,7 +422,8 @@ isolation; an allowlist alone is not a sandbox.
 Freeze complete personalities, resolved tool permissions, and the tool catalog/
 implementation version in each run's configuration. Attempts reference a frozen
 personality ID. Configuration edits affect future runs only; recovery must not
-silently substitute changed tool implementations. The supervised checkpoint schema includes the frozen configuration. The loader
+silently substitute changed tool implementations. Configuration is stored once;
+the projected state includes it and journal checkpoints bind its hash. The loader
 validates selected personalities against the role-specific catalog and explicitly
 loads their tools; arbitrary catalog plugins and recovery are not implemented.
 
@@ -431,8 +432,8 @@ The orchestrator's delegation schema and the backend enforce this frozen list.
 Listed `agents/<id>.json` files must exist and match ID and subagent role;
 unlisted files do not add runtime choices. Dispatch selects by ID and uses
 per-personality resolved prompts. Tasks persist the selection before dispatch,
-and attempts must retain it. Historical worker records remain readable; configs
-without a manifest retain the legacy worker. This does not impose a mandatory
+and attempts must retain it. Configs without a manifest retain the built-in
+worker; old generated storage is not migrated. This does not impose a mandatory
 testing gate or change the sequential execution model.
 
 The config repository contains orchestrator, implementer, and tester personalities.
@@ -453,58 +454,40 @@ milestone intentionally makes no web search/fetch calls. Test personalities omit
 native web capabilities. See `schemas/config/v1/README.md` and
 `source/extensions/README.md` for validation and loading contracts.
 
-## 6. Checkpoints — saved run state
+## 6. Storage v2 — native sessions and checkpoint history
 
-A **checkpoint** is a complete saved snapshot of where a run stands. It lets the
-application recover its progress after restarting instead of guessing from a
-conversation transcript.
+A checkpoint is a durable **workflow boundary**, not a separate snapshot file.
+Each run has one append-only `workflow.jsonl`, one frozen configuration, and one
+native Pi JSONL per agent session. The journal records state deltas, accepted
+Markdown documents, inference intent/results, sandbox provenance, and synced
+session-prefix publications. Rebuilding it yields complete validated control
+state and a small checkpoint history. It does not infer control decisions from
+assistant prose, equate tool success with acceptance, or replay uncertain work.
 
-It records or references:
+Native JSONL is canonical for conversation history. Retain the entire Pi tree,
+not just an active-branch export or compacted model context. Every publication
+binds a byte count, checksum, entry count, session identity and active leaf.
+Readers serve only that prefix. Completed turns update the UI independently of
+Git. System/thinking content and all-branch viewing are explicit viewer controls.
+HTML downloads are optional derived presentation, never a completion gate.
 
-- The run and original request identities, status, and current execution phase.
-- The frozen configuration and current plan.
-- Subagent tasks and attempts, including the active attempt, model selections,
-  and earlier outcomes.
-- Pi session identities and locations.
-- Handovers awaiting review and orchestrator decisions already applied.
-- Run-relative paths to each stopped subagent's handover and exported session HTML,
-  associated with its attempt and Pi session identity.
-- The orchestrator's exported session HTML in the final checkpoint.
+The journal has consecutive hashed events and separate commit markers written
+only after event fsync. A serialized writer saves referenced data before its
+checkpoint, and awaits publication before acknowledging or dispatching further
+work. Incomplete/unmarked tails are reported and block dispatch. Complete corrupt
+records and missing/changed published data fail closed; no silent rollback or
+automatic stale-lock reclamation is allowed. Saved state is not a heartbeat.
 
-Save a new numbered JSON file at meaningful transitions rather than overwriting
-the previous snapshot:
+Production commits meaningful control checkpoints locally using an explicit file
+allowlist and private Git index. Include referenced immutable registry snapshots;
+exclude workspaces, private scratch, mutable registry status and unrelated files.
+Preserve unrelated operator work. Never push automatically or give workers Git
+repository access. Publication failure halts further dispatch. The viewer and
+interactive scripted environment do not need Git access.
 
-```text
-checkpoints/
-  000001.json   # Run created
-  000002.json   # Subagent assignment saved, ready to dispatch
-  000003.json   # Subagent stopped; handover and HTML saved, awaiting review
-  000004.json   # Orchestrator decision saved with resulting run state
-```
-
-Intermediate checkpoints, such as an assignment saved before dispatch, do not
-trigger HTML exports. Subagent handback and overall run end are the export
-boundaries. Preserve the Markdown, Pi conversation files, and HTML exports as
-separate files; checkpoint JSON references them instead of embedding their contents.
-
-These are illustrative milestones, not a fixed sequence. Each checkpoint is the
-complete workflow state, not just a change event. The latest durably committed
-snapshot is authoritative. A corrupt checkpoint or missing referenced file must
-produce an explicit recovery error, not silent rollback.
-
-Use one application-owned writer. Save referenced documents before committing the
-checkpoint, and commit it durably before acknowledging or dispatching subsequent
-work. Ignore unfinished temporary writes. Saved dispatch intent does not prove
-execution occurred; uncertain actions must not be blindly repeated on recovery.
-
-JSON holds identities and workflow state. Markdown holds plans and handovers.
-Pi owns its conversation files; our records reference them rather than redefine
-their contents. A checkpoint is not a transcript or a workspace backup.
-
-`schemas/storage/v1/checkpoint.schema.json` now defines the supervised checkpoint
-including assignments, attempts, plan revisions, decisions, and frozen config.
-Runtime validation also enforces sequential execution and history preservation.
-Queue membership is derived from intake/run linkage; it is not an independently
-mutable queue file. Registry and inference record contracts currently live in
-TypeScript. See `docs/supervised-milestone.md` for the implemented file layout,
-durable publication, and explicit operator-recovery requirement.
+`schemas/storage/v2/state.schema.json` defines materialized control state.
+`schemas/storage/v2/README.md` defines the journal protocol, layout, publication
+boundaries, Git policy and viewer API. Immutable intake retains its v1 schema;
+queue membership is derived from request/run linkage. No migration from old
+generated storage is required or implemented. Historical design fixtures remain
+separate regression inputs, not a runtime fallback.

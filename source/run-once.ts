@@ -14,6 +14,8 @@ try {
     "prompt-file": { type: "string" }, scenario: { type: "string", default: "happy-path" },
   } });
   const mode = environment();
+  const gitRoot = process.env.REFAINERY_GIT_ROOT;
+  if (mode === "prod" && !gitRoot) throw new Error("Production runs require the trusted storage Git publisher mount");
   const model = await modelConfiguration();
   const scenario = mode === "test" ? await loadScenario(configRoot, values.scenario!) : undefined;
   const prompt = values["prompt-file"] ? await readFile(values["prompt-file"], "utf8") : scenario?.prompt;
@@ -21,6 +23,7 @@ try {
   const result = await runOnce({ storage: storageRoot, config: configRoot, prompt,
     selectedModel: model.model, registryURL: scenario ? join(configRoot, model.registry) : model.registry,
     apiKey, scenario, signal: controller.signal,
+    git: mode === "prod" ? { root: gitRoot!, environment: "prod" } : undefined,
     onProgress: (stage) => console.log(`refAInery ${mode}: ${stage}`) });
   console.log(JSON.stringify(result));
 } catch (error) {

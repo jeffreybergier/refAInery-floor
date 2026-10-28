@@ -7,7 +7,9 @@ import { fauxAssistantMessage, fauxText } from '@earendil-works/pi-ai/providers/
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { loadConfiguration } from '../source/backend/config.ts';
 import { PiAdapter, exportSession } from '../source/backend/pi.ts';
-import { Store, names } from '../source/backend/storage.ts';
+import { Store } from '../source/backend/storage.ts';
+import { readJournal } from '../source/backend/journal.ts';
+const calls = async (store, flow) => (await readJournal(store, flow.prefix)).entries.filter(e => e.type === 'inference' && e.data.revision === 2).map(e => e.data);
 import { Workflow, enqueue } from '../source/backend/workflow.ts';
 
 async function setup(t, role, text, responses, maxCalls = undefined, personalityId = null) {
@@ -28,6 +30,7 @@ async function setup(t, role, text, responses, maxCalls = undefined, personality
     ...config, id: 'config-test', models: [{ id: 'default', provider: 'faux', modelId: 'test', contextWindow: 250000 }],
     orchestratorModel: 'default',
   });
+  await flow.save();
   for (const extension of config.extensions) {
     await store.document(`${flow.prefix}/config/extensions/${extension.name}.ts`, extension.code);
   }
@@ -74,7 +77,7 @@ for (const role of ['orchestrator', 'subagent']) {
     assert.equal(seeds[0].provider, 'refainery');
     assert.equal(seeds[0].model, 'firstReply');
     assert.equal(seeds[0].usage.totalTokens, 0);
-    assert.equal((await names(store.path(flow.prefix, 'inferences'))).length, 2);
+    assert.equal((await calls(store, flow)).length, 2);
     const exported = await exportSession(store, flow.prefix, agent.session, role);
     assert.equal(exported.state, 'saved');
     const html = await readFile(store.path(flow.prefix, exported.path), 'utf8');
@@ -110,8 +113,7 @@ for (const id of ['implementer', 'tester']) {
     assert.equal(contexts.length, 2);
     assert.ok(contexts[0].messages.some(m => m.role === 'assistant' && plainText(m) === firstReply));
     assert.equal(plainText(contexts[1].messages.at(-1)), finalAnswer);
-    for (const file of await names(store.path(flow.prefix, 'inferences'))) {
-      const record = JSON.parse(await readFile(store.path(flow.prefix, 'inferences', file, '000002.json'), 'utf8'));
+    for (const record of await calls(store, flow)) {
       assert.equal(record.personalityId, id);
     }
   });
@@ -139,7 +141,7 @@ for (const limit of [undefined, 0]) {
 test('positive inference limit is shared across sessions and blocks the next call', async t => {
   const { agent, adapter, contexts, store, flow } = await setup(t, 'orchestrator',
     { firstReply: '\n', finalAnswer: '\n' }, [{}, {}, {}], 2);
-  const second = await adapter.create(agent.personality);
+  const second = await adapter.create(agent.personality, 'second');
   t.after(() => second.session.dispose());
   await agent.prompt('First');
   await second.prompt('Second');
@@ -148,7 +150,7 @@ test('positive inference limit is shared across sessions and blocks the next cal
     return true;
   });
   assert.equal(contexts.length, 2);
-  assert.equal((await names(store.path(flow.prefix, 'inferences'))).length, 2);
+  assert.equal((await calls(store, flow)).length, 2);
 });
 
 test('unlimited inference does not bypass a halted run', async t => {

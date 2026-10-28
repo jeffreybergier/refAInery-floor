@@ -3,15 +3,19 @@ import { createServer } from "node:http";
 import { loadPreview, readPreviewTranscript } from "./preview.ts";
 import { loadWorkflowPreview, readWorkflowDocument } from "./workflow-preview.ts";
 import type { PreviewDirectories } from "./preview.ts";
-import { Store, safeRead } from "./backend/storage.ts";
-import { loadProduction } from "./backend/workflow.ts";
-import { piExportDocument, SCRIPT_FREE_DOCUMENT_POLICY } from "./backend/pi-export.ts";
+import { Store } from "./backend/storage.ts";
+import { loadProduction, loadRun } from "./backend/workflow.ts";
+import { readSession } from "./backend/sessions.ts";
+import { SCRIPT_FREE_DOCUMENT_POLICY } from "./backend/pi-export.ts";
 
 // Explicit routes keep source, configuration, and credentials out of the web root.
 const assets = new Map([
   ["/v1", ["./public/intake.html", "text/html; charset=utf-8"]],
   ["/v2", ["./public/index.html", "text/html; charset=utf-8"]],
   ["/assets/intake.js", ["./public/intake.js", "text/javascript; charset=utf-8"]],
+  ["/assets/session.js", ["./public/session.js", "text/javascript; charset=utf-8"]],
+  ["/assets/markdown.js", ["./public/markdown.js", "text/javascript; charset=utf-8"]],
+  ["/assets/marked.min.js", ["../node_modules/@earendil-works/pi-coding-agent/dist/core/export-html/vendor/marked.min.js", "text/javascript; charset=utf-8"]],
   ["/assets/workflow.js", ["./public/workflow.js", "text/javascript; charset=utf-8"]],
   ["/assets/refainery.css", ["./public/refainery.css", "text/css; charset=utf-8"]],
   ["/assets/preview.js", ["./public/preview.js", "text/javascript; charset=utf-8"]],
@@ -68,19 +72,57 @@ export function createAppServer(preview?: PreviewDirectories, production?: Store
       }
       return;
     }
-    const productionDocument = /^\/production\/v1\/documents\/(run-[a-zA-Z0-9-]+)\/((?:plans|handovers|exports)\/[a-zA-Z0-9_-]+\.(?:md|html))$/.exec(pathname);
+    const sessionPage = /^\/sessions\/(run-[a-zA-Z0-9-]+)\/([a-zA-Z0-9-]+)$/.exec(pathname);
+    if (production && sessionPage) {
+      try {
+        const run = await loadRun(production, sessionPage[1]);
+        if (!run.sessions.some(session => session.sessionId === sessionPage[2])) { response.writeHead(404); response.end(); return; }
+        response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        response.end(request.method === "HEAD" ? undefined : await readFile(new URL("./public/session.html", import.meta.url)));
+      } catch { response.writeHead(503); response.end(); }
+      return;
+    }
+    const sessionAPI = /^\/api\/v2\/sessions\/(run-[a-zA-Z0-9-]+)\/([a-zA-Z0-9-]+)(\/download)?$/.exec(pathname);
+    if (production && sessionAPI) {
+      try {
+        const run = await loadRun(production, sessionAPI[1]);
+        const publication = run.sessions.find(session => session.sessionId === sessionAPI[2]);
+        if (!publication) { response.writeHead(404); response.end(); return; }
+        const query = new URL(request.url!, "http://localhost").searchParams;
+        const offset = Number(query.get("offset") ?? 0), limit = Number(query.get("limit") ?? 100);
+        if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 200 || offset > publication.entries) {
+          response.writeHead(400); response.end(); return;
+        }
+        const revision = query.get("revision");
+        if (revision && revision !== publication.sha256) { response.writeHead(409); response.end(); return; }
+        const session = await readSession(production, `runs/${sessionAPI[1]}`, publication);
+        if (sessionAPI[3]) {
+          response.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "Content-Disposition": `attachment; filename="${publication.sessionId}.jsonl"` });
+          response.end(request.method === "HEAD" ? undefined : session.content);
+        } else {
+          const end = Math.min(offset + limit, publication.entries);
+          response.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+          response.end(request.method === "HEAD" ? undefined : JSON.stringify({ schemaVersion: 2,
+            runId: run.state.runId, status: run.state.status, phase: run.state.phase,
+            savedAt: run.history.at(-1)!.savedAt, journal: run.journal, publication,
+            header: session.header, entries: session.entries.slice(offset, end),
+            offset, nextOffset: end < publication.entries ? end : null }));
+        }
+      } catch { response.writeHead(503); response.end(request.method === "HEAD" ? undefined : "Session unavailable or invalid"); }
+      return;
+    }
+    const productionDocument = /^\/production\/v1\/documents\/(run-[a-zA-Z0-9-]+)\/((?:plans|handovers)\/[a-zA-Z0-9_-]+\.md)$/.exec(pathname);
     if (production && productionDocument) {
       try {
-        const data = await loadProduction(production);
         const [, runId, path] = productionDocument;
-        if (!data.documents.some((doc) => doc.runId === runId && doc.path === path)) {
+        const data = await loadRun(production, runId);
+        const document = data.documents.find(doc => doc.path === path);
+        if (!document) {
           response.writeHead(404); response.end(); return;
         }
-        const content = await safeRead(production.root, `runs/${runId}/${path}`);
-        const exported = path.startsWith("exports/") && path.endsWith(".html") ? piExportDocument(content) : null;
-        response.setHeader("Content-Security-Policy", exported?.policy ?? SCRIPT_FREE_DOCUMENT_POLICY);
-        response.writeHead(200, { "Content-Type": path.endsWith(".md") ? "text/plain; charset=utf-8" : "text/html; charset=utf-8" });
-        response.end(request.method === "HEAD" ? undefined : exported?.content ?? content);
+        response.setHeader("Content-Security-Policy", SCRIPT_FREE_DOCUMENT_POLICY);
+        response.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+        response.end(request.method === "HEAD" ? undefined : document.text);
       } catch {
         response.writeHead(503); response.end(request.method === "HEAD" ? undefined : "Production document unavailable\n");
       }

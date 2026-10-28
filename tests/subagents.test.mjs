@@ -145,7 +145,7 @@ test('checkpoints enforce selected task and attempt identity and immutable selec
   assert.throws(() => validateCheckpoint(changed, state), /Changed task personality/);
   state.tasks[0].attempts.push({ id: 'attempt-test', title: 'Task', number: 1, model: 'default', personality: 'implementer',
     sessionId: 'session-tester', sessionPath: 'sessions/tester.jsonl', status: 'running', startedAt: now(), endedAt: null,
-    handover: null, export: { state: 'not-due', path: null, error: null }, stopReason: null,
+    handover: null, transcript: { state: 'not-due', path: null, error: null }, stopReason: null,
     review: 'not-submitted', reviewedAt: null, retryReason: null, planRevision: null });
   assert.throws(() => validateCheckpoint(state), /Attempt personality differs/);
 });

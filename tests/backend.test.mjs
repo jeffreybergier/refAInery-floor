@@ -9,7 +9,7 @@ import { Workflow, enqueue, queuedRequests, loadProduction, notDue } from '../so
 import { observeProvider, PiAdapter } from '../source/backend/pi.ts';
 import { createAppServer } from '../source/server.ts';
 import { workflowPresentation } from '../source/public/workflow.js';
-import { nativeExport, withLegacyFallback } from './helpers/pi-export.mjs';
+import { digest } from '../source/backend/journal.ts';
 import { validateCheckpoint } from '../source/backend/validation.ts';
 
 const configuration = () => ({ id: identity('config'), personalities: [], extensions: [], sdkVersion: '1.4.0',
@@ -25,8 +25,17 @@ async function planning(t) {
   const store=await setup(t), request=await enqueue(store,'Preserve this prompt.\n');
   const flow=new Workflow(store,request,configuration());
   flow.state.orchestrator.sessionId='session-orchestrator';flow.state.orchestrator.sessionPath='sessions/orchestrator.jsonl';
-  await store.document(`${flow.prefix}/sessions/orchestrator.jsonl`, 'test-only session placeholder\n');
-  await flow.save();await flow.beginTurn();return {store,flow,request};
+  await flow.save();
+  await nativeSession(flow, flow.state.orchestrator);
+  await flow.beginTurn();return {store,flow,request};
+}
+async function nativeSession(flow, record) {
+  const content = [
+    { type: 'session', version: 3, id: record.sessionId, timestamp: now(), cwd: '/workspace' },
+    { type: 'message', id: 'first', parentId: null, timestamp: now(), message: { role: 'user', content: 'Fixture prompt', timestamp: Date.now() } },
+  ].map(JSON.stringify).join('\n') + '\n';
+  await flow.store.document(`${flow.prefix}/${record.sessionPath}`, content);
+  await flow.recordSession({ path: record.sessionPath, sessionId: record.sessionId, bytes: Buffer.byteLength(content), sha256: digest(content), leafId: 'first', entries: 1 });
 }
 const action=(f,id,name,args)=>f.action('orchestrator','session-orchestrator',id,name,args);
 const assignment={personality:'worker',model:'default',title:'Small task',assignment:'Do it',rationale:'Next step'};
@@ -55,7 +64,8 @@ test('role/session authority, idempotent calls and optional plan revision histor
   await assert.rejects(action(flow,'p','update_plan',{markdown:'changed'}),/reused/);
   assert.equal(flow.state.plans.length,1);
   await action(flow,'p2','update_plan',{markdown:'# Plan\nSecond'});
-  assert.equal(await readFile(store.path(flow.prefix,'plans/000001.md'),'utf8'),'# Plan\nFirst');
+  assert.equal(flow.readDocument('plans/000001.md'),'# Plan\nFirst');
+  assert.deepEqual(await names(store.path(flow.prefix, 'plans')), []);
   await action(flow,'a','spawn_subagent',assignment);
   assert.equal(flow.state.pendingAction.kind,'assign');
   await assert.rejects(action(flow,'late','update_plan',{markdown:'late'}),/planning/);
@@ -63,7 +73,7 @@ test('role/session authority, idempotent calls and optional plan revision histor
 
 test('write failure poisons workflow and prevents later actions',async(t)=>{
   const {flow,store}=await planning(t);
-  store.save=async()=>{throw Error('simulated disk failure')};
+  flow.journal.append=async()=>{throw Error('simulated disk failure')};
   await assert.rejects(action(flow,'p','update_plan',{markdown:'plan'}));
   await assert.rejects(action(flow,'a','spawn_subagent',assignment),/degraded/);
 });
@@ -75,9 +85,9 @@ async function handback(t, stopReason = 'success', { plan = true, markdown = han
   flow.state.pendingAction=null;flow.state.phase='executing';
   flow.state.tasks[0].attempts.push({id:'attempt-one',title:'Small task',number:1,model:'default',personality:'worker',
     sessionId:'session-worker',sessionPath:'sessions/worker.jsonl',status:'running',startedAt:now(),endedAt:null,
-    handover:null,export:notDue(),stopReason:null,review:'not-submitted',reviewedAt:null,retryReason:null,planRevision:flow.state.plan});
-  await store.document(`${flow.prefix}/sessions/worker.jsonl`, 'test-only session placeholder\n');
+    handover:null,transcript:notDue(),stopReason:null,review:'not-submitted',reviewedAt:null,retryReason:null,planRevision:flow.state.plan});
   await flow.save();
+  await nativeSession(flow, flow.state.tasks[0].attempts[0]);
   await assert.rejects(flow.action('subagent','wrong','h','finish_task',{markdown:handover,stopReason}));
   await assert.rejects(flow.action('subagent','session-worker','bad','finish_task',{markdown:'',stopReason}));
   await assert.rejects(flow.action('subagent','session-worker','legacy','submit_handover',{markdown:handover,stopReason}),/authorized/);
@@ -86,9 +96,8 @@ async function handback(t, stopReason = 'success', { plan = true, markdown = han
   await flow.action('subagent','session-worker','h','finish_task',{markdown,stopReason});
   assert.equal(flow.state.phase,'stopping-worker');
   const a=flow.state.tasks[0].attempts[0];a.endedAt=now();a.status='completed';
-  a.export={state:'pending',path:null,error:null};await flow.save();
-  await store.document(`${flow.prefix}/exports/worker.html`,'<html>Worker session</html>');
-  flow.state.tasks[0].attempts[0].export={state:'saved',path:'exports/worker.html',error:null};
+  a.transcript={state:'pending',path:null,error:null};await flow.save();
+  flow.state.tasks[0].attempts[0].transcript={state:'saved',path:'sessions/worker.jsonl',error:null};
   flow.state.tasks[0].attempts[0].review='pending';flow.state.phase='awaiting-review';await flow.save();
   return context;
 }
@@ -99,13 +108,12 @@ test('handover -> new plan -> decision uses real saved documents and no acceptan
   await action(flow,'plan2','update_plan',{markdown:'# Final plan\nDone'});
   await action(flow,'finish','finish_request',{outcome:'success',summary:'done',rationale:'checked'});await flow.endTurn();
   assert.equal(flow.state.tasks[0].attempts[0].review,'decided');
-  await store.document(`${flow.prefix}/exports/orchestrator.html`,'<html>Final session</html>');
-  flow.state.orchestrator.export={state:'saved',path:'exports/orchestrator.html',error:null};
+  flow.state.orchestrator.transcript={state:'saved',path:'sessions/orchestrator.jsonl',error:null};
   await flow.finishRequest();
   assert.equal(flow.state.status,'completed');
   assert.ok(flow.state.endedAt);
   const data=await loadProduction(store), view=workflowPresentation(data);
-  assert.equal(data.mode,'production');assert.equal(data.documents.length,5);
+  assert.equal(data.mode,'production');assert.equal(data.documents.length,3);
   assert.equal(view.operations.outcomes.decided,1);assert.equal(view.operations.outcomes.accepted,0);
   assert.equal(view.runs[0].plans.length,2);assert.equal((await queuedRequests(store)).length,0);
 });
@@ -117,7 +125,7 @@ test('workers can start without a plan and submit arbitrary nonempty handover Ma
   assert.deepEqual(flow.state.plans, []);
   assert.equal(flow.state.tasks[0].attempts[0].planRevision, null);
   assert.equal(flow.state.decisions[0].plan, null);
-  assert.equal(await readFile(store.path(flow.prefix, flow.state.tasks[0].attempts[0].handover), 'utf8'), markdown);
+  assert.equal(flow.readDocument(flow.state.tasks[0].attempts[0].handover), markdown);
   const data = await loadProduction(store);
   assert.equal(workflowPresentation(data).runs[0].plan, undefined);
   const invalid = structuredClone(flow.state);
@@ -176,8 +184,7 @@ for (const outcome of ['success', 'failure', 'question']) {
       await assert.rejects(flow.finishRequest(), /durable/);
       await flow.endTurn();
       await assert.rejects(flow.finishRequest(), /durable/);
-      await store.document(`${flow.prefix}/exports/orchestrator.html`, '<html>Question or failure</html>');
-      flow.state.orchestrator.export = { state: 'saved', path: 'exports/orchestrator.html', error: null };
+      flow.state.orchestrator.transcript = { state: 'saved', path: 'sessions/orchestrator.jsonl', error: null };
       await flow.finishRequest();
       const saved = (await loadProduction(store)).runs[0].checkpoints.at(-1);
       assert.equal(saved.resultSummary, args.summary);
@@ -194,7 +201,7 @@ for (const outcome of ['success', 'failure', 'question']) {
         for (const change of [
           { endedAt: now() }, { resultSummary: null }, { phase: 'ended' },
           { pendingAction: { kind: 'assign' } }, { failure: 'interrupted' },
-          { orchestrator: { ...saved.orchestrator, export: notDue() } },
+          { orchestrator: { ...saved.orchestrator, transcript: notDue() } },
         ]) assert.throws(() => validateCheckpoint({ ...saved, ...change }), /boundary/);
       } else assert.deepEqual(await queuedRequests(store), []);
       await assert.rejects(flow.beginTurn(), /not active/);
@@ -203,38 +210,41 @@ for (const outcome of ['success', 'failure', 'question']) {
   }
 }
 
-test('production API serves only referenced documents, never sessions; corruption fails closed',async(t)=>{
+test('production API serves accepted journal documents; corruption fails closed',async(t)=>{
   const {store,flow}=await handback(t);
   const server=createAppServer(undefined,store);await new Promise(r=>server.listen(0,'127.0.0.1',r));
   t.after(()=>new Promise(r=>server.close(r)));
   const base=`http://127.0.0.1:${server.address().port}`;
   const result=await (await fetch(base+'/api/v1/preview')).json();
   assert.equal(result.mode,'production');
-  const doc=await fetch(base+result.documents.find(d=>d.kind==='html').url);
+  const doc=await fetch(base+result.documents.find(d=>d.kind==='markdown').url);
   assert.match(doc.headers.get('content-security-policy'),/sandbox;/);
   assert.equal((await fetch(base+`/production/v1/documents/${flow.state.runId}/sessions/worker.jsonl`)).status,404);
   assert.equal((await fetch(base+`/production/v1/documents/${flow.state.runId}/plans/unknown.md`)).status,404);
-  const files=await names(store.path(flow.prefix,'checkpoints'));
-  await writeFile(store.path(flow.prefix,'checkpoints',files.at(-1)),'invalid');
+  await writeFile(store.path(flow.prefix,'workflow.jsonl'),'invalid\n');
   assert.equal((await fetch(base+'/api/v1/preview')).status,503);
 });
 
-test('production route repairs legacy Pi presentation only; HEAD agrees and Markdown stays script-free',async(t)=>{
-  const {store,flow}=await handback(t), {html}=await nativeExport(store.root);
-  const file=store.path(flow.prefix,'exports/worker.html'), legacy=withLegacyFallback(html);
-  await writeFile(file,legacy);
+test('referenced native sessions support pagination, downloads and HEAD, never arbitrary paths',async(t)=>{
+  const {store,flow}=await handback(t);
   const server=createAppServer(undefined,store);await new Promise(r=>server.listen(0,'127.0.0.1',r));
   t.after(()=>new Promise(r=>server.close(r)));
-  const base=`http://127.0.0.1:${server.address().port}/production/v1/documents/${flow.state.runId}/`;
-  const get=await fetch(base+'exports/worker.html'),head=await fetch(base+'exports/worker.html',{method:'HEAD'});
-  assert.equal(get.status,200);assert.equal(await get.text(),html);
-  assert.match(get.headers.get('content-security-policy'),/^sandbox allow-scripts allow-downloads;/);
-  assert.equal(head.headers.get('content-security-policy'),get.headers.get('content-security-policy'));
-  assert.equal(await head.text(),'');assert.equal(await readFile(file,'utf8'),legacy);
-  assert.match((await fetch(base+'plans/000001.md')).headers.get('content-security-policy'),/^sandbox;/);
-  assert.equal((await fetch(base+'pi-private/orchestrator.html')).status,404);
-  await writeFile(file,html.replace('<body>','<body><script>window.pwned=1</script>'));
-  assert.match((await fetch(base+'exports/worker.html')).headers.get('content-security-policy'),/^sandbox;/);
+  const base=`http://127.0.0.1:${server.address().port}`;
+  const path=`/api/v2/sessions/${flow.state.runId}/session-worker`;
+  const response=await fetch(base+path), data=await response.json();
+  assert.equal(response.status,200);assert.equal(data.entries.length,1);
+  assert.equal(data.header.id,'session-worker');assert.equal(data.nextOffset,null);
+  assert.equal((await fetch(base+path+'?offset=1')).status,200);
+  for (const query of ['?limit=201','?offset=-1','?offset=2','?limit=0']) assert.equal((await fetch(base+path+query)).status,400);
+  assert.equal((await fetch(base+path+'?revision=stale')).status,409);
+  assert.equal((await fetch(base+path+'/download?revision=stale')).status,409);
+  const download=await fetch(base+path+'/download'), head=await fetch(base+path+'/download',{method:'HEAD'});
+  assert.match(download.headers.get('content-disposition'),/attachment/);
+  assert.equal(await download.text(),await readFile(store.path(flow.prefix,'sessions/worker.jsonl'),'utf8'));
+  assert.equal(head.headers.get('content-type'),download.headers.get('content-type'));assert.equal(await head.text(),'');
+  assert.equal((await fetch(base+`/sessions/${flow.state.runId}/session-worker`)).status,200);
+  assert.equal((await fetch(base+`/sessions/${flow.state.runId}/unknown`)).status,404);
+  assert.equal((await fetch(base+`/production/v1/documents/${flow.state.runId}/pi-private/orchestrator.html`)).status,404);
 });
 
 test('missing stopped Pi session is an error, not a transcript-based fallback',async(t)=>{
@@ -249,9 +259,9 @@ test('frozen configuration cannot change between checkpoints',async(t)=>{
   await assert.rejects(flow.save(),/checkpoint chain/);
 });
 
-test('referenced document symlink escape fails closed',async(t)=>{
-  const {store,flow}=await planning(t);await action(flow,'p','update_plan',{markdown:'plan'});
-  const file=store.path(flow.prefix,flow.state.plan);await rm(file);await symlink('/etc/passwd',file);
+test('referenced session symlink escape fails closed',async(t)=>{
+  const {store,flow}=await planning(t);
+  const file=store.path(flow.prefix,'sessions/orchestrator.jsonl');await rm(file);await symlink('/etc/passwd',file);
   await assert.rejects(loadProduction(store),/location/);
 });
 

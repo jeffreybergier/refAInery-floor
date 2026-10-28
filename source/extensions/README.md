@@ -72,16 +72,16 @@ The tool catalog is `refainery-tools-v5`. Worker stop reasons are `success`,
 `failure`, and `context-limit`; request outcomes are `success`, `failure`, and
 `question`. The backend maps request success/failure to the existing
 completed/failed run statuses. A question saves a `waiting-for-user` run, with
-its question in `resultSummary`, no end timestamp, and a durable session export.
-There is no automatic resume or user-answer ingestion yet. Old catalog records
-remain readable, but old tool names/outcomes are not accepted for new calls.
+its question in `resultSummary`, no end timestamp, and a durable native session
+publication. There is no automatic resume or user-answer ingestion yet. Old tool
+names/outcomes are not accepted for new calls; generated v1 storage is not migrated.
 
 All four execute sequentially. Yielding calls return Pi's termination flag only
 after the backend acknowledges durable state. The backend additionally forbids
 mixing terminal workflow tools with other calls in a single assistant message;
 otherwise a batch could defeat the intended yield. Host errors become failed
 tool results, never fabricated success. Default file loading registers no tools.
-Role checks, idempotency, sequential scheduling, exports and checkpoint transitions
+Role checks, idempotency, sequential scheduling, session publication and journal checkpoints
 are backend responsibilities, not extension-local state. There is no plan-before-
 action requirement or single-assignment limit. Any request outcome may be reported
 without a worker, and handover headings are guidance rather than validation gates.

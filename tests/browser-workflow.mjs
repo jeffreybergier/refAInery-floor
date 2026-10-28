@@ -32,25 +32,30 @@ try {
   assert.match(await inspector.textContent(),/Decision recorded/);
   assert.match(await inspector.textContent(),/Markdown handover/);
   const link=await inspector.locator('a.transcript-link').getAttribute('href');
-  const documents=(await (await fetch(origin+'/api/v1/preview')).json()).documents.filter(d=>d.kind==='html');
+  const documents=(await (await fetch(origin+'/api/v1/preview')).json()).runs[0].sessions;
   assert.ok(documents.some(d=>d.url===link));
-  assert.ok(documents.some(d=>d.path==='exports/orchestrator.html'));
+  assert.ok(documents.some(d=>d.path==='sessions/orchestrator.jsonl'));
   for(const doc of documents) {
     const exported=await browser.newPage();exported.on('pageerror',e=>errors.push(e.message));
     const response=await exported.goto(origin+doc.url);
-    assert.match(response.headers()['content-security-policy'],/^sandbox allow-scripts allow-downloads;/);
-    await exported.waitForSelector('#header-container h1');
-    assert.match(await exported.locator('#header-container h1').textContent(),/^Session:/);
-    assert.ok(await exported.locator('#messages .assistant-message').count()>0);
-    assert.ok(await exported.locator('.tree-node').count()>0);
-    assert.match(await exported.locator('#messages').textContent(),/scripted/i);
-    assert.equal(await exported.getByRole('heading',{name:'Saved Pi session',exact:true}).count(),0);
-    await exported.getByRole('button',{name:'Toggle tools',exact:true}).click();
-    assert.equal(await exported.getByRole('button',{name:'Toggle tools',exact:true}).getAttribute('aria-pressed'),'true');
-    const tool=exported.locator('.tool-item[onclick]').first();
-    await tool.click();assert.match(await tool.getAttribute('class'),/params-expanded/);
+    assert.match(response.headers()['content-security-policy'],/script-src 'self'/);
+    await exported.waitForSelector('#session-messages .assistant-message');
+    assert.match(await exported.locator('#session-title').textContent(),/Pi session/);
+    assert.match(await exported.locator('#session-messages').textContent(),/scripted/i);
+    const tool=exported.locator('summary').filter({hasText:/Tool call:/}).first();
+    await tool.click();assert.equal(await tool.evaluate(element=>element.parentElement.open),true);
     const download=exported.waitForEvent('download');
-    await exported.getByRole('button',{name:'↓ JSONL',exact:true}).click();await download;
+    await exported.getByRole('link',{name:'Download JSONL',exact:true}).click();
+    assert.match((await download).suggestedFilename(),/\.jsonl$/);
+    const html=exported.waitForEvent('download');
+    await exported.getByRole('button',{name:'Download HTML view',exact:true}).click();
+    assert.match((await html).suggestedFilename(),/\.html$/);
+    await exported.getByLabel('System messages',{exact:true}).check();
+    assert.ok(await exported.locator('summary').filter({hasText:'Prompt sections and tool declarations'}).count()>0);
+    for(const width of [1280,375]) {
+      await exported.setViewportSize({width,height:1000});
+      assert.ok(await exported.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    }
     await exported.close();
   }
   await page.locator('#refresh-preview').click();await page.waitForFunction(()=>!document.querySelector('#refresh-preview').disabled);
@@ -80,7 +85,7 @@ try {
   }
   assert.deepEqual(errors,[]);
   if(process.env.REFAINERY_SCREENSHOT) await page.screenshot({path:process.env.REFAINERY_SCREENSHOT,fullPage:true});
-  console.log('Scripted workflow browser passed: real timeline, plan history, model identities, handover, decision, native Pi viewers, controls and JSONL downloads, refresh and mobile layout.');
+  console.log('Scripted workflow browser passed: timeline, journal documents, model identities, native JSONL viewers, controls, JSONL/HTML downloads, refresh and mobile layout.');
 } finally {
   await browser?.close();await new Promise(r=>{server.close(r);server.closeAllConnections()});
 }

@@ -1,4 +1,9 @@
-# Storage v1: intake and supervised workflow
+# Storage v1: intake and historical supervised workflow
+
+**Runtime storage is now [v2](../v2/README.md).** The request schema below remains
+current; numbered checkpoint files and HTML-export gates describe the retired
+layout and are retained here only as historical documentation. There is no
+migration or fallback reader for generated v1 storage.
 
 `request.schema.json` defines the first production storage record. The fictional
 example is `examples/storage/v1/request.json`, relative to the application root.

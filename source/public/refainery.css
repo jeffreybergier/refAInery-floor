@@ -123,6 +123,10 @@ h1 { letter-spacing: -.045em; }
 .task-title { font-size: .9rem; line-height: 1.6; }
 .execution-time { font-size: .68rem; color: #bcb0a3; }
 .transcript-link { font-size: .75rem; text-underline-offset: 3px; }
+.session-text, .session-markdown pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; }
+.session-markdown blockquote { border-left: 3px solid #61584e; padding-left: 1rem; }
+.session-entry { overflow-wrap: anywhere; min-width: 0; }
+#session-title { overflow-wrap: anywhere; }
 .pending-tasks { border-top: 1px dashed #4e453e; }
 .specification-heading { font-size: 1rem; font-weight: 550; }
 .specification-heading span { font-weight: 400; }

@@ -1,8 +1,10 @@
-import { Store, identity, localIdentity, now, safeRead, readJSON } from "./storage.ts";
+import { Store, identity, localIdentity, now, readJSON, names } from "./storage.ts";
+import { GitPublisher } from "./git-publisher.ts";
+import { readJournal } from "./journal.ts";
 import { loadConfiguration } from "./config.ts";
 import { Registry } from "./registry.ts";
 import { Workflow, enqueue, queuedRequests, notDue, type Checkpoint } from "./workflow.ts";
-import { PiAdapter, exportSession } from "./pi.ts";
+import { PiAdapter } from "./pi.ts";
 import { Sandbox, createWorkspace } from "./sandbox.ts";
 import { ScriptedResponses, type Scenario } from "./scenario.ts";
 import { firstPrompt as orchestratorFirstPrompt, subagentReview } from "../agents/orchestrator.ts";
@@ -13,6 +15,7 @@ export interface RunOptions {
   storage: string; config: string; prompt: string; selectedModel: string;
   registryURL: string; apiKey: string; signal?: AbortSignal;
   scenario?: Scenario;
+  git?: { root: string; environment: "test" | "prod" };
   onProgress?: (stage: string) => void;
 }
 
@@ -37,6 +40,8 @@ export async function runOnce(options: RunOptions) {
   };
   try {
     stage("preflight");
+    const publisher = options.git ? new GitPublisher(options.git.root, options.git.environment) : null;
+    await publisher?.preflight();
     // Block before accepting more intake when prior execution needs recovery.
     const queued = await queuedRequests(store);
     if (queued.length) throw new Error("Queued intake requires explicit operator selection; no automatic dispatch");
@@ -58,11 +63,29 @@ export async function runOnce(options: RunOptions) {
     for (const extension of config.extensions) {
       await store.document(`${engine.prefix}/config/extensions/${extension.name}.ts`, extension.code);
     }
-    await store.save(`${engine.prefix}/config/frozen.json`, engine.state.configuration);
+    if (publisher) {
+      const workflow = engine;
+      workflow.publishCheckpoint = async () => {
+        const paths = [`requests/${request.id}.json`, `${workflow.prefix}/workflow.jsonl`, `${workflow.prefix}/config/frozen.json`,
+          ...config.extensions.map(extension => `${workflow.prefix}/config/extensions/${extension.name}.ts`),
+          ...[...workflow.publications.values()].map(session => `${workflow.prefix}/${session.path}`)];
+        const referenced = new Set((await readJournal(store, workflow.prefix)).entries
+          .filter(entry => entry.type === "inference")
+          .map(entry => (entry.data as { registrySnapshotId: string | null }).registrySnapshotId).filter(Boolean));
+        for (const id of referenced) {
+          const file = (await names(store.path("registry/snapshots"))).find(path => path.endsWith(`-${id}.json`));
+          if (!file) throw new Error("Missing referenced registry snapshot");
+          paths.push(`registry/snapshots/${file}`);
+        }
+        await publisher.publish(paths.map(path => ({ path, source: store.path(path) })),
+          `chore(storage): ${workflow.state.runId} checkpoint ${workflow.state.number} ${workflow.state.phase}`);
+      };
+      await workflow.publishCheckpoint();
+    }
     sandbox = new Sandbox(`refainery-${engine.state.runId}`, workspace);
     stage("starting-isolated-workspace");
     const sandboxImage = await sandbox.start();
-    await store.save(`${engine.prefix}/sandbox.json`, { image: sandboxImage, name: sandbox.name, network: "none", hostMount: "workspace-only", workspace: sandbox.workspace, workerWorkspace: sandbox.workerWorkspace });
+    await engine.journal.append("sandbox", { image: sandboxImage, name: sandbox.name, network: "none", hostMount: "workspace-only", workspace: sandbox.workspace, workerWorkspace: sandbox.workerWorkspace });
     const adapter = new PiAdapter(store, engine, registry, options.selectedModel, options.apiKey, sandbox,
       config.runtime.maxInferenceCalls, 217232, scripted);
     await adapter.initialize();
@@ -85,21 +108,20 @@ export async function runOnce(options: RunOptions) {
       const task = engine.state.tasks.at(-1)!;
       const personality = config.personalities.find((p) => p.role === "subagent" && p.id === task.personality);
       if (!personality || !config.subagentIds.includes(personality.id)) throw new Error("Selection outside frozen allowlist");
-      worker = await adapter.create(personality);
+      worker = await adapter.create(personality, `${task.id}-attempt-001`);
       const workerText = personality.resolvedPrompts!;
       const assignment = task.assignment;
       const attemptNumber = task.attempts.length + 1;
-      // Qualify the local attempt ID: decisions, handovers and exports are run-wide.
+      // Qualify the local attempt ID: decisions, handovers and sessions are run-wide.
       task.attempts.push({ id: `${task.id}-${localIdentity("attempt", attemptNumber)}`, title: task.title, number: attemptNumber, model: "default", personality: personality.id,
         sessionId: worker.sessionId, sessionPath: worker.path, status: "running", startedAt: now(), endedAt: null,
-        handover: null, export: notDue(), stopReason: null, review: "not-submitted", reviewedAt: null,
+        handover: null, transcript: notDue(), stopReason: null, review: "not-submitted", reviewedAt: null,
         retryReason: null, planRevision: engine.state.plan });
       engine.state.pendingAction = null;
       engine.state.phase = "executing";
       await engine.save(); // Dispatch intent saved before calling Pi.
       stage("worker-executing");
-      const plan = engine.state.plan === null ? ""
-        : await safeRead(store.root, `${engine.prefix}/${engine.state.plan}`);
+      const plan = engine.state.plan === null ? "" : engine.readDocument(engine.state.plan);
       await worker.prompt(subagentFirstPrompt(assignment, workerText.firstPrompt, {
         request: request.prompt, plan, handoverTemplate: workerText.handover,
       }));
@@ -107,12 +129,12 @@ export async function runOnce(options: RunOptions) {
       attempt.endedAt = now();
       if (!attempt.handover) throw new Error("Worker stopped without a handover");
       attempt.status = "completed";
-      attempt.export = { state: "pending", path: null, error: null };
-      engine.state.phase = "exporting";
+      attempt.transcript = { state: "pending", path: null, error: null };
+      engine.state.phase = "saving-session";
       await engine.save();
-      stage("saving-worker-export");
-      try { engine.state.tasks.at(-1)!.attempts.at(-1)!.export = await exportSession(store, engine.prefix, worker.session, attempt.id); }
-      catch { engine.state.tasks.at(-1)!.attempts.at(-1)!.export = { state: "failed", path: null, error: "export-failed" }; throw new Error("Worker export failed"); }
+      stage("saving-worker-session");
+      if (!await adapter.persist(worker.session)) throw new Error("Worker session missing");
+      engine.state.tasks.at(-1)!.attempts.at(-1)!.transcript = { state: "saved", path: worker.path, error: null };
       worker.session.dispose(); worker = undefined;
       // Workers and their background processes are stopped before orchestration resumes.
       await sandbox.stop();
@@ -120,7 +142,7 @@ export async function runOnce(options: RunOptions) {
       attempt.review = "pending";
       engine.state.phase = "awaiting-review";
       await engine.save();
-      const handover = await safeRead(store.root, `${engine.prefix}/${attempt.handover}`);
+      const handover = engine.readDocument(attempt.handover!);
       stage("orchestrator-reviewing");
       await engine.beginTurn();
       await orchestrator.prompt(subagentReview(attempt, handover, config.agentText.orchestrator.subagentReview));
@@ -129,12 +151,12 @@ export async function runOnce(options: RunOptions) {
     const decision = engine.state.pendingAction as Checkpoint["pendingAction"];
     if (decision?.kind !== "finish") throw new Error("Orchestrator did not finish the run");
     scripted?.assertComplete();
-    stage("saving-final-export");
+    stage("saving-final-session");
     engine.state.phase = "finalizing";
-    engine.state.orchestrator.export = { state: "pending", path: null, error: null };
+    engine.state.orchestrator.transcript = { state: "pending", path: null, error: null };
     await engine.save();
-    try { engine.state.orchestrator.export = await exportSession(store, engine.prefix, orchestrator.session, "orchestrator"); }
-    catch { engine.state.orchestrator.export = { state: "failed", path: null, error: "export-failed" }; throw new Error("Orchestrator export failed"); }
+    if (!await adapter.persist(orchestrator.session)) throw new Error("Orchestrator session missing");
+    engine.state.orchestrator.transcript = { state: "saved", path: orchestrator.path, error: null };
     await engine.finishRequest();
     stage(engine.state.status === "waiting-for-user" ? "waiting-for-user" : "complete");
     return { runId: engine.state.runId, requestId: request.id, outcome: engine.state.status, storage: store.root };
@@ -161,7 +183,10 @@ export async function runOnce(options: RunOptions) {
       // A sandbox cleanup failure intentionally preserves the writer lock.
       // Even a registry failure must not strand an executing worker.
       await sandbox?.stop();
-      await store.release();
+      // A failed sync/publication can leave a terminal-looking record visible.
+      // Preserve the lock so another process cannot interpret it as permission
+      // to dispatch. Only an operator may reconcile that uncertain boundary.
+      if (!engine?.requiresRecovery) await store.release();
     }
   }
 }

@@ -1,4 +1,4 @@
-import { mkdir, readFile, open } from "node:fs/promises";
+import { mkdir, readFile, open, lstat } from "node:fs/promises";
 import { relative, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Type, InMemoryCredentialStore, InMemoryModelsStore, type ImageContent } from "@earendil-works/pi-ai";
@@ -10,6 +10,7 @@ import type { Personality } from "./config.ts";
 import type { Workflow } from "./workflow.ts";
 import type { Sandbox } from "./sandbox.ts";
 import { piExportDocument } from "./pi-export.ts";
+import { captureSession } from "./sessions.ts";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import type { ScriptedResponses } from "./scenario.ts";
 import { subagentText } from "../agents/subagent.ts";
@@ -48,6 +49,7 @@ export class PiAdapter {
   private runtime!: ModelRuntime;
   private calls = 0;
   private fatal = false;
+  private sessions = new Set<AgentSession>();
   readonly store: Store;
   readonly workflow: Workflow;
   readonly registry: Registry;
@@ -65,6 +67,14 @@ export class PiAdapter {
     this.store = store; this.workflow = workflow; this.registry = registry;
     this.selected = selected; this.apiKey = apiKey; this.sandbox = sandbox;
     this.maxCalls = maxCalls; this.handbackAtTokens = handbackAtTokens;
+    this.workflow.flushSessions = async () => {
+      for (const session of this.sessions) await this.persist(session);
+    };
+  }
+  async persist(session: AgentSession) {
+    const publication = await captureSession(this.store, this.workflow.prefix, session);
+    if (publication) await this.workflow.recordSession(publication);
+    return publication;
   }
   async initialize() {
     const catalog = this.registry.current;
@@ -96,7 +106,7 @@ export class PiAdapter {
     await this.runtime.setRuntimeApiKey("openrouter", this.apiKey);
     this.apiKey = "";
   }
-  async create(personality: Personality) {
+  async create(personality: Personality, name = personality.id) {
     const text = personality.resolvedPrompts
       ?? this.workflow.state.configuration.agentText?.[personality.role]
       ?? resolveAgentText(personality.role === "orchestrator" ? orchestratorText : subagentText);
@@ -108,7 +118,13 @@ export class PiAdapter {
     const runRoot = this.store.path(this.workflow.prefix);
     const agentDir = this.store.path(this.workflow.prefix, "pi-private", personality.id);
     await mkdir(agentDir, { recursive: true, mode: 0o700 });
+    if (!/^[a-zA-Z0-9_-]+$/.test(name)) throw new Error("Invalid session name");
     const manager = SessionManager.create(this.sandbox.workspace, this.store.path(this.workflow.prefix, "sessions"));
+    const sessionFile = this.store.path(this.workflow.prefix, "sessions", `${name}.jsonl`);
+    if ([...this.sessions].some(session => session.sessionFile === sessionFile)) throw new Error("Session already exists");
+    try { await lstat(sessionFile); throw new Error("Session already exists"); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    manager.setSessionFile(sessionFile);
     const sessionId = manager.getSessionId();
     const path = relative(runRoot, manager.getSessionFile()!);
     const web = await import(pathToFileURL(this.store.path(this.workflow.prefix, "config/extensions/web-search.ts")).href);
@@ -146,6 +162,7 @@ export class PiAdapter {
       thinkingLevel: "off", tools: expected, // SDK 1.4's heterogeneous customTools parameter loses schema generics.
       customTools: this.sandbox.tools(personality.availableTools) as unknown as ToolDefinition[] });
     await session.bindExtensions({});
+    this.sessions.add(session);
     session.agent.toolExecution = "sequential";
     // AgentSession prepares the system/user messages and retains its lifecycle.
     // Add the seed to that first message batch so Pi persists it in order and
@@ -214,20 +231,25 @@ export class PiAdapter {
         status: "started", provider: requested.provider, requestedModel: requested.id,
         actualModel: null, actualModelSource: null, providerResponseId: null,
         ...this.registry.reference(), providerUsage: null, reportedCost: null, normalizedUsage: null };
-      try { await this.store.save(`${this.workflow.prefix}/inferences/${current.id}/000001.json`, current); }
-      catch { this.fatal = true; throw new Error("Cannot persist inference intent"); }
+      try { await this.persist(session); await this.workflow.recordInference(current); }
+      catch { current = null; this.fatal = true; throw new Error("Cannot persist inference intent"); }
       return original(requested, context, options);
     };
     // Agent listeners are awaited before executing tools; persistence failure
     // blocks state-changing calls and all subsequent model dispatches.
     session.agent.subscribe(async (event) => {
+      if (event.type === "turn_end") {
+        try { await this.persist(session); }
+        catch { this.fatal = true; session.agent.abort(); throw new Error("Cannot persist Pi turn"); }
+        return;
+      }
       if (event.type !== "message_end" || event.message.role !== "assistant" || !current) return;
       const record = current; current = null;
       record.revision = 2; record.endedAt = now(); record.status = event.message.stopReason;
       record.normalizedUsage = { input: event.message.usage.input, output: event.message.usage.output,
         cacheRead: event.message.usage.cacheRead, cacheWrite: event.message.usage.cacheWrite,
         source: this.scripted ? "faux-estimate" : "pi-normalized", completeness: "not-independently-verified" };
-      try { await this.store.save(`${this.workflow.prefix}/inferences/${record.id}/000002.json`, record); }
+      try { await this.persist(session); await this.workflow.recordInference(record); }
       catch { this.fatal = true; session.agent.abort(); throw new Error("Cannot persist inference result"); }
     });
     return { session, sessionId, path, personality,
@@ -256,7 +278,10 @@ export class PiAdapter {
           if (last?.role === "assistant" && ["error", "aborted", "length"].includes(last.stopReason)) {
             throw new Error("Pi turn did not finish successfully", { cause: last.errorMessage });
           }
-        } finally { clearTimeout(timer); }
+        } finally {
+          clearTimeout(timer);
+          if (!this.fatal) await this.persist(session);
+        }
       },
     };
   }

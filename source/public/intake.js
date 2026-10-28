@@ -99,19 +99,19 @@ function renderOutcomes(outcomes, production = false) {
     "Denominator: accepted + rejected attempt handovers only. Accepting a context-limit handover is not completion of the task or original request. Orchestrator turns are excluded.";
 }
 function executionCard(task, agents, asOf) {
-  const unavailable = task.kind === "orchestrator" ?
+  const unavailable = task.nativeSession ? "No durable Pi messages published yet. Live refresh will show them when available." : task.kind === "orchestrator" ?
     (task.export.state === "not-due" ? "Orchestrator transcript only after the overall run ends." :
       `Final orchestrator export ${task.export.state}: ${task.export.error ?? "not saved yet"}`) :
     `Subagent export: ${task.export.state}${task.export.error ? ` — ${task.export.error}` : ""}.`;
   const card = taskCard(task, agents, asOf, {
     transcriptUnavailable: unavailable,
     artifactTitle: "Output artifacts · unavailable",
-    artifactNote: "General output-artifact metadata is undefined in v1. Plans, handovers, and session exports are shown separately below.",
+    artifactNote: "Plans, handovers, and session transcripts are shown separately below. Tool output is not a verified artifact audit.",
   });
   card.append(element("p", "small mt-3", `Configured context capacity: ${task.contextWindow.toLocaleString("en-US")} tokens (not usage).`),
     element("p", "small text-break", `Session file: ${task.sessionPath ?? "No attempt dispatched"}`));
   if (task.kind === "orchestrator" && task.transcriptUrl) {
-    card.append(element("p", "small", "This is the shared final orchestrator session, not a per-turn export."));
+    card.append(element("p", "small", task.nativeSession ? "Shared native session; the viewer focuses the selected execution and can refresh while the run progresses." : "This is the shared final orchestrator session, not a per-turn export."));
   }
   if (task.handover) {
     card.append(disclosure(`Markdown handover · ${task.handover.path}`, task.handover.text));
@@ -135,9 +135,11 @@ function runDetails(run) {
     `${utc(decision.at)} · ${decision.attemptId ?? "Initial plan"} · ${decision.action ?? decision.review}: ${decision.summary}`));
   section.append(decisions);
   const history = element("details", "checkpoint-history my-3");
-  history.append(element("summary", "", `Saved checkpoints (${run.checkpoints.length}${run.production ? " durable snapshots" : " illustrative snapshots"})`));
-  for (const saved of run.checkpoints) history.append(disclosure(
-    `${String(saved.number).padStart(6, "0")}.json · ${utc(saved.savedAt)} · ${saved.phase}`,
+  const checkpoints = run.history ?? run.checkpoints;
+  history.append(element("summary", "", `Saved checkpoints (${checkpoints.length}${run.history ? " journal boundaries" : " illustrative snapshots"})`));
+  if (run.journal?.incomplete) section.append(element("p", "text-warning", "Pending/incomplete journal tail: only committed records are shown. If the writer has stopped, explicit recovery is required."));
+  for (const saved of checkpoints) history.append(disclosure(
+    `${String(saved.number).padStart(6, "0")}${run.history ? "" : ".json"} · ${utc(saved.savedAt)} · ${saved.phase}`,
     JSON.stringify(saved, null, 2)));
   section.append(history);
   if (run.production) {
@@ -192,7 +194,12 @@ function clearWorkflow(message) {
     node.textContent = message;
   }
 }
-async function refresh() {
+let refreshing = false;
+let revision = null;
+let supportsLive = false;
+async function refresh(automatic = false) {
+  if (refreshing || (automatic && (document.hidden || !supportsLive))) return;
+  refreshing = true;
   const button = document.querySelector("#refresh-preview");
   const error = document.querySelector("#preview-error");
   button.disabled = true;
@@ -200,9 +207,13 @@ async function refresh() {
     const response = await fetch("/api/v1/preview");
     if (!response.ok) throw new Error("Workflow unavailable");
     const data = await response.json();
+    supportsLive = data.schemaVersion === 2;
+    const nextRevision = data.schemaVersion === 2 ? JSON.stringify([data.requests, data.runs.map(run => [run.id, run.journal.hash, run.journal.incomplete]), data.registry]) : null;
     error.hidden = true;
+    if (automatic && nextRevision && nextRevision === revision) return;
+    revision = nextRevision;
     document.querySelector("#test-notice").hidden = data.mode !== "test";
-    const production = (data.recordSource === "saved" || data.mode === "production") && data.schemaVersion === 1;
+    const production = (data.recordSource === "saved" || data.mode === "production") && [1, 2].includes(data.schemaVersion);
     const label = data.mode === "test" ? "TEST" : "PRODUCTION";
     if (production && data.mode === "test") document.querySelector("#test-notice").textContent =
       "TEST FACTORY / Scripted model responses with real Pi sessions and tool execution. No OpenRouter calls.";
@@ -219,7 +230,7 @@ async function refresh() {
         "telemetry-note": "Saved state is not a worker heartbeat. Context capacity is 250,000 tokens; long-context handback still needs live validation.",
         "queue-contract-note": "Unclaimed intake records define queue membership; dispatch is explicit and blocked by unfinished runs.",
         "configuration-note": "Frozen model/personality definitions for each run. Test uses a local catalog and scripted Pi provider; production uses OpenRouter.",
-        "storage-contract-note": "Immutable requests, plans, handovers, checkpoint revisions and inference records. Pi owns session files and generates the native HTML exports.",
+        "storage-contract-note": "Native Pi JSONL transcripts plus an append-only workflow journal. Plans and handovers are accepted journal documents; the viewer refreshes saved progress every two seconds.",
         "dashboard-footer": `refAInery / ${label} saved workflow`,
       };
       for (const [id, text] of Object.entries(notes)) document.getElementById(id).textContent = text;
@@ -252,14 +263,18 @@ async function refresh() {
       `FIFO request queue: ${preview.queue.join(" → ")}. Starts only after the current run ends and workers stop.` : "No queued requests recorded. Factory idle/stopped state remains unknown.";
   } catch {
     clearWorkflow("Workflow records unavailable. No older-checkpoint or production fallback was attempted.");
-    error.textContent = "V1 workflow could not be loaded. Check request/checkpoint records and referenced documents, then refresh.";
+    revision = null;
+    error.textContent = "Workflow could not be loaded. Check requests, workflow journals, and published Pi sessions. No fallback was attempted.";
     error.hidden = false;
     button.hidden = false;
   } finally {
+    refreshing = false;
     button.disabled = false;
   }
 }
 if (typeof document !== "undefined" && document.body.dataset.dashboard === "v1") {
-  document.querySelector("#refresh-preview").addEventListener("click", refresh);
+  document.querySelector("#refresh-preview").addEventListener("click", () => refresh());
   refresh();
+  const timer = setInterval(() => refresh(true), 2000);
+  window.addEventListener("pagehide", () => clearInterval(timer), { once: true });
 }

@@ -6,7 +6,7 @@ import { runOnce } from '../source/backend/runner.ts';
 import { loadScenario } from '../source/backend/scenario.ts';
 import { modelConfiguration } from '../source/environment.ts';
 import { Store } from '../source/backend/storage.ts';
-import { loadProduction } from '../source/backend/workflow.ts';
+import { loadProduction, loadRun } from '../source/backend/workflow.ts';
 import { workflowPresentation } from '../source/public/workflow.js';
 import { createAppServer } from '../source/server.ts';
 import { loadConfiguration } from '../source/backend/config.ts';
@@ -33,7 +33,8 @@ assert.equal(data.runs.length, 1);
 assert.equal(data.inferences.length, scenario.responses.length);
 assert.ok(data.inferences.every(call => call.provider === 'faux' && call.actualModel === null));
 assert.ok(data.inferences.every(call => call.normalizedUsage.source === 'faux-estimate'));
-assert.equal(data.documents.filter(doc => doc.kind === 'html').length, 2);
+assert.equal(data.documents.filter(doc => doc.kind === 'html').length, 0);
+assert.equal(data.runs[0].sessions.length, 2);
 assert.equal(data.registry.provider, 'faux');
 assert.equal(data.registry.nextAttemptAt, null);
 const run = data.runs[0];
@@ -45,7 +46,7 @@ for (const personality of run.checkpoints.at(-1).configuration.personalities) {
   assert.ok(personality.instructions.includes(`/workspace/${result.requestId}`));
   assert.ok(!personality.instructions.includes('{{ CURRENT WORKING DIRECTORY }}'));
 }
-const sandbox = JSON.parse(await readFile(store.path('runs', result.runId, 'sandbox.json'), 'utf8'));
+const sandbox = (await loadRun(store, result.runId)).sandbox;
 assert.equal(sandbox.workspace, workspace);
 assert.equal(sandbox.workerWorkspace, `/workspace/${result.requestId}`);
 const sessions = await readdir(store.path('runs', result.runId, 'sessions'));
@@ -120,7 +121,7 @@ for (const [name, outcome, stopReason, beforeDispatch] of [
   assert.equal(state.phase, outcome === 'question' ? 'waiting-for-user' : 'ended');
   assert.equal(state.endedAt === null, outcome === 'question');
   assert.equal(state.resultSummary, finish.arguments.summary);
-  assert.equal(state.orchestrator.export.state, 'saved');
+  assert.equal(state.orchestrator.transcript.state, 'saved');
   assert.equal(state.tasks.length, beforeDispatch ? 0 : 1);
   if (beforeDispatch) {
     assert.equal(state.plan, null);
@@ -176,14 +177,14 @@ for (const withPlan of [false, true]) {
   assert.deepEqual(state.tasks.map(task => task.personality), ['implementer', 'tester', 'implementer']);
   assert.deepEqual(attempts.map(attempt => attempt.personality), ['implementer', 'tester', 'implementer']);
   assert.equal(new Set(attempts.map(a => a.sessionId)).size, 3);
-  assert.equal(new Set(attempts.map(a => a.export.path)).size, 3);
+  assert.equal(new Set(attempts.map(a => a.transcript.path)).size, 3);
   for (const [index, attempt] of attempts.entries()) {
     const taskId = `task-${String(index + 1).padStart(3, '0')}`;
     assert.equal(state.tasks[index].id, taskId);
     assert.equal(attempt.id, `${taskId}-attempt-001`);
     assert.equal(attempt.planRevision, state.plan);
     assert.equal(attempt.review, 'decided');
-    assert.equal(attempt.export.state, 'saved');
+    assert.equal(attempt.transcript.state, 'saved');
     const session = (await readFile(store.path('runs', result.runId, attempt.sessionPath), 'utf8'))
       .trim().split('\n').map(line => JSON.parse(line)).filter(e => e.type === 'message').map(e => e.message);
     assert.ok(!session.some(m => m.role === 'toolResult' && m.isError));
@@ -199,7 +200,8 @@ for (const withPlan of [false, true]) {
         handoverTemplate: personality.resolvedPrompts.handover,
       }));
   }
-  assert.equal(saved.documents.filter(d => d.kind === 'html').length, 4);
+  assert.equal(saved.documents.filter(d => d.kind === 'html').length, 0);
+  assert.equal(saved.runs[0].sessions.length, 4);
   const view = workflowPresentation(saved);
   assert.equal(view.runs[0].tasks.length, 7);
   assert.equal(view.operations.outcomes.decided, 3);
@@ -213,7 +215,7 @@ for (const withPlan of [false, true]) {
     const interrupted = (await loadProduction(new Store(interruptedRoot))).runs[0].checkpoints.at(-1);
     assert.equal(interrupted.phase, 'recovery-required');
     assert.equal(interrupted.tasks[0].attempts[0].status, 'completed');
-    assert.equal(interrupted.tasks[0].attempts[0].export.state, 'saved');
+    assert.equal(interrupted.tasks[0].attempts[0].transcript.state, 'saved');
     assert.equal(interrupted.tasks[1].attempts[0].status, 'interrupted');
   }
 }
@@ -270,7 +272,7 @@ for (const withPlan of [false, true]) {
         ? orchestratorFirstPrompt(scenario.prompt, text.firstPrompt, text.planTemplate)
         : subagentFirstPrompt(task.assignment, text.firstPrompt, {
           request: scenario.prompt,
-          plan: await readFile(store.path('runs', result.runId, task.attempts[0].planRevision), 'utf8'),
+          plan: saved.documents.find(document => document.path === task.attempts[0].planRevision).text,
           handoverTemplate: text.handover,
         });
       assert.equal(content(messages[firstUser]), expectedPrompt);
@@ -336,4 +338,4 @@ for (const [name, responses] of [
   const failed = await loadProduction(new Store(failedRoot));
   assert.equal(failed.runs[0].checkpoints.at(-1).phase, 'recovery-required');
 }
-console.log('Integration passed: real Pi tools/sessions/exports, both environment readers, and scripted failures.');
+console.log('Integration passed: real Pi tools/native sessions/journals, both environment readers, and scripted failures.');

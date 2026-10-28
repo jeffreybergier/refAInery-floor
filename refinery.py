@@ -35,6 +35,8 @@ def command(args):
         return base + ["run", "--rm", "--name", container_name(args), "--service-ports", "app"]
     run = base + ["run", "--rm", "--name", container_name(args), "-T"]
     if args.action == "run":
+        if args.environment == "prod":
+            run += ["--volume", f"{ROOT.parent / 'refAInery-storage'}:/storage-repo"]
         if args.prompt_file:
             run += ["--volume", f"{args.prompt_file.resolve()}:/app/request.md:ro"]
         return run + ["app", "node", "source/run-once.ts",
@@ -69,7 +71,8 @@ def main(argv=None):
     env.update(REFAINERY_ENV=args.environment,
                REFAINERY_HOST_STORAGE=str(ROOT.parent / "refAInery-storage" / args.environment),
                REFAINERY_PORT=str(getattr(args, "port", 8080)),
-               OPENROUTER_API_KEY="")
+               OPENROUTER_API_KEY="",
+               REFAINERY_GIT_ROOT="/storage-repo" if args.environment == "prod" and args.action == "run" else "")
     if args.environment == "prod" and args.action == "run":
         env["OPENROUTER_API_KEY"] = production_key()
     try:

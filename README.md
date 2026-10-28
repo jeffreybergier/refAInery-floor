@@ -2,7 +2,7 @@
 
 A personal AI workshop with a dark Bootstrap control room and a Pi-backed,
 supervised workflow: one request, sequential workers, optional plan revisions,
-handover, review, checkpoints, native Pi sessions and HTML exports.
+handover, review, checkpoint Git history, native Pi JSONL and a live session viewer.
 
 ## Two environments, all execution in Docker
 
@@ -29,7 +29,7 @@ Vibing/
 | Application, tools and checks | Docker | Docker |
 
 Both environments use **the same runner, schemas, workflow tools, persistence,
-Pi exporter and dashboard reader**. Only model responses and catalog sourcing
+Pi sessions, workflow journal and dashboard reader**. Only model responses and catalog sourcing
 differ. Test runs execute actual tools, not fabricated tool results.
 
 The host needs Python 3 and Docker Compose. Production execution additionally
@@ -50,14 +50,14 @@ python3 refinery.py test serve
 
 Open `http://127.0.0.1:8080`. Run and serve are separate actions: starting the
 viewer never dispatches a request. Run another command in a second terminal and
-click **Refresh saved workflow** to see its records. Use `--port 8090` with
+watch saved progress refresh automatically every two seconds (or click **Refresh saved workflow**). Use `--port 8090` with
 `serve` to view test and production simultaneously. Ctrl-C stops the foreground
 container.
 
 The default scenario is `happy-path`. It scripts the orchestrator's plan and
 assignment, then exercises the worker's `write`, `read`, `edit` and `bash` tools,
-handover, final review and completion. Pi owns the resulting conversation files
-and generates the HTML viewers. Model responses are scripted; this is not a
+handover, final review and completion. Pi owns the native conversation files;
+refAInery renders them directly, including while a run is in progress. Model responses are scripted; this is not a
 model-quality test or a simulation of OpenRouter's wire protocol.
 
 ```sh
@@ -202,6 +202,12 @@ The viewer can refresh the public catalog without credentials. There is no
 GitHub login, storage clone, SDK installation, or arbitrary config/storage-root
 option in normal startup. Both directories are the sibling `prod/` directories.
 
+Production runs also receive the storage repository in the trusted controller
+for automatic **local checkpoint commits**. An initialized repository with an
+attached branch is required; unrelated staged/unstaged work is preserved. No
+commits are pushed. Interactive test runs remain uncommitted; checks exercise Git
+publication in disposable repositories. The viewer does not get this Git mount.
+
 The existing worker sandbox is retained: Pi and orchestration run in the app
 container; file/shell tools execute in a separate Altivec worker with only its
 scratch workspace. The trusted controller has Docker socket access to manage
@@ -258,10 +264,12 @@ This runs inside Docker:
 
 - TypeScript checking, including the application-owned Pi extensions.
 - Node unit/contract tests and Python launcher/schema tests.
-- End-to-end Pi sessions with real worker tools, checkpoints and HTML exports.
-- Scripted inference failure, response exhaustion and tool failure cases.
-- Chromium checks of the shared workflow UI, native Pi viewers, and historical
-  v1/v2 design fixtures.
+- End-to-end Pi sessions with real worker tools, native JSONL and workflow journals.
+- Scripted inference/tool failures, publication barriers, torn writes and corruption.
+- Scoped Git checkpoint commits, unrelated-index preservation, and independent
+  reconstruction of every committed checkpoint from a real scripted run.
+- Chromium checks of the live timeline/session viewer, safe Markdown, branch
+  controls, JSONL/HTML downloads, and historical design fixtures.
 
 Checks use disposable storage under `refAInery-storage/test/.checks/`; they do
 not reset or modify the interactive environment's runs. Playwright and its
@@ -271,20 +279,37 @@ or host npm commands are needed. Tests do not invoke 1Password or OpenRouter.
 ## UI and saved records
 
 `/` opens `/v1`. `/v2` redirects to the shared workflow view in both environments.
-The timeline/inspector shows saved executions, plans, handovers, checkpoints,
-model identities and exports. Saved state is not a heartbeat; successful tool
-execution and acceptance of a result remain distinct.
+The timeline/inspector shows saved executions, plans, handovers, checkpoint
+history, model identities and native session links. Both timeline and session
+viewer refresh saved progress every two seconds. This is completed-message/turn
+progress, not token streaming or a heartbeat. Tool success and acceptance of a
+result remain distinct.
 
-Pi exports open in separate tabs using the existing opaque-origin viewer policy.
-Session JSONL, private copies, arbitrary files and workspace contents are not web
-routes. Only referenced plan/handover/export documents are served.
+New runs store one `workflow.jsonl`, one frozen configuration, and one native Pi
+JSONL per session. The journal holds control deltas, accepted Markdown and
+supplemental accounting; it publishes checksummed, synced session prefixes.
+There are no per-checkpoint/per-inference JSON files or required HTML exports.
+See [storage v2](schemas/storage/v2/README.md) for the layout, durable publication
+protocol, Git policy, API and recovery boundaries.
+
+Sessions open in a separate native viewer with active/all-branch controls,
+optional system/thinking content, safe Markdown, expandable tools, and a JSONL
+download. HTML is generated only on demand from the visible safe view. Only
+referenced durable session prefixes and accepted documents are served; arbitrary
+files, private copies and workspaces are never web routes. Review transcripts
+for sensitive prompts/file contents before sharing.
 
 Historical design fixtures are retained for regression checks, not another
 runtime mode. V1 fixtures now live in `refAInery-storage/test/legacy/v1/`; the
 older v2 fixtures remain `test/workshop.json`, `test/transcripts/` and config
 `test/config.json`. Neither environment's normal dashboard reads these fixtures.
 
-## Migration notes
+## Storage reset and historical notes
+
+Storage v2 intentionally has **no migration or runtime fallback** from numbered
+checkpoint storage. Existing generated test/production records were discarded
+with operator approval. Historical design fixtures remain regression inputs,
+not another live-storage mode.
 
 - `serve.py [--test]` and `run-once.py [--test]` are small compatibility aliases
   to the same Docker launcher. Prefer the explicit `refinery.py` commands.
@@ -293,5 +318,5 @@ older v2 fixtures remain `test/workshop.json`, `test/transcripts/` and config
   into `source/extensions/` and `tests/`. Both environments use the same code;
   every run still freezes its extension source and hashes.
 - Existing milestone artifacts under `build/` have been left untouched. They are
-  historical scratch runs, not a third environment. No production data was
-  deleted, silently imported, or regenerated.
+  historical scratch runs, not a third environment. They were not imported into
+  the new runtime storage.

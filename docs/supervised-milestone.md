@@ -28,8 +28,8 @@ assistant text and tool calls. Production uses OpenRouter and reads only
 production viewing needs 1Password. Model selection and registry URL no longer
 come from secret fields.
 
-Pi sessions, extension registration, tool dispatch, exports, checkpoint writes
-and UI projection are real in both environments. The scripted provider does not
+Pi sessions, extension registration, tool dispatch, journal writes, native session
+publication and UI projection are real in both environments. The scripted provider does not
 exercise OpenRouter HTTP parsing or model reasoning. Faux usage is recorded as
 `faux-estimate`; provider-reported identity/cost remain unknown when absent.
 
@@ -65,7 +65,7 @@ dispatch; success does not require a worker handover. A nonempty Markdown handov
 is required by `finish_task`, but its headings are not enforced by the backend.
 
 A question retains any saved plan, the question (`resultSummary`), and orchestrator
-session export, then saves status/phase `waiting-for-user` without an end
+session publication, then saves status/phase `waiting-for-user` without an end
 timestamp. It stops execution and blocks new dispatch just like other unfinished
 runs. It is not completion or an interruption. Answer ingestion and resuming a
 paused run are not implemented yet; operator intervention is required. No
@@ -80,13 +80,14 @@ assistant message. The tool termination result stops Pi's automatic follow-up.
 Receipts make repeat call IDs idempotent; changed arguments with an existing ID
 remain an error.
 
-After a worker handover, the application saves its native Pi export, stops the
-worker container (including background work), and commits the review checkpoint.
+After a worker handover, the application publishes its synced native Pi session,
+stops the worker container (including background work), and saves the review
+checkpoint. Production also commits each control checkpoint locally in Git.
 Only then does the orchestrator resume. It may assign another worker without
-updating the plan. Each worker has its own session, handover, and export; the next
+updating the plan. Each worker has its own session and accepted journal handover; the next
 sandbox uses the same persisted workspace and pinned image but no prior worker
 processes or temporary files. The final decision precedes the orchestrator's final
-session export and terminal checkpoint.
+session publication and terminal checkpoint.
 
 ## Docker workspace
 
@@ -111,21 +112,21 @@ registry/snapshots/<fetch-time>-<snapshot-id>.json
 registry/status.json
 runs/<run-id>/
   config/frozen.json
-  config/extensions/{workflow,web-search}.ts
-  checkpoints/000001.json ...
-  plans/000001.md ...
-  handovers/<attempt-id>.md
-  sessions/<pi-generated-name>.jsonl
-  exports/<attempt-id>.html
-  exports/orchestrator.html
-  inferences/<call-id>/{000001,000002}.json
-  sandbox.json
-  workspace/...
+  config/extensions/{workflow,web-search,skills}.ts
+  workflow.jsonl
+  sessions/orchestrator.jsonl
+  sessions/task-001-attempt-001.jsonl ...
   pi-private/...
+workspaces/<request-id>/...
 ```
 
-Immutable publication, writer locks, checkpoint validation, explicit interruption
-and no automatic recovery are unchanged. Interrupted runs require operator
+See [storage v2](../schemas/storage/v2/README.md) for event/commit-marker framing,
+session-prefix checksums, state deltas, virtual Markdown documents and Git policy.
+There is no migration from numbered checkpoint storage. Configuration is frozen
+once; inference accounting and sandbox provenance live in the journal.
+
+Writer locks, state validation, explicit interruption and no automatic recovery
+remain in force. Interrupted runs require operator
 inspection. For disposable test runs, stop test work and use `test reset`; that
 command removes generated records but retains checked-in fixtures. It is not a
 production recovery command.
@@ -136,11 +137,13 @@ its local catalog without network calls or hourly refresh. Inference intent is
 saved before dispatch, and results before tools execute. Unknown identities and
 costs remain unknown; registry observations do not rewrite historical prices.
 
-Pi owns conversation JSONL and generates native HTML via `exportToHtml()`. The
-existing viewer policy permits pinned native scripts in an opaque-origin sandbox.
-Unknown HTML remains script-free. The old known JSON preamble is removed only in
-HTTP responses, not rewritten on disk. Only referenced exports/plans/handovers
-are web routes.
+Pi owns full native conversation JSONL. Completed messages/turns and workflow
+boundaries publish synced prefixes; the dashboard and native viewer poll shared
+saved records every two seconds. This is not per-token streaming or a heartbeat.
+Referenced session APIs support bounded pages and revision-pinned JSONL downloads.
+Markdown uses an explicit safe DOM allowlist; embedded HTML is never executed.
+An optional static HTML download is generated from the displayed view and is not
+stored in the run. Private files and workspaces remain outside web routes.
 
 ## Validation
 

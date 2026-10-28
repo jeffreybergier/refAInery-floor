@@ -23,6 +23,8 @@ class LauncherTests(unittest.TestCase):
                 self.assertEqual(env["REFAINERY_ENV"], "test")
                 self.assertTrue(env["REFAINERY_HOST_STORAGE"].endswith("refAInery-storage/test"))
                 self.assertEqual(env["OPENROUTER_API_KEY"], "")
+                self.assertEqual(env["REFAINERY_GIT_ROOT"], "")
+                self.assertFalse(any(":/storage-repo" in part for part in command))
         self.key.assert_not_called()
 
     def test_prod_view_does_not_require_1password(self):
@@ -30,6 +32,8 @@ class LauncherTests(unittest.TestCase):
         self.assertIn("--service-ports", command)
         self.assertEqual(env["REFAINERY_ENV"], "prod")
         self.assertEqual(env["REFAINERY_PORT"], "8090")
+        self.assertEqual(env["REFAINERY_GIT_ROOT"], "")
+        self.assertFalse(any(":/storage-repo" in part for part in command))
         self.key.assert_not_called()
 
     def test_prod_run_mounts_prompt_and_passes_key_only_in_environment(self):
@@ -39,6 +43,8 @@ class LauncherTests(unittest.TestCase):
             command, env = self.launch("prod", "run", "--prompt-file", str(prompt))
             self.assertIn(f"{prompt}:/app/request.md:ro", command)
             self.assertEqual(env["OPENROUTER_API_KEY"], "test-secret")
+            self.assertEqual(env["REFAINERY_GIT_ROOT"], "/storage-repo")
+            self.assertIn(f"{refinery.ROOT.parent / 'refAInery-storage'}:/storage-repo", command)
             self.assertNotIn("test-secret", " ".join(command))
             self.assertEqual(command[-4:], ["node", "source/run-once.ts", "--prompt-file", "/app/request.md"])
         self.key.assert_called_once()

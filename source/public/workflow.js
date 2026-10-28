@@ -1,6 +1,5 @@
-// Adapter from provisional SPEC.md checkpoint fixtures to the shared timeline.
-// Select the last validated complete snapshot; never accumulate duplicate work
-// by counting every checkpoint as another execution.
+// Shared timeline projection. Runtime v2 reads journal-derived control state;
+// historical design fixtures are presentation-only, not storage migration.
 export function workflowPresentation(data) {
   const savedWorkflow = data.recordSource === "saved" || data.mode === "production";
   const agents = [
@@ -11,13 +10,19 @@ export function workflowPresentation(data) {
   const runs = data.runs.map((run) => {
     const checkpoint = run.checkpoints.at(-1);
     const config = checkpoint.configuration;
+    const transcript = (record) => record.transcript ?? record.export;
+    const sessionURL = (record, execution) => {
+      const saved = run.sessions?.find(session => session.sessionId === record.sessionId);
+      if (saved) return saved.url + (execution?.startedAt ? `?from=${encodeURIComponent(execution.startedAt)}` : "");
+      return record.export ? document(run.id, record.export.path)?.url ?? null : null;
+    };
     const model = (id) => config.models.find((item) => item.id === id);
     const tasks = [];
     for (const turn of checkpoint.orchestrator.turns) {
       const selectedModel = model(config.orchestratorModel);
       tasks.push({ ...turn, id: `orchestrator-${turn.id}`, kind: "orchestrator", agentId: "orchestrator",
-        transcriptUrl: document(run.id, checkpoint.orchestrator.export.path)?.url ?? null,
-        export: checkpoint.orchestrator.export, sessionPath: checkpoint.orchestrator.sessionPath,
+        transcriptUrl: sessionURL(checkpoint.orchestrator, turn), nativeSession: !!run.sessions,
+        export: transcript(checkpoint.orchestrator), sessionPath: checkpoint.orchestrator.sessionPath,
         runId: run.id, handover: null, contextWindow: selectedModel.contextWindow,
         details: { turnId: turn.id, sessionId: checkpoint.orchestrator.sessionId,
           model: selectedModel.modelId, provider: selectedModel.provider,
@@ -39,8 +44,8 @@ export function workflowPresentation(data) {
         tasks.push({ id: `attempt-${attempt.id}`, title: task.title, kind: "subagent", agentId: "subagent",
           status: attempt.review === "pending" ? "awaiting-review" : attempt.status,
           executionStatus: attempt.status, startedAt: attempt.startedAt, endedAt: attempt.endedAt,
-          transcriptUrl: document(run.id, attempt.export.path)?.url ?? null,
-          export: attempt.export, sessionPath: attempt.sessionPath, handover: document(run.id, attempt.handover),
+          transcriptUrl: sessionURL(attempt), nativeSession: !!run.sessions,
+          export: transcript(attempt), sessionPath: attempt.sessionPath, handover: document(run.id, attempt.handover),
           runId: run.id, contextWindow: selectedModel.contextWindow,
           details: { taskId: task.id, attemptNumber: attempt.number, sessionId: attempt.sessionId,
             model: selectedModel.modelId, provider: selectedModel.provider, configuration: config.id,

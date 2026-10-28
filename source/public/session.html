@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pi session · refAInery</title>
+  <link rel="stylesheet" href="/assets/bootstrap.min.css">
+  <link rel="stylesheet" href="/assets/refainery.css">
+  <script src="/assets/marked.min.js" defer></script>
+  <script type="module" src="/assets/session.js"></script>
+</head>
+<body data-dashboard="session">
+  <main class="container py-4">
+    <a href="/v1">← Workflow dashboard</a>
+    <h1 class="h3 mt-3" id="session-title">Pi session</h1>
+    <p id="session-status" role="status">Loading saved messages…</p>
+    <p class="small text-body-secondary">Native conversation history, not a worker heartbeat. Tool success is not acceptance of the overall task. Only durably published messages are shown. Markdown uses safe structured rendering; raw HTML and tool output are displayed as text. Embedded HTML is never executed.</p>
+    <div class="d-flex flex-wrap gap-3 align-items-center mb-3">
+      <button id="session-refresh" class="btn btn-outline-light btn-sm">Refresh session</button>
+      <label><input id="session-live" type="checkbox" checked> Live refresh (2s)</label>
+      <label><input id="session-all" type="checkbox"> All branches</label>
+      <label><input id="session-system" type="checkbox"> System messages</label>
+      <label><input id="session-thinking" type="checkbox"> Thinking content</label>
+      <a id="session-download" class="btn btn-outline-light btn-sm">Download JSONL</a>
+      <button id="session-html" class="btn btn-outline-light btn-sm" disabled>Download HTML view</button>
+    </div>
+    <p id="session-error" class="alert alert-warning" role="alert" hidden></p>
+    <section id="session-messages" aria-label="Session messages"></section>
+    <noscript>JavaScript is required to display the session.</noscript>
+  </main>
+</body>
+</html>

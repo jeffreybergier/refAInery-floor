@@ -8,7 +8,7 @@ const addFormats = addFormatsModule as unknown as (instance: Ajv2020) => void;
 addFormats(ajv);
 const schema = (name: string) => JSON.parse(readFileSync(new URL(`../../schemas/storage/v1/${name}.schema.json`, import.meta.url), "utf8"));
 const request = ajv.compile<RequestRecord>(schema("request"));
-const checkpoint = ajv.compile<Checkpoint>(schema("checkpoint"));
+const checkpoint = ajv.compile<Checkpoint>(JSON.parse(readFileSync(new URL("../../schemas/storage/v2/state.schema.json", import.meta.url), "utf8")));
 export function validateRequest(value: unknown): asserts value is RequestRecord {
   if (!request(value)) throw new Error("Invalid production request");
 }
@@ -44,33 +44,40 @@ export function validateCheckpoint(value: unknown, previous?: Checkpoint): asser
   if (!before(state.startedAt, state.savedAt) ||
       (state.endedAt && !before(state.endedAt, state.savedAt)) ||
       ((state.phase === "ended") !== ["completed", "failed"].includes(state.status)) ||
-      (state.phase === "ended" && (!state.endedAt || state.orchestrator.export.state !== "saved")) ||
+      (state.phase === "ended" && (!state.endedAt || state.orchestrator.transcript.state !== "saved")) ||
       ((state.phase === "waiting-for-user") !== (state.status === "waiting-for-user")) ||
       (state.status === "waiting-for-user" && (state.endedAt !== null ||
-        state.orchestrator.export.state !== "saved" || !state.resultSummary?.trim() ||
+        state.orchestrator.transcript.state !== "saved" || !state.resultSummary?.trim() ||
         state.pendingAction !== null || state.failure !== null ||
         state.orchestrator.turns.some((turn) => !turn.endedAt) ||
         state.tasks.some((task) => task.attempts.some((attempt) => !attempt.endedAt))))) {
     throw new Error("Invalid run boundary");
   }
   const paths = new Set(state.plans.map((plan) => plan.path));
-  if (paths.size !== state.plans.length || (state.plan !== null && !paths.has(state.plan))) throw new Error("Invalid plan history");
+  if (paths.size !== state.plans.length || state.plan !== (state.plans.at(-1)?.path ?? null)) throw new Error("Invalid plan history");
   const attempts = state.tasks.flatMap((task) => task.attempts);
   const executions = [...state.orchestrator.turns, ...attempts].sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  const sessions = [state.orchestrator, ...attempts].filter(record => record.sessionId);
+  if (new Set(state.tasks.map(task => task.id)).size !== state.tasks.length ||
+      new Set(executions.map(execution => execution.id)).size !== executions.length ||
+      new Set(sessions.map(session => session.sessionId)).size !== sessions.length ||
+      new Set(sessions.map(session => session.sessionPath)).size !== sessions.length) throw new Error("Duplicate workflow identity");
   for (let index = 0; index < executions.length; index++) {
     const e = executions[index], previousExecution = executions[index - 1];
     if ((e.status === "running") !== (e.endedAt === null) ||
         !before(e.startedAt, state.savedAt) || (e.endedAt && (!before(e.startedAt, e.endedAt) || !before(e.endedAt, state.savedAt))) ||
         (previousExecution && (!previousExecution.endedAt || !before(previousExecution.endedAt, e.startedAt)))) throw new Error("Invalid sequential execution");
   }
-  for (const exported of [state.orchestrator.export, ...attempts.map((a) => a.export)]) {
-    if ((exported.state === "saved") !== (exported.path !== null) ||
-        (exported.state === "failed") !== (exported.error !== null)) throw new Error("Invalid export state");
+  for (const record of [state.orchestrator, ...attempts]) {
+    const transcript = record.transcript;
+    if ((transcript.state === "saved") !== (transcript.path !== null) ||
+        (transcript.state === "failed") !== (transcript.error !== null) ||
+        (transcript.path !== null && transcript.path !== record.sessionPath)) throw new Error("Invalid transcript state");
   }
   for (const a of attempts) {
     if ((a.planRevision !== null && !paths.has(a.planRevision)) ||
-        (a.status === "completed" && (!a.handover || !a.stopReason || a.export.state === "not-due")) ||
-        (a.review !== "not-submitted" && (!a.handover || !a.endedAt || a.export.state !== "saved")) ||
+        (a.status === "completed" && (!a.handover || !a.stopReason || a.transcript.state === "not-due")) ||
+        (a.review !== "not-submitted" && (!a.handover || !a.endedAt || a.transcript.state !== "saved")) ||
         (a.review === "decided") !== (a.reviewedAt !== null) ||
         (a.review === "decided" && !state.decisions.some((d) => d.attemptId === a.id)) ||
         a.sessionId === state.orchestrator.sessionId || a.sessionPath === state.orchestrator.sessionPath) {
@@ -82,9 +89,20 @@ export function validateCheckpoint(value: unknown, previous?: Checkpoint): asser
         state.startedAt !== previous.startedAt || !before(previous.savedAt, state.savedAt) ||
         JSON.stringify(state.configuration) !== JSON.stringify(previous.configuration) ||
         (previous.phase === "ended" && (state.status !== previous.status || state.endedAt !== previous.endedAt))) throw new Error("Invalid checkpoint chain");
+    if (previous.orchestrator.sessionId && (state.orchestrator.sessionId !== previous.orchestrator.sessionId ||
+        state.orchestrator.sessionPath !== previous.orchestrator.sessionPath)) throw new Error("Changed orchestrator identity");
     for (const old of previous.tasks) {
       const current = state.tasks.find(task => task.id === old.id);
       if (!current || current.personality !== old.personality) throw new Error("Changed task personality");
+      if (current.title !== old.title || current.assignment !== old.assignment || current.model !== old.model) throw new Error("Changed task assignment");
+      for (const attempt of old.attempts) {
+        const next = current.attempts.find(value => value.id === attempt.id);
+        if (!next || next.sessionId !== attempt.sessionId || next.sessionPath !== attempt.sessionPath ||
+            next.planRevision !== attempt.planRevision || next.model !== attempt.model || next.number !== attempt.number ||
+            (attempt.handover !== null && (next.handover !== attempt.handover || next.stopReason !== attempt.stopReason)) ||
+            (attempt.reviewedAt !== null && (next.reviewedAt !== attempt.reviewedAt || next.review !== attempt.review)) ||
+            (attempt.transcript.state === "saved" && JSON.stringify(next.transcript) !== JSON.stringify(attempt.transcript))) throw new Error("Changed attempt history");
+      }
     }
     const oldExecutions = [...previous.orchestrator.turns, ...previous.tasks.flatMap((t) => t.attempts)];
     for (const old of oldExecutions) {
@@ -92,5 +110,7 @@ export function validateCheckpoint(value: unknown, previous?: Checkpoint): asser
       if (!current || current.startedAt !== old.startedAt || (old.endedAt && (current.endedAt !== old.endedAt || current.status !== old.status))) throw new Error("Lost execution history");
     }
     if (previous.plans.some((plan, i) => JSON.stringify(plan) !== JSON.stringify(state.plans[i]))) throw new Error("Lost plan history");
+    if (previous.decisions.some((decision, i) => JSON.stringify(decision) !== JSON.stringify(state.decisions[i])) ||
+        Object.entries(previous.receipts).some(([key, receipt]) => JSON.stringify(receipt) !== JSON.stringify(state.receipts[key]))) throw new Error("Lost decision or receipt history");
   }
 }
