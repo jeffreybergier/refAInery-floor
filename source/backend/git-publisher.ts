@@ -38,7 +38,7 @@ export class GitPublisher {
     try {
       const paths: string[] = [];
       for (const file of files) {
-        if (!/^(requests\/[\w-]+\.json|runs\/run-[\w-]+\/(workflow\.jsonl|config\/frozen\.json|config\/extensions\/[\w-]+\.ts|sessions\/[\w-]+\.jsonl)|registry\/snapshots\/[\w.-]+\.json)$/.test(file.path)) throw new Error("Forbidden Git publication path");
+        if (!/^(requests\/[\w-]+\.json|runs\/run-[\w-]+\/(workflow\.jsonl|metadata\.json|config\/frozen\.json|config\/extensions\/[\w-]+\.ts|sessions\/[\w-]+\.jsonl)|registry\/snapshots\/[\w.-]+\.json)$/.test(file.path)) throw new Error("Forbidden Git publication path");
         const path = `${this.environment}/${file.path}`, target = join(this.root, path);
         if (await realpath(target) !== target || digest(await readFile(target)) !== digest(await readFile(file.source))) throw new Error("Git publication source mismatch");
         paths.push(path);

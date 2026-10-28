@@ -12,6 +12,7 @@ checkpoint schema and design fixtures are not runtime storage.
     config/frozen.json
     config/extensions/{workflow,web-search,skills}.ts
     workflow.jsonl
+    metadata.json                       # Optional immutable archive marker
     sessions/orchestrator.jsonl
     sessions/task-001-attempt-001.jsonl
     pi-private/                         # Runtime scratch, not published to Git
@@ -40,6 +41,23 @@ accounting. A model's proposed tool call is not proof of an applied action.
 The API's `checkpoints` array contains only the current projection; `history`
 contains small checkpoint summaries. The reader rebuilds both from the journal.
 This compatibility of presentation shapes is not storage migration.
+
+## Archive metadata
+
+The optional `runs/<run-id>/metadata.json` is operator-owned metadata, separate
+from execution history. It has exactly `schemaVersion: 1`, `isArchived: true`,
+`archivedAt` (timestamp), and `journalHash` (the inspected final event hash).
+Absence projects as `{schemaVersion: 1, isArchived: false}`. Malformed metadata
+or a non-regular metadata file fails closed. Readers expose this as each run's
+`metadata`; archived runs remain visible with their original outcome.
+
+`archive --run-id ...` acquires the environment writer lock, validates the full
+run and published sessions, refuses running executions/incomplete journals,
+and publishes this immutable marker. It never changes workflow/session bytes.
+Archived runs no longer block intake, but changed journals or corruption still
+do. The marker is bound to the journal hash; there is no unarchive/replay path.
+Production archives publish only the marker in a scoped local Git commit.
+Publication failure preserves the writer lock. Existing locks are never cleared.
 
 ## Journal protocol
 

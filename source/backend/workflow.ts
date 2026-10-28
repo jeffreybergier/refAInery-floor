@@ -5,6 +5,7 @@ import type { Inference } from "./pi.ts";
 import { validateCheckpoint, validateRequest } from "./validation.ts";
 import { Journal, applyChanges, changes, digest, readJournal } from "./journal.ts";
 import { readSession, validatePublication, type SessionPublication } from "./sessions.ts";
+import { readRunMetadata } from "./run-metadata.ts";
 
 export type TranscriptState = { state: "not-due" | "pending" | "saved" | "failed"; path: string | null; error: string | null };
 export const notDue = (): TranscriptState => ({ state: "not-due", path: null, error: null });
@@ -188,7 +189,10 @@ export async function queuedRequests(store: Store): Promise<RequestRecord[]> {
   const data = await loadProduction(store);
   for (const run of data.runs) {
     const state = run.checkpoints.at(-1)!;
-    if (run.journal.incomplete || !["completed", "failed"].includes(state.status) || state.phase !== "ended") throw new Error("Unfinished run requires explicit recovery");
+    if (run.journal.incomplete) throw new Error("Incomplete journal requires explicit recovery");
+    if (!run.metadata.isArchived && (!["completed", "failed"].includes(state.status) || state.phase !== "ended")) {
+      throw new Error(`Unfinished run ${run.id} requires explicit recovery or archiving`);
+    }
   }
   const used = new Set(data.runs.map(run => run.requestId));
   return data.requests.filter(r => !used.has(r.id)).sort((a, b) => a.receivedAt.localeCompare(b.receivedAt) || a.id.localeCompare(b.id));
@@ -254,7 +258,14 @@ export async function loadRun(store: Store, id: string) {
   }
   for (const identity of identities) if (identity.transcript.state === "saved" &&
       (!sessions.has(identity.sessionPath) || identity.transcript.path !== identity.sessionPath)) throw new Error("Missing durable session");
-  return { state, history, documents: [...referenced].map(path => ({ runId: id, path, kind: "markdown", text: documents.get(path)!, url: `/production/v1/documents/${id}/${path}` })),
+  const metadata = await readRunMetadata(store, prefix);
+  if (metadata.isArchived && (incomplete || metadata.journalHash !== entries.at(-1)!.hash ||
+      state.status === "running" || identities.some(identity =>
+        "endedAt" in identity && !identity.endedAt) ||
+      state.orchestrator.turns.some(turn => !turn.endedAt))) {
+    throw new Error("Archived run has active or changed history");
+  }
+  return { state, metadata, history, documents: [...referenced].map(path => ({ runId: id, path, kind: "markdown", text: documents.get(path)!, url: `/production/v1/documents/${id}/${path}` })),
     sessions: [...sessions.values()], inferences: [...inferences.values()], sandbox,
     journal: { sequence: entries.at(-1)!.sequence, hash: entries.at(-1)!.hash, incomplete } };
 }
@@ -266,11 +277,13 @@ export async function loadProduction(store: Store) {
   if (new Set(requests.map(r => r.id)).size !== requests.length) throw new Error("Duplicate requests");
   const runs = [], documents = [], inferences = [];
   for (const id of await names(store.path("runs"))) {
+    // Finder metadata is not a run. Other unexpected entries still fail closed.
+    if (id === ".DS_Store") continue;
     const run = await loadRun(store, id);
     if (!requests.some(r => r.id === run.state.requestId)) throw new Error("Missing run request");
     documents.push(...run.documents); inferences.push(...run.inferences);
     runs.push({ id, requestId: run.state.requestId, title: `Request ${run.state.requestId}`,
-      checkpoints: [run.state], history: run.history, journal: run.journal,
+      checkpoints: [run.state], metadata: run.metadata, history: run.history, journal: run.journal,
       sessions: run.sessions.map(session => ({ ...session, url: `/sessions/${id}/${session.sessionId}` })) });
   }
   inferences.sort((a, b) => a.startedAt.localeCompare(b.startedAt));

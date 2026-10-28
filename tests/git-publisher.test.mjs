@@ -41,6 +41,15 @@ test('checkpoint Git commits use exact owned files and preserve unrelated index 
   assert.equal(await git('rev-parse', 'HEAD'), head);
 });
 
+test('archive metadata is an allowed scoped Git publication', async t => {
+  const { root, git, publisher } = await fixture(t);
+  const path = 'runs/run-fixture/metadata.json';
+  const source = join(root, 'test', path);
+  await writeFile(source, JSON.stringify({ schemaVersion: 1, isArchived: true }));
+  await publisher.publish([{ path, source }], 'chore(storage): archive fixture');
+  assert.equal(await git('show', '--format=', '--name-only', 'HEAD'), `test/${path}`);
+});
+
 test('publisher never executes repository hooks or requires a signing credential', async t => {
   const { root, git, publisher, files } = await fixture(t);
   const hook = join(root, '.git/hooks/pre-commit');

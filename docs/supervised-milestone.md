@@ -128,8 +128,12 @@ There is no migration from numbered checkpoint storage. Configuration is frozen
 once; inference accounting and sandbox provenance live in the journal.
 
 Writer locks, state validation, explicit interruption and no automatic recovery
-remain in force. Interrupted runs require operator
-inspection. For disposable test runs, stop test work and use `test reset`; that
+remain in force. Interrupted runs require operator inspection. A stopped run
+with intact records can be explicitly archived using `prod archive --run-id ...`
+(or `test archive`). Its `metadata.isArchived` flag permits fresh intake without
+rewriting its interrupted outcome or replaying work. Archive preserves existing
+locks and refuses incomplete/corrupt history. For disposable test runs, stop
+test work and use `test reset`; that
 command removes generated records but retains checked-in fixtures. It is not a
 production recovery command.
 

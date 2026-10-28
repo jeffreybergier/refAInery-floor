@@ -53,7 +53,8 @@ export function workflowPresentation(data) {
             retryReason: attempt.retryReason, summary: decision?.summary } });
       }
     }
-    return { ...run, checkpoint, status: checkpoint.phase === "awaiting-review" ? "awaiting-review" : checkpoint.status,
+    return { ...run, title: `${run.title}${run.metadata?.isArchived ? " (archived)" : ""}`,
+      checkpoint, status: checkpoint.phase === "awaiting-review" ? "awaiting-review" : checkpoint.status,
       summary: `Request ${run.requestId} · Phase: ${checkpoint.phase} · Latest checkpoint ${String(checkpoint.number).padStart(6, "0")}`,
       tasks, plan: document(run.id, checkpoint.plan),
       plans: (checkpoint.plans ?? []).map((entry) => ({ ...entry, document: document(run.id, entry.path) })),

@@ -218,6 +218,29 @@ The workflow is still supervised and single-request, with no automatic queue
 draining or replay. Multiple worker assignments are supported sequentially;
 each gets a fresh sandbox using the same workspace and pinned image.
 
+### Archive a stopped run
+
+An unfinished run blocks new intake, even when you reuse the same prompt file.
+After stopping and inspecting a run, explicitly archive it to allow a fresh run:
+
+```sh
+python3 refinery.py prod archive --run-id run-<existing-id>
+python3 refinery.py prod run --prompt-file /path/to/request.md
+```
+
+Archiving writes immutable `runs/<run-id>/metadata.json` with `isArchived: true`,
+an archive timestamp, and the inspected journal hash. Missing metadata means
+`isArchived: false`, including historical runs. The original outcome, journal,
+sessions, request and workspace remain unchanged and visible in the viewer,
+labelled **archived**. This does not resume, replay, delete or declare success.
+A fresh run uses new identifiers and the current configuration.
+
+Archive requires the environment writer lock and refuses active runs, incomplete
+or corrupt records, and existing recovery locks. It never clears locks or repairs
+history. Production archives create a scoped local storage Git commit without
+1Password or model calls; a publication failure retains the writer lock.
+Use `test archive --run-id ...` for the same action without Git publication.
+
 ### Inference call limit and prompt timeout
 
 Edit `refAInery-config/prod/runtime.json` (or `test/runtime.json`):

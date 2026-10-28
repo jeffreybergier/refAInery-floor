@@ -49,6 +49,17 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(command[-4:], ["node", "source/run-once.ts", "--prompt-file", "/app/request.md"])
         self.key.assert_called_once()
 
+    def test_archive_mounts_git_without_requesting_credentials(self):
+        command, env = self.launch("prod", "archive", "--run-id", "run-example")
+        self.assertEqual(command[-4:], ["node", "source/archive-run.ts", "--run-id", "run-example"])
+        self.assertEqual(env["OPENROUTER_API_KEY"], "")
+        self.assertEqual(env["REFAINERY_GIT_ROOT"], "/storage-repo")
+        self.assertIn(f"{refinery.ROOT.parent / 'refAInery-storage'}:/storage-repo", command)
+        command, env = self.launch("test", "archive", "--run-id", "run-example")
+        self.assertEqual(env["REFAINERY_GIT_ROOT"], "")
+        self.assertFalse(any(":/storage-repo" in part for part in command))
+        self.key.assert_not_called()
+
     def test_test_run_accepts_scenario(self):
         command, _ = self.launch("test", "run", "--scenario", "happy-path")
         self.assertEqual(command[-2:], ["--scenario", "happy-path"])

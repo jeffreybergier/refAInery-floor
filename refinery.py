@@ -34,9 +34,11 @@ def command(args):
     if args.action == "serve":
         return base + ["run", "--rm", "--name", container_name(args), "--service-ports", "app"]
     run = base + ["run", "--rm", "--name", container_name(args), "-T"]
+    if args.action in ("run", "archive") and args.environment == "prod":
+        run += ["--volume", f"{ROOT.parent / 'refAInery-storage'}:/storage-repo"]
+    if args.action == "archive":
+        return run + ["app", "node", "source/archive-run.ts", "--run-id", args.run_id]
     if args.action == "run":
-        if args.environment == "prod":
-            run += ["--volume", f"{ROOT.parent / 'refAInery-storage'}:/storage-repo"]
         if args.prompt_file:
             run += ["--volume", f"{args.prompt_file.resolve()}:/app/request.md:ro"]
         return run + ["app", "node", "source/run-once.ts",
@@ -57,6 +59,8 @@ def main(argv=None):
     run = sub.add_parser("run", help="Execute one request with real Pi sessions")
     run.add_argument("--prompt-file", type=Path)
     run.add_argument("--scenario", help="Test response script (default: happy-path)")
+    archive = sub.add_parser("archive", help="Archive a stopped run without replaying or deleting its history")
+    archive.add_argument("--run-id", required=True)
     sub.add_parser("check", help="Run type, unit, integration and browser checks in Docker")
     sub.add_parser("reset", help="Remove generated test records, retaining fixtures")
     args = parser.parse_args(argv)
@@ -72,7 +76,7 @@ def main(argv=None):
                REFAINERY_HOST_STORAGE=str(ROOT.parent / "refAInery-storage" / args.environment),
                REFAINERY_PORT=str(getattr(args, "port", 8080)),
                OPENROUTER_API_KEY="",
-               REFAINERY_GIT_ROOT="/storage-repo" if args.environment == "prod" and args.action == "run" else "")
+               REFAINERY_GIT_ROOT="/storage-repo" if args.environment == "prod" and args.action in ("run", "archive") else "")
     if args.environment == "prod" and args.action == "run":
         env["OPENROUTER_API_KEY"] = production_key()
     try:
