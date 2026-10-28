@@ -52,7 +52,7 @@ async function setup(t, role, text, responses, maxCalls = undefined, personality
     current: { models: [{ id: 'test', context_length: 250000, supported_parameters: ['tools'] }] },
     reference: () => ({ registrySnapshotId: null, registryFreshness: 'fresh' }),
   };
-  const adapter = new PiAdapter(store, flow, registry, 'test', '', { workspace, tools: () => [] }, maxCalls, 217232, scripted, promptTimeoutMs);
+  const adapter = new PiAdapter(store, flow, registry, 'test', '', { workspace, tools: () => [] }, maxCalls, scripted, promptTimeoutMs);
   await adapter.initialize();
   const agent = await adapter.create(personality);
   t.after(() => agent.session.dispose());

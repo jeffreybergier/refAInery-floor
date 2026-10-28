@@ -257,12 +257,22 @@ preflight rather than silently disabling the limit. The resolved setting is
 frozen into new run configurations; edits do not affect an in-progress run.
 `promptTimeoutMs` sets the deadline in milliseconds for each prompted phase
 (orchestrator or worker), including its tool continuations and final-answer or
-handback reminders. `0` disables this timer; omission also defaults to `0`.
+reminders. `0` disables this timer; omission also defaults to `0`.
 For the previous three-minute deadline, set `180000`. Positive values must be
 integers no greater than `2147483647` (the timer's supported range).
 Both limits are frozen per run. Unlimited execution can incur unbounded model
-costs. Cancellation, provider/network/tool timeouts, context guards, and
-fatal-error stops still apply; this setting controls only the phase deadline.
+costs. Cancellation, provider/network/tool timeouts and fatal-error stops still
+apply; this setting controls only the phase deadline.
+
+refAInery does not send an output-token cap (`max_tokens`,
+`max_completion_tokens`, or `max_output_tokens`) with agent requests. SDK defaults
+are removed at the final request-payload boundary, rather than replaced with a
+larger arbitrary limit. Model/provider defaults and actual capacity still apply.
+There is no application-estimated context cutoff or forced context handback.
+Pi automatic compaction remains disabled, and manual compaction is cancelled.
+The former 90-second provider-timeout override is also removed; transport-level
+defaults still apply. Provider errors remain visible rather than being hidden by
+compaction or automatic replay.
 
 New request IDs use the first two UUID sections, e.g. `request-550e8400-e29b`.
 Their shared working directory is `workspaces/<request-id>` under storage,

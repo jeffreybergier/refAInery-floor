@@ -58,7 +58,7 @@ export async function runOnce(options: RunOptions) {
         personality.instructions, `/workspace/${request.id}`);
     }
     engine = new Workflow(store, request, { ...config, id: identity("config"),
-      models: [{ id: "default", provider: scripted ? "faux" : "openrouter", modelId: options.selectedModel, contextWindow: 250000 }], orchestratorModel: "default" });
+      models: [{ id: "default", provider: scripted ? "faux" : "openrouter", modelId: options.selectedModel, contextWindow: selected.context_length }], orchestratorModel: "default" });
     await engine.save();
     for (const extension of config.extensions) {
       await store.document(`${engine.prefix}/config/extensions/${extension.name}.ts`, extension.code);
@@ -87,7 +87,7 @@ export async function runOnce(options: RunOptions) {
     const sandboxImage = await sandbox.start();
     await engine.journal.append("sandbox", { image: sandboxImage, name: sandbox.name, network: "none", hostMount: "workspace-only", workspace: sandbox.workspace, workerWorkspace: sandbox.workerWorkspace });
     const adapter = new PiAdapter(store, engine, registry, options.selectedModel, options.apiKey, sandbox,
-      config.runtime.maxInferenceCalls, 217232, scripted, config.runtime.promptTimeoutMs);
+      config.runtime.maxInferenceCalls, scripted, config.runtime.promptTimeoutMs);
     await adapter.initialize();
     options.apiKey = "";
     orchestrator = await adapter.create(config.personalities.find((p) => p.role === "orchestrator")!);

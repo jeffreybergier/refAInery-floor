@@ -206,12 +206,14 @@ tool or a required accepted/rejected ceremony. Production records use pending
 versus decision-recorded states; preview accepted/rejected examples stay fictional.
 Terminal workflow tools must be called alone and yield control.
 
-A subagent writes a handover and stops when its assignment finishes or it reaches
-the context handover boundary, intended to be Pi's request to compact context.
-The exact Pi compaction boundary still needs live validation. The milestone
-disables compaction/retries and uses a conservative application context guard to
-request handback with reserve space; this is not a verified replacement for that
-boundary. Automatic continuation through compaction is not intended behavior. A crash without a handover is an interruption, not a completed result.
+A subagent writes a handover and stops when its assignment finishes or it cannot
+continue. Pi compaction is disabled, including cancellation of manual compaction;
+there is no application-estimated context cutoff or forced context handback.
+Agent requests omit output-token limits, including SDK-derived token budgets.
+The provider owns its capacity and defaults; actual provider errors are reported
+without automatic compaction/replay. A subagent may still voluntarily report
+`context-limit` in its handover. A crash without a handover is an interruption,
+not a completed result.
 
 On each normal handback, including a context-limit handback:
 

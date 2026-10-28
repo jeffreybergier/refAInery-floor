@@ -59,16 +59,15 @@ export class PiAdapter {
   readonly maxCalls: number;
   readonly promptTimeoutMs: number;
   readonly scripted?: ScriptedResponses;
-  readonly handbackAtTokens: number;
   constructor(store: Store, workflow: Workflow, registry: Registry,
     selected: string, apiKey: string, sandbox: Sandbox,
-    maxCalls = 0, handbackAtTokens = 217232,
+    maxCalls = 0,
     scripted?: ScriptedResponses, promptTimeoutMs = 0) {
     this.scripted = scripted;
     this.promptTimeoutMs = promptTimeoutMs;
     this.store = store; this.workflow = workflow; this.registry = registry;
     this.selected = selected; this.apiKey = apiKey; this.sandbox = sandbox;
-    this.maxCalls = maxCalls; this.handbackAtTokens = handbackAtTokens;
+    this.maxCalls = maxCalls;
     this.workflow.flushSessions = async () => {
       for (const session of this.sessions) await this.persist(session);
     };
@@ -88,7 +87,7 @@ export class PiAdapter {
       modelsStore: new InMemoryModelsStore(), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
     if (this.scripted) {
       const faux = fauxProvider({ provider: "faux", api: "refainery-scripted",
-        models: [{ id: this.selected, contextWindow: 250000, maxTokens: 2048 }],
+        models: [{ id: this.selected, contextWindow: entry.context_length }],
         tokenSize: { min: 4, max: 4 } });
       this.scripted.bind(faux);
       this.runtime.registerNativeProvider(faux.provider);
@@ -101,7 +100,10 @@ export class PiAdapter {
     this.runtime.registerProvider("openrouter", {
       api: "openai-completions", baseUrl: "https://openrouter.ai/api/v1", models: [{
         id: this.selected, name: this.selected, api: "openai-completions", reasoning: true,
-        input: ["text"], contextWindow: 250000, maxTokens: 2048,
+        input: ["text"], contextWindow: entry.context_length,
+        // Required SDK metadata, not a request budget: onPayload below removes
+        // output-token fields. Only the provider decides the output allowance.
+        maxTokens: entry.context_length,
         cost: { input: price("prompt"), output: price("completion"), cacheRead: price("input_cache_read"), cacheWrite: price("input_cache_write") },
       }],
     });
@@ -114,9 +116,6 @@ export class PiAdapter {
       ?? resolveAgentText(personality.role === "orchestrator" ? orchestratorText : subagentText);
     const firstReply = text.firstReply;
     const finalAnswer = text.finalAnswer;
-    const contextHandbackPrompt = personality.resolvedPrompts?.contextHandback
-      ?? this.workflow.state.configuration.agentText?.subagent.contextHandback
-      ?? subagentText.contextHandback;
     const runRoot = this.store.path(this.workflow.prefix);
     const agentDir = this.store.path(this.workflow.prefix, "pi-private", personality.id);
     await mkdir(agentDir, { recursive: true, mode: 0o700 });
@@ -136,10 +135,9 @@ export class PiAdapter {
     if (!model) throw new Error("Configured model unavailable");
     const settingsManager = SettingsManager.inMemory({
       compaction: { enabled: false }, cacheWarming: "off", defaultTools: [],
-      retry: { enabled: false, provider: { maxRetries: 0, timeoutMs: 90000 } },
+      retry: { enabled: false, provider: { maxRetries: 0 } },
       enableInstallTelemetry: false, enableAnalytics: false,
     });
-    let contextHandback = false;
     const resourceLoader = new DefaultResourceLoader({
       cwd: this.sandbox.workspace, agentDir, settingsManager,
       noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
@@ -150,7 +148,6 @@ export class PiAdapter {
         workflow.createWorkflowExtension(Type, personality.availableTools,
           async (callId: string, name: string, args: Raw) => {
             if (this.fatal) throw new Error("Run halted");
-            if (contextHandback && name === "finish_task" && args.stopReason !== "context-limit") throw new Error(workflowMessages.contextStopReasonRequired);
             return this.workflow.action(personality.role, sessionId, callId, name, args);
           }, this.workflow.state.configuration.subagentIds),
         (pi: ExtensionAPI) => { pi.on("session_before_compact", () => ({ cancel: true })); },
@@ -205,7 +202,6 @@ export class PiAdapter {
       if (calls.some((c) => terminal.includes(c.name)) && calls.length !== 1) {
         return { block: true, reason: workflowMessages.terminalCallRequired };
       }
-      if (contextHandback && context.toolCall.name !== "finish_task") return { block: true, reason: workflowMessages.handbackRequired };
       return oldBefore?.(context, signal);
     };
     let current: Inference | null = null;
@@ -220,13 +216,6 @@ export class PiAdapter {
       if (this.maxCalls > 0 && this.calls >= this.maxCalls) {
         throw new Error(`Inference budget exhausted (${this.calls}/${this.maxCalls} calls)`);
       }
-      const estimate = Math.max(session.getContextUsage()?.tokens ?? 0, Math.ceil(JSON.stringify(context).length / 3));
-      if (estimate >= this.handbackAtTokens && !contextHandback) {
-        if (personality.role !== "subagent") throw new Error("Orchestrator context guard reached");
-        contextHandback = true;
-        throw new Error("Context handback required");
-      }
-      if (estimate >= 245000) throw new Error("Insufficient context reserve for handback");
       this.calls++;
       current = { schemaVersion: 1, id: identity("call"), runId: this.workflow.state.runId,
         sessionId, personalityId: personality.id, revision: 1, startedAt: now(), endedAt: null,
@@ -235,7 +224,21 @@ export class PiAdapter {
         ...this.registry.reference(), providerUsage: null, reportedCost: null, normalizedUsage: null };
       try { await this.persist(session); await this.workflow.recordInference(current); }
       catch { current = null; this.fatal = true; throw new Error("Cannot persist inference intent"); }
-      return original(requested, context, options);
+      return original(requested, context, {
+        ...options,
+        // Pi's simple streaming API derives a token budget from model metadata.
+        // Remove it at the final wire boundary, after existing payload hooks,
+        // rather than substituting a larger arbitrary cap. The provider owns
+        // its capacity/defaults.
+        onPayload: async (payload, model) => {
+          const transformed = await options?.onPayload?.(payload, model);
+          const uncapped = { ...(transformed ?? payload) as Raw };
+          delete uncapped.max_tokens;
+          delete uncapped.max_completion_tokens;
+          delete uncapped.max_output_tokens;
+          return uncapped;
+        },
+      });
     };
     // Agent listeners are awaited before executing tools; persistence failure
     // blocks state-changing calls and all subsequent model dispatches.
@@ -262,10 +265,7 @@ export class PiAdapter {
           : undefined;
         try {
           await session.prompt(prompt);
-          if (contextHandback && personality.role === "subagent" && this.workflow.state.phase === "executing" && !this.fatal) {
-            session.setActiveToolsByName(["finish_task"]);
-            await session.prompt(contextHandbackPrompt);
-          } else if (!this.fatal && finalAnswer.trim()) {
+          if (!this.fatal && finalAnswer.trim()) {
             const last = session.messages.at(-1);
             const yielded = personality.role === "orchestrator"
               ? !!this.workflow.state.pendingAction

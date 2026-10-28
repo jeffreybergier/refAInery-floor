@@ -147,7 +147,7 @@ test('real Pi sessions call skill tools without workspace tools and preserve the
     { agent: p.id, tool: 'read_skill', arguments: { filename: 'review.md' } },
     { agent: p.id, text: 'Done' },
   ]) });
-  const adapter = new PiAdapter(store, flow, registry, 'test', '', { workspace, tools: () => [] }, 20, 217232, scripted);
+  const adapter = new PiAdapter(store, flow, registry, 'test', '', { workspace, tools: () => [] }, 20, scripted);
   await adapter.initialize();
   for (const personality of config.personalities) {
     const agent = await adapter.create({ ...personality, resolvedPrompts: { ...personality.resolvedPrompts, finalAnswer: '' } });

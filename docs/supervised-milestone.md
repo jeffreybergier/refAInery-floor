@@ -48,9 +48,12 @@ The default is `0` (unlimited); positive integers cap model calls, including too
 continuations and reminders. The same file configures `promptTimeoutMs`, the
 per-prompted-phase deadline including tool continuations and reminders: `0`
 (or omission) disables it; `180000` restores the former three-minute timeout.
-Both settings are frozen per run. Other resource limits remain: 2,048 output
-tokens per call, no provider/agent retries, and separate provider/network/tool
-timeouts. Long-context handback is not live-validated.
+Both settings are frozen per run. Agent requests carry no application output-token
+cap, including no inherited SDK token-budget fields. There is no estimated-context
+cutoff or forced handback. Pi compaction is disabled (automatic and manual).
+Model/provider defaults and capacities, transport/tool timeouts, cancellation and
+fatal-error stops still apply. The former 90-second provider-timeout override is
+removed; no provider/agent retries or automatic replay are enabled.
 
 ## Ownership and sequencing
 

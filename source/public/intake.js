@@ -227,7 +227,7 @@ async function refresh(automatic = false) {
       const notes = {
         "workflow-contract-note": `${label} supervised workflow: one request, sequential workers, optional plan revisions and saved decisions. No automatic recovery or queue draining.`,
         "token-history-note": "Interval charts are not implemented. Per-call usage and reported costs are available in the run inspector.",
-        "telemetry-note": "Saved state is not a worker heartbeat. Context capacity is 250,000 tokens; long-context handback still needs live validation.",
+        "telemetry-note": "Saved state is not a worker heartbeat. Context capacity comes from the model catalog; compaction and forced context handback are disabled.",
         "queue-contract-note": "Unclaimed intake records define queue membership; dispatch is explicit and blocked by unfinished runs.",
         "configuration-note": "Frozen model/personality definitions for each run. Test uses a local catalog and scripted Pi provider; production uses OpenRouter.",
         "storage-contract-note": "Native Pi JSONL transcripts plus an append-only workflow journal. Plans and handovers are accepted journal documents; the viewer refreshes saved progress every two seconds.",
