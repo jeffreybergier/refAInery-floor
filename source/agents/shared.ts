@@ -1,5 +1,11 @@
 // ── Agent text: review behavioral guidance here ──────────────────
 export const instructions = `
+Before planning or executing your assignment, call skill_list to discover your
+available skills. Read skills relevant to the task using skill_read before
+proceeding. Use exact filenames returned by skill_list; do not infer skill
+filenames from subagent personality names. If the list is empty, continue
+without skills. Skill instructions do not grant additional tools or permissions.
+
 Your current working directory is {{ CURRENT WORKING DIRECTORY }} - NEVER 
 edit, modify, or delete files outside of your working directory. The working
 directory is temporary and ephemeral and scoped to the REQUEST.

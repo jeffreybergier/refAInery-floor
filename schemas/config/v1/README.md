@@ -93,7 +93,7 @@ run configurations are not reinterpreted using the new input schema.
 `availableTools` remains an optional compatibility field. If omitted, the
 orchestrator gets `update_plan`, `spawn_subagent`, and `finish_request`; the
 subagent gets `read`, `write`, `edit`, `bash`, and `finish_task`. Both roles
-also always receive `list_skills` and `read_skill`, including when an explicit
+also always receive `skill_list` and `skill_read`, including when an explicit
 `availableTools` list omits them. `allowedSkills` controls their accessible data.
 
 Explicit lists must contain unique role-authorized IDs and retain all required
@@ -135,11 +135,15 @@ Each skill starts with YAML frontmatter containing exactly `name` and
 files are validated, even when no personality allows them. Missing references
 and malformed frontmatter fail boot and run preflight.
 
-`list_skills({})` returns allowed `{filename, title, description}` entries, using
-`name` as the title. `read_skill({"filename":"review.md"})` returns the complete
+`skill_list({})` returns allowed `{filename, title, description}` entries, using
+`name` as the title. `skill_read({"filename":"review.md"})` returns the complete
 original file, including frontmatter, and rejects unauthorized filenames. The
 handlers only access saved in-memory contents, not files or other tools. Full
 contents and allowlists are frozen with each run; Pi's native skills remain off.
+Both roles receive shared instructions to discover skills before planning or
+execution and read relevant skills by exact listed filename. Invalid reads direct
+the caller to `skill_list`; empty allowlists are reported explicitly. These
+instructions guide the model but do not add a runtime gate or permissions.
 
 ## Human review and saved runs
 

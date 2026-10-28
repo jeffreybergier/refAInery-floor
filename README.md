@@ -105,12 +105,20 @@ Markdown instructions. In each selected personality's `agents/<id>.json`, set
 `"allowedSkills": ["review.md"]`; omission or `[]` grants no skills. This works
 for both orchestrator and subagent personalities.
 
-The harness automatically provides `list_skills({})` (allowed filename, title
-from `name`, and description) and `read_skill({"filename":"review.md"})` (the
+The harness automatically provides `skill_list({})` (allowed filename, title
+from `name`, and description) and `skill_read({"filename":"review.md"})` (the
 complete original file including frontmatter). Neither requires `read`, `bash`,
 or worker filesystem access. Pi's native skills remain disabled. Full contents
 and allowlists are frozen into each run's configuration; tool calls use that
 snapshot, not the live config checkout.
+
+Both roles are instructed to call `skill_list` before planning or executing work,
+then use `skill_read` for relevant skills with exact returned filenames, not
+names inferred from subagent personalities. An empty list means continue without
+skills. Invalid reads direct the agent to `skill_list`; an empty allowlist is
+reported explicitly. Discovery is prompt guidance, not a mandatory runtime gate.
+New runs use these names instead of `list_skills`/`read_skill`; update any custom
+explicit tool lists or scripted scenarios. Historical run snapshots are unchanged.
 
 Boot and run preflight reject malformed skills, missing allowed files, unknown
 or role-forbidden tools, and missing required workflow tools. See the config

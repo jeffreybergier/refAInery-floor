@@ -18,7 +18,7 @@ export function validateCheckpoint(value: unknown, previous?: Checkpoint): asser
   if (state.configuration.models.some(model => model.compactionReserveTokens !== undefined &&
       model.compactionReserveTokens >= model.contextWindow)) throw new Error("Invalid model context reserve");
   const allowed = state.configuration.subagentIds;
-  if (["refainery-tools-v4", "refainery-tools-v5"].includes(state.configuration.toolCatalogVersion) && !allowed) {
+  if (["refainery-tools-v4", "refainery-tools-v5", "refainery-tools-v6"].includes(state.configuration.toolCatalogVersion) && !allowed) {
     throw new Error("Missing frozen subagent allowlist");
   }
   if (allowed) {

@@ -68,7 +68,7 @@ callback. This avoids runtime module resolution from the separate config repo.
 - `spawn_subagent` and `finish_request` save the orchestrator's next action and yield.
 - `finish_task` saves the worker handover/stop reason and yields.
 
-The tool catalog is `refainery-tools-v5`. Worker stop reasons are `success`,
+The tool catalog is `refainery-tools-v6`. Worker stop reasons are `success`,
 `failure`, and `context-limit`; request outcomes are `success`, `failure`, and
 `question`. The backend maps request success/failure to the existing
 completed/failed run statuses. A question saves a `waiting-for-user` run, with
@@ -93,10 +93,12 @@ still apply.
 `skills.ts` exports `createSkillsExtension(Type, skills, allowedSkills)` and is
 frozen alongside the other extension sources. Each session binds the calling
 personality's allowed filenames to copies of the run's saved skill contents.
-`list_skills` returns only allowed metadata; `read_skill` returns the exact file
-including frontmatter and rejects any filename outside that allowlist. Both are
-automatically available to both roles, even without file or shell tools. Neither
-tool performs I/O, executes scripts, or uses Pi's native skill loader.
+`skill_list` returns only allowed metadata; `skill_read` returns the exact file
+including frontmatter and rejects any filename outside that allowlist. Read
+errors direct callers to `skill_list` and exact returned filenames; an empty
+allowlist produces an explicit no-skills-enabled error. Both tools are automatically
+available to both roles, even without file or shell tools. Neither tool performs
+I/O, executes scripts, or uses Pi's native skill loader.
 
 `source/backend/skills.ts` loads the flat config `skills/` directory at startup
 and run preflight. Skill filenames, YAML name/description metadata, personality

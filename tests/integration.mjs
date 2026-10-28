@@ -156,7 +156,7 @@ for (const [name, outcome, stopReason, beforeDispatch] of [
   } });
   const responses = [
     assign('implementer'),
-    { agent: 'implementer', text: 'Preserved implementation progress. '.repeat(5000), tool: 'list_skills', arguments: {} },
+    { agent: 'implementer', text: 'Preserved implementation progress. '.repeat(5000), tool: 'skill_list', arguments: {} },
     { agent: 'implementer', tool: 'finish_task', arguments: { markdown: 'Context handoff: preserve this progress.', stopReason: 'context-limit' } },
     assign('tester'),
     { agent: 'tester', tool: 'finish_task', arguments: { markdown: 'Verified the handoff.', stopReason: 'success' } },

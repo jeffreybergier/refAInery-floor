@@ -15,7 +15,7 @@ export interface Personality {
   resolvedPrompts?: Record<string, string>;
 }
 export const SDK_VERSION = "1.4.0";
-export const CATALOG_VERSION = "refainery-tools-v5";
+export const CATALOG_VERSION = "refainery-tools-v6";
 interface PersonalityOverlay {
   schemaVersion: 1; id: string; name: string; role: Personality["role"];
   prompts?: PersonalityPrompts; availableTools?: string[]; allowedSkills?: string[];
@@ -82,7 +82,7 @@ export async function loadConfiguration(root: string) {
       overlay = data;
     }
     // Legacy explicit allowlists remain bounded by harness-owned role policy.
-    const skillTools = ["list_skills", "read_skill"];
+    const skillTools = ["skill_list", "skill_read"];
     const availableTools = [...new Set([...(overlay?.availableTools ?? base.availableTools), ...skillTools])];
     const unauthorized = availableTools.find(tool => ![...base.allowedTools, ...skillTools].includes(tool));
     if (unauthorized) throw new Error(`Unauthorized tool for personality ${base.id}: ${unauthorized}`);

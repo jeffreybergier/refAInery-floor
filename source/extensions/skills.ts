@@ -21,8 +21,8 @@ export function createSkillsExtension(
   }));
   return pi => {
     pi.registerTool({
-      name: "list_skills", label: "list_skills",
-      description: "List the filename, title, and description of skills allowed for this personality. Use read_skill to load a skill's instructions.",
+      name: "skill_list", label: "skill_list",
+      description: "List the filename, title, and description of skills allowed for this personality. Use skill_read to load a skill's instructions. An empty list means no skills are enabled for this agent.",
       parameters: Type.Object({}, { additionalProperties: false }),
       async execute() {
         const entries = [...allowed.values()].map(({ filename, title, description }) => ({ filename, title, description }));
@@ -30,12 +30,17 @@ export function createSkillsExtension(
       },
     });
     pi.registerTool({
-      name: "read_skill", label: "read_skill",
-      description: "Read an allowed skill by its exact filename from list_skills. Returns the whole Markdown file, including frontmatter.",
+      name: "skill_read", label: "skill_read",
+      description: "Read an allowed skill by its exact filename from skill_list. Call skill_list first; do not guess filenames from subagent personality names. Returns the whole Markdown file, including frontmatter.",
       parameters: Type.Object({ filename: Type.String({ minLength: 1, maxLength: 128 }) }, { additionalProperties: false }),
       async execute(_callId, { filename }) {
         const skill = allowed.get(filename);
-        if (!skill) throw new Error(`Skill not allowed: ${filename}`);
+        if (!skill) {
+          if (allowed.size === 0) {
+            throw new Error("No skills are enabled for this agent. skill_list({}) will return an empty list.");
+          }
+          throw new Error(`Skill ${JSON.stringify(filename)} is unavailable to this agent. Call skill_list({}) to see available skills, then call skill_read with an exact filename from that list.`);
+        }
         return { content: [{ type: "text", text: skill.content }], details: { filename } };
       },
     });

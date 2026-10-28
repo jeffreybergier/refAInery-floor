@@ -144,7 +144,7 @@ for (const initialStop of ['tool_calls', 'stop']) {
         assert.equal('max_tokens' in payload || 'max_completion_tokens' in payload, false);
         if (requests.length === 1) return completion(initialStop === 'stop'
           ? { role: 'assistant', content: usefulWork }
-          : toolDelta('list_skills', {}, usefulWork), initialStop, nearLimitUsage);
+          : toolDelta('skill_list', {}, usefulWork), initialStop, nearLimitUsage);
         assert.equal(requests.length, 2, 'no compaction/repeated handoff inference');
         assert.deepEqual(payload.tools.map(tool => tool.function.name), ['finish_task']);
         assert(payload.messages.some(message => ['developer', 'system'].includes(message.role)
@@ -177,7 +177,7 @@ test('Pi handoff also works below the old 250K requirement and its default retai
   let calls = 0;
   agent.session.agent.streamFunction = (model, context, options) => original(model, context, {
     ...options, fetch: async () => {
-      if (++calls === 1) return completion(toolDelta('list_skills', {}), 'tool_calls', usage);
+      if (++calls === 1) return completion(toolDelta('skill_list', {}), 'tool_calls', usage);
       assert.equal(calls, 2);
       assert.deepEqual(agent.session.getActiveToolNames(), ['finish_task']);
       return completion(toolDelta('finish_task', { markdown: 'Small-model handoff', stopReason: 'context-limit' }), 'tool_calls', usage);
@@ -195,7 +195,7 @@ test('cancellation during the handoff does not retry or manufacture an accepted 
   let calls = 0;
   agent.session.agent.streamFunction = (model, context, options) => original(model, context, {
     ...options, fetch: async () => {
-      if (++calls === 1) return completion(toolDelta('list_skills', {}, usefulWork), 'tool_calls', nearLimitUsage);
+      if (++calls === 1) return completion(toolDelta('skill_list', {}, usefulWork), 'tool_calls', nearLimitUsage);
       assert.equal(calls, 2);
       agent.session.agent.abort();
       throw new DOMException('Aborted', 'AbortError');
@@ -217,7 +217,7 @@ test('handoff mode rejects the wrong stop reason without reissuing the reminder'
   agent.session.agent.streamFunction = (model, context, options) => original(model, context, {
     ...options,
     fetch: async () => {
-      if (++calls === 1) return completion(toolDelta('list_skills', {}, usefulWork), 'tool_calls', nearLimitUsage);
+      if (++calls === 1) return completion(toolDelta('skill_list', {}, usefulWork), 'tool_calls', nearLimitUsage);
       assert(calls <= 3);
       const delta = toolDelta('finish_task', { markdown: 'Handoff', stopReason: calls === 2 ? 'success' : 'context-limit' });
       delta.tool_calls[0].id += `-${calls}`;

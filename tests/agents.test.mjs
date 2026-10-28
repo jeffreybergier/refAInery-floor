@@ -33,6 +33,10 @@ test('absent personalities resolve complete default roles and frozen text', asyn
   assert.ok(worker.instructions.includes(subagentText.handover));
   for (const p of config.personalities) {
     assert.ok(p.instructions.includes(instructions));
+    assert.match(p.instructions, /Before planning or executing your assignment, call skill_list/);
+    assert.match(p.instructions, /Read skills relevant to the task using skill_read before/);
+    assert.match(p.instructions, /do not infer skill\nfilenames from subagent personality names/);
+    assert.match(p.instructions, /If the list is empty, continue\nwithout skills/);
     assert.equal(p.personalityPrompts, undefined);
     assert.ok(!p.instructions.includes(marker));
     assert.ok(!p.availableTools.includes('web_search'));
@@ -63,7 +67,7 @@ test('personality supplements core text and retains original guidance for audit'
     composePrompt(subagentText.instructions, overlay.prompts.instructions), subagentText.handover)));
   assert.ok(worker.instructions.includes(instructions));
   assert.equal(config.agentText.subagent.instructions, composePrompt(subagentText.instructions, overlay.prompts.instructions));
-  assert.deepEqual(worker.availableTools, ['read', 'write', 'edit', 'bash', 'finish_task', 'list_skills', 'read_skill']);
+  assert.deepEqual(worker.availableTools, ['read', 'write', 'edit', 'bash', 'finish_task', 'skill_list', 'skill_read']);
   await save(root, { ...overlay, prompts: { instructions: 'Different personality' } });
   assert.deepEqual(worker.personalityPrompts, overlay.prompts);
   assert.notEqual((await loadConfiguration(root)).personalities[1].instructions, worker.instructions);
@@ -138,7 +142,7 @@ test('the loader reports the personality and slot when an insertion point is mis
 test('explicit tools remain role-bounded and workflow tools cannot be removed', async t => {
   const root = await setup(t);
   await save(root, { ...overlay, availableTools: ['read', 'finish_task'] });
-  assert.deepEqual((await loadConfiguration(root)).personalities[1].availableTools, ['read', 'finish_task', 'list_skills', 'read_skill']);
+  assert.deepEqual((await loadConfiguration(root)).personalities[1].availableTools, ['read', 'finish_task', 'skill_list', 'skill_read']);
   for (const tools of [['spawn_subagent', 'finish_task'], ['unknown', 'finish_task'], []]) {
     await save(root, { ...overlay, availableTools: tools });
     await assert.rejects(loadConfiguration(root), /Unauthorized tool|Missing workflow tool/);

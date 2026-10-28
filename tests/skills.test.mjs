@@ -39,16 +39,24 @@ test('skills are scoped per personality, return exact contents, and survive sour
   const config = await loadConfiguration(root);
   const allowed = tools(config, config.personalities[0]);
   const denied = tools(config, config.personalities[1]);
-  assert.deepEqual(JSON.parse((await call(allowed.list_skills)).content[0].text), [
+  assert.deepEqual(Object.keys(allowed), ['skill_list', 'skill_read']);
+  assert.deepEqual(JSON.parse((await call(allowed.skill_list)).content[0].text), [
     { filename: 'review.md', title: 'Careful review', description: 'Review changes and report findings.' },
   ]);
-  assert.equal((await call(allowed.read_skill, { filename: 'review.md' })).content[0].text, content);
-  assert.equal((await call(denied.list_skills)).content[0].text, '[]');
+  assert.equal((await call(allowed.skill_read, { filename: 'review.md' })).content[0].text, content);
+  assert.equal((await call(denied.skill_list)).content[0].text, '[]');
   for (const filename of ['review.md', '../review.md', '/review.md', 'REVIEW.md', 'missing.md', 'toString']) {
-    await assert.rejects(call(denied.read_skill, { filename }), /Skill not allowed/);
+    await assert.rejects(call(denied.skill_read, { filename }), {
+      message: 'No skills are enabled for this agent. skill_list({}) will return an empty list.',
+    });
+  }
+  for (const filename of ['implementer.md', '../review.md', '/review.md', 'REVIEW.md', 'missing.md', 'toString']) {
+    await assert.rejects(call(allowed.skill_read, { filename }), {
+      message: `Skill ${JSON.stringify(filename)} is unavailable to this agent. Call skill_list({}) to see available skills, then call skill_read with an exact filename from that list.`,
+    });
   }
   await rm(join(root, 'skills'), { recursive: true });
-  assert.equal((await call(allowed.read_skill, { filename: 'review.md' })).content[0].text, content);
+  assert.equal((await call(allowed.skill_read, { filename: 'review.md' })).content[0].text, content);
   await assert.rejects(loadConfiguration(root), /orchestrator allows missing skill: review.md/);
 });
 
@@ -57,8 +65,22 @@ test('both roles get skill tools even with no file or shell tools; omission gran
   await save(root, 'worker', { ...overlay('worker', ['review.md']), availableTools: ['finish_task'] });
   const config = await loadConfiguration(root);
   assert.deepEqual(config.personalities[0].allowedSkills, []);
-  assert.deepEqual(config.personalities[1].availableTools, ['finish_task', 'list_skills', 'read_skill']);
-  assert.equal((await call(tools(config, config.personalities[1]).read_skill, { filename: 'review.md' })).content[0].text, content);
+  assert.deepEqual(config.personalities[1].availableTools, ['finish_task', 'skill_list', 'skill_read']);
+  assert.equal((await call(tools(config, config.personalities[1]).skill_read, { filename: 'review.md' })).content[0].text, content);
+});
+
+test('unavailable skills do not disclose skills outside the personality allowlist', async t => {
+  const root = await setup(t);
+  await writeFile(join(root, 'skills/private.md'), content);
+  await save(root, 'orchestrator', overlay('orchestrator', ['review.md']));
+  const config = await loadConfiguration(root);
+  const allowed = tools(config, config.personalities[0]);
+  assert.deepEqual(JSON.parse((await call(allowed.skill_list)).content[0].text).map(s => s.filename), ['review.md']);
+  for (const filename of ['private.md', 'nonexistent.md']) {
+    await assert.rejects(call(allowed.skill_read, { filename }), {
+      message: `Skill ${JSON.stringify(filename)} is unavailable to this agent. Call skill_list({}) to see available skills, then call skill_read with an exact filename from that list.`,
+    });
+  }
 });
 
 test('invalid skill allowlists and missing files fail configuration loading for both roles', async t => {
@@ -143,8 +165,8 @@ test('real Pi sessions call skill tools without workspace tools and preserve the
   const registry = { current: { models: [{ id: 'test', context_length: 250000, supported_parameters: ['tools'] }] },
     reference: () => ({ registrySnapshotId: null, registryFreshness: 'fresh' }) };
   const scripted = new ScriptedResponses({ prompt: 'Test skills', responses: config.personalities.flatMap(p => [
-    { agent: p.id, tool: 'list_skills', arguments: {} },
-    { agent: p.id, tool: 'read_skill', arguments: { filename: 'review.md' } },
+    { agent: p.id, tool: 'skill_list', arguments: {} },
+    { agent: p.id, tool: 'skill_read', arguments: { filename: 'review.md' } },
     { agent: p.id, text: 'Done' },
   ]) });
   const adapter = new PiAdapter(store, flow, registry, 'test', '', { workspace, tools: () => [] }, 20, scripted);
@@ -152,7 +174,10 @@ test('real Pi sessions call skill tools without workspace tools and preserve the
   for (const personality of config.personalities) {
     const agent = await adapter.create({ ...personality, resolvedPrompts: { ...personality.resolvedPrompts, finalAnswer: '' } });
     try {
-      assert.ok(agent.session.getActiveToolNames().includes('read_skill'));
+      assert.ok(agent.session.getActiveToolNames().includes('skill_read'));
+      assert.ok(agent.session.getActiveToolNames().includes('skill_list'));
+      assert.ok(!agent.session.getActiveToolNames().includes('read_skill'));
+      assert.ok(!agent.session.getActiveToolNames().includes('list_skills'));
       assert.ok(!agent.session.getActiveToolNames().includes('read'));
       await agent.prompt('Use your skills');
       const results = agent.session.messages.filter(m => m.role === 'toolResult');
