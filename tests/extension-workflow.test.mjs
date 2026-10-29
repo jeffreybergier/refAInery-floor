@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fileURLToPath } from 'node:url';
 import { loadConfiguration } from '../source/backend/config.ts';
 import disabled, { createWorkflowExtension } from '../source/extensions/workflow.ts';
 
@@ -14,7 +13,7 @@ const Type = {
 };
 
 test('personalities expose only their workflow tools',async()=>{
-  const config = await loadConfiguration(fileURLToPath(new URL('../config/', import.meta.url)));
+  const config = await loadConfiguration('/config-repo/test');
   for(const agent of config.personalities) {
     const tools=[];
     createWorkflowExtension(Type,agent.availableTools,async()=>({saved:true}),config.subagentIds)({registerTool:(tool)=>tools.push(tool)});

@@ -5,7 +5,7 @@ import { loadConfiguration } from "./config.ts";
 import { Registry } from "./registry.ts";
 import { Workflow, enqueue, queuedRequests, notDue, type Checkpoint } from "./workflow.ts";
 import { PiAdapter, ContextCapacityError } from "./pi.ts";
-import { Sandbox, createWorkspace } from "./sandbox.ts";
+import { createWorkspace } from "./workspace.ts";
 import { ScriptedResponses, type Scenario } from "./scenario.ts";
 import { firstPrompt as orchestratorFirstPrompt, subagentReview } from "../agents/orchestrator.ts";
 import { firstPrompt as subagentFirstPrompt } from "../agents/subagent.ts";
@@ -14,7 +14,7 @@ import { resolveModelLimits, ModelConfigurationError, type ModelLimits } from ".
 
 export interface RunOptions extends ModelLimits {
   storage: string; config: string; prompt: string; selectedModel: string;
-  registryURL: string; apiKey: string; githubToken?: string; signal?: AbortSignal;
+  registryURL: string; apiKey: string; signal?: AbortSignal;
   scenario?: Scenario;
   git?: { root: string; environment: "test" | "prod" };
   onProgress?: (stage: string) => void;
@@ -29,7 +29,6 @@ export async function runOnce(options: RunOptions) {
       async () => Response.json(await readJSON(options.registryURL)), "faux")
     : new Registry(store, options.registryURL);
   await store.acquire();
-  let sandbox: Sandbox | undefined;
   let engine: Workflow | undefined;
   let orchestrator: Awaited<ReturnType<PiAdapter["create"]>> | undefined;
   let worker: Awaited<ReturnType<PiAdapter["create"]>> | undefined;
@@ -57,7 +56,7 @@ export async function runOnce(options: RunOptions) {
     await createWorkspace(workspace);
     for (const personality of config.personalities) {
       personality.instructions = resolveWorkspaceInstructions(
-        personality.instructions, `/workspace/${request.id}`);
+        personality.instructions, workspace);
     }
     engine = new Workflow(store, request, { ...config, id: identity("config"),
       models: [{ id: "default", provider: scripted ? "faux" : "openrouter", modelId: options.selectedModel, ...modelLimits }], orchestratorModel: "default" });
@@ -84,13 +83,10 @@ export async function runOnce(options: RunOptions) {
       };
       await workflow.publishCheckpoint();
     }
-    sandbox = new Sandbox(`refainery-${engine.state.runId}`, workspace,
-      undefined, scripted ? undefined : options.githubToken);
-    options.githubToken = undefined;
-    stage("starting-isolated-workspace");
-    const sandboxImage = await sandbox.start();
-    await engine.journal.append("sandbox", { image: sandboxImage, name: sandbox.name, network: sandbox.network, hostMount: "workspace-only", workspace: sandbox.workspace, workerWorkspace: sandbox.workerWorkspace });
-    const adapter = new PiAdapter(store, engine, registry, options.selectedModel, options.apiKey, sandbox,
+    await engine.journal.append("execution", {
+      mode: "shared-container", tools: "pi-built-in", workspace,
+    });
+    const adapter = new PiAdapter(store, engine, registry, options.selectedModel, options.apiKey, workspace,
       config.runtime.maxInferenceCalls, scripted, config.runtime.promptTimeoutMs);
     await adapter.initialize();
     options.apiKey = "";
@@ -105,8 +101,7 @@ export async function runOnce(options: RunOptions) {
     await engine.endTurn();
     while (engine.state.pendingAction?.kind === "assign") {
       stage("worker-starting");
-      // Each worker gets a fresh process environment and the same persisted files.
-      if (engine.state.tasks.length > 1) await sandbox.start();
+      // Each worker gets a fresh Pi conversation in the same container/workspace.
       engine.state.phase = "dispatching";
       await engine.save();
       const task = engine.state.tasks.at(-1)!;
@@ -140,8 +135,6 @@ export async function runOnce(options: RunOptions) {
       if (!await adapter.persist(worker.session)) throw new Error("Worker session missing");
       engine.state.tasks.at(-1)!.attempts.at(-1)!.transcript = { state: "saved", path: worker.path, error: null };
       worker.session.dispose(); worker = undefined;
-      // Workers and their background processes are stopped before orchestration resumes.
-      await sandbox.stop();
       attempt = engine.state.tasks.at(-1)!.attempts.at(-1)!;
       attempt.review = "pending";
       engine.state.phase = "awaiting-review";
@@ -186,9 +179,6 @@ export async function runOnce(options: RunOptions) {
     orchestrator?.session.dispose(); worker?.session.dispose();
     try { await registry.stop(); }
     finally {
-      // A sandbox cleanup failure intentionally preserves the writer lock.
-      // Even a registry failure must not strand an executing worker.
-      await sandbox?.stop();
       // A failed sync/publication can leave a terminal-looking record visible.
       // Preserve the lock so another process cannot interpret it as permission
       // to dispatch. Only an operator may reconcile that uncertain boundary.

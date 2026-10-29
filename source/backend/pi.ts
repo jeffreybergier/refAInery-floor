@@ -3,12 +3,11 @@ import { relative, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Type, InMemoryCredentialStore, InMemoryModelsStore, type ImageContent } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
-import type { AgentSession, ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Store, now, identity, publish, syncDirectory } from "./storage.ts";
 import type { Registry } from "./registry.ts";
 import type { Personality } from "./config.ts";
 import type { Workflow } from "./workflow.ts";
-import type { Sandbox } from "./sandbox.ts";
 import { piExportDocument } from "./pi-export.ts";
 import { captureSession } from "./sessions.ts";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
@@ -59,18 +58,18 @@ export class PiAdapter {
   readonly registry: Registry;
   readonly selected: string;
   private apiKey: string;
-  readonly sandbox: Sandbox;
+  readonly workspace: string;
   readonly maxCalls: number;
   readonly promptTimeoutMs: number;
   readonly scripted?: ScriptedResponses;
   constructor(store: Store, workflow: Workflow, registry: Registry,
-    selected: string, apiKey: string, sandbox: Sandbox,
+    selected: string, apiKey: string, workspace: string,
     maxCalls = 0,
     scripted?: ScriptedResponses, promptTimeoutMs = 0) {
     this.scripted = scripted;
     this.promptTimeoutMs = promptTimeoutMs;
     this.store = store; this.workflow = workflow; this.registry = registry;
-    this.selected = selected; this.apiKey = apiKey; this.sandbox = sandbox;
+    this.selected = selected; this.apiKey = apiKey; this.workspace = workspace;
     this.maxCalls = maxCalls;
     this.workflow.flushSessions = async () => {
       for (const session of this.sessions) await this.persist(session);
@@ -134,7 +133,7 @@ export class PiAdapter {
     const agentDir = this.store.path(this.workflow.prefix, "pi-private", personality.id);
     await mkdir(agentDir, { recursive: true, mode: 0o700 });
     if (!/^[a-zA-Z0-9_-]+$/.test(name)) throw new Error("Invalid session name");
-    const manager = SessionManager.create(this.sandbox.workspace, this.store.path(this.workflow.prefix, "sessions"));
+    const manager = SessionManager.create(this.workspace, this.store.path(this.workflow.prefix, "sessions"));
     const sessionFile = this.store.path(this.workflow.prefix, "sessions", `${name}.jsonl`);
     if ([...this.sessions].some(session => session.sessionFile === sessionFile)) throw new Error("Session already exists");
     try { await lstat(sessionFile); throw new Error("Session already exists"); }
@@ -157,7 +156,7 @@ export class PiAdapter {
       enableInstallTelemetry: false, enableAnalytics: false,
     });
     const resourceLoader = new DefaultResourceLoader({
-      cwd: this.sandbox.workspace, agentDir, settingsManager,
+      cwd: this.workspace, agentDir, settingsManager,
       noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
       systemPrompt: personality.instructions,
       extensionFactories: [
@@ -209,10 +208,11 @@ export class PiAdapter {
     await resourceLoader.reload();
     if (resourceLoader.getExtensions().errors.length) throw new Error("Extension loading failed");
     const expected = personality.availableTools.filter((id) => !["web_search", "web_fetch"].includes(id)).sort();
-    const { session } = await createAgentSession({ cwd: this.sandbox.workspace, agentDir, model,
+    // Pi owns local file/shell execution, cancellation, image reads, and output
+    // handling. Application extensions add workflow/skills, not replacement tools.
+    const { session } = await createAgentSession({ cwd: this.workspace, agentDir, model,
       modelRuntime: this.runtime, sessionManager: manager, settingsManager, resourceLoader,
-      thinkingLevel: "off", tools: expected, // SDK 1.4's heterogeneous customTools parameter loses schema generics.
-      customTools: this.sandbox.tools(personality.availableTools) as unknown as ToolDefinition[] });
+      thinkingLevel: "off", tools: expected });
     await session.bindExtensions({});
     this.sessions.add(session);
     session.agent.toolExecution = "sequential";

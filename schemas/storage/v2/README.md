@@ -73,7 +73,7 @@ Each event has these exact fields:
 schemaVersion: 2
 sequence: positive integer, consecutive within this run
 at: UTC ISO timestamp
-type: checkpoint | document | inference | session | sandbox
+type: checkpoint | document | inference | session | execution | sandbox
 data: event-specific object
 previous: preceding event hash, or null for the first event
 hash: SHA-256 of JSON.stringify(all preceding fields in the order above)
@@ -120,7 +120,10 @@ Event data:
   native-file prefix and active leaf. A later publication must preserve all
   previously published bytes. `entries` excludes the Pi header. This metadata
   does not alter the native file or fabricate an active-leaf entry in downloads.
-- `sandbox`: The pinned image and workspace/mount provenance, recorded once.
+- `execution`: `{mode: "shared-container", tools: "pi-built-in", workspace}`
+  records the native-tools execution model and actual cwd once for new runs.
+- `sandbox`: Historical separate-worker image/workspace provenance. Old records
+  remain readable; new runs do not emit this event. A run cannot contain both.
 
 One writer owns a run. Journal writes are serialized and a write failure poisons
 subsequent writes. Workflow publication failures prohibit later actions, even if
@@ -142,15 +145,16 @@ intent. Before tools run, it publishes the completed assistant message and
 inference outcome. After each Pi turn it publishes all tool results. It also
 flushes sessions at control checkpoints and on normal/error prompt teardown.
 Native files can contain additional unpublished bytes; the UI never serves them.
-A worker's final transcript must be published and its sandbox stopped before
-review resumes. HTML generation is not a workflow success condition.
+A worker's final transcript must be published and its Pi session disposed before
+review resumes. The shared container is not stopped at an assignment boundary. HTML generation is not a workflow success condition.
 
 ## Git publication
 
-The production launcher mounts the storage repository at `/storage-repo` in the
-**trusted controller only**. Viewer and interactive test launches do not get that
-mount. Workers retain only their scratch workspace. The production runner checks
-for an initialized repository with an attached branch before accepting intake.
+The shared app container mounts the entire storage repository read/write at
+`/storage-repo`. Server, controller, and native agent tools can all access it.
+Storage and Git history are not isolated from agents; this is an explicit trusted
+workshop tradeoff. The production runner checks for an initialized repository
+with an attached branch before accepting intake.
 
 Each control checkpoint commits an explicit allowlist: that run's journal,
 frozen configuration/extensions, published native sessions, original request,
@@ -201,6 +205,6 @@ Run `python3 refinery.py test check`. Coverage includes real Pi lifecycle orderi
 turn publication before overall completion, intent/result failure barriers,
 concurrent journal appends, commit markers and torn tails, corruption, tree
 preservation, bounded/revision-pinned reads, safe browser rendering, live polling,
-Git staging isolation, and full sandbox workflows. Every Git checkpoint from a
+Git staging isolation, native-tool workflows, and historical sandbox readability. Every Git checkpoint from a
 scripted run is independently reconstructed and validated. No paid model calls
 or native power-loss guarantees are established by these offline tests.

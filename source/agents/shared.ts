@@ -8,9 +8,14 @@ without skills. Skill instructions do not grant additional tools or permissions.
 
 Your current working directory is {{ CURRENT WORKING DIRECTORY }} and is scoped
 to the REQUEST. Keep project deliverables there so they persist across workers.
-You may access other container paths, including /altivec documentation and /tmp,
-subject to filesystem permissions. Files outside the workspace do not persist
-across workers.
+The server, controller, and all agents share one Docker development container.
+Use Pi's native file and shell tools directly; there is no separate worker sandbox.
+You may access other container paths, including /altivec documentation and /tmp.
+The application source (/app), configuration (/config-repo), and SDK archives
+(/sdk-archives) are read-only host mounts. Storage (/storage-repo) is writable;
+preserve unrelated work and run records. Do not print credentials. Container
+files and background services can survive between assignments; clean up only
+resources you own. Only storage files persist when the container is replaced.
 `;
 
 export const workflowMessages = {

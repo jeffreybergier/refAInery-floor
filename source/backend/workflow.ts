@@ -208,6 +208,7 @@ export async function loadRun(store: Store, id: string) {
   const history: { number: number; savedAt: string; phase: string; status: string; sequence: number }[] = [];
   const documents = new Map<string, string>(), sessions = new Map<string, SessionPublication>(), inferences = new Map<string, Inference>();
   let sandbox: unknown = null;
+  let execution: { mode: string; tools: string; workspace: string } | null = null;
   for (const entry of entries) {
     const data = entry.data as Record<string, any>;
     if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("Invalid journal data");
@@ -244,8 +245,15 @@ export async function loadRun(store: Store, id: string) {
           (previous && ["runId", "sessionId", "personalityId", "startedAt", "provider", "requestedModel", "registrySnapshotId", "registryFreshness"].some(key => data[key] !== (previous as unknown as Record<string, unknown>)[key]))) throw new Error("Invalid inference record");
       inferences.set(record.id, record);
     } else if (entry.type === "sandbox") {
-      if (sandbox !== null) throw new Error("Duplicate sandbox record");
-      sandbox = data;
+      if (sandbox !== null || execution !== null) throw new Error("Duplicate execution record");
+      sandbox = data; // Historical separate-worker runs remain readable.
+    } else if (entry.type === "execution") {
+      if (execution !== null || sandbox !== null || data.mode !== "shared-container" ||
+          data.tools !== "pi-built-in" || typeof data.workspace !== "string" ||
+          !data.workspace.startsWith("/") || Object.keys(data).length !== 3) {
+        throw new Error("Invalid execution record");
+      }
+      execution = { mode: data.mode, tools: data.tools, workspace: data.workspace };
     }
   }
   if (!state) throw new Error("Missing committed checkpoint");
@@ -266,7 +274,7 @@ export async function loadRun(store: Store, id: string) {
     throw new Error("Archived run has active or changed history");
   }
   return { state, metadata, history, documents: [...referenced].map(path => ({ runId: id, path, kind: "markdown", text: documents.get(path)!, url: `/production/v1/documents/${id}/${path}` })),
-    sessions: [...sessions.values()], inferences: [...inferences.values()], sandbox,
+    sessions: [...sessions.values()], inferences: [...inferences.values()], sandbox, execution,
     journal: { sequence: entries.at(-1)!.sequence, hash: entries.at(-1)!.hash, incomplete } };
 }
 

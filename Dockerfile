@@ -1,7 +1,8 @@
 FROM ghcr.io/jeffreybergier/altivec-intelligence:latest
 
-# The controller runs Pi; agent tools still run in the existing isolated worker.
-RUN apt-get update && apt-get install -y --no-install-recommends docker.io python3-jsonschema \
+# Server, controller, Pi's native tools, and Altivec share this container.
+# No Docker daemon/socket or Docker CLI is needed for agent execution.
+RUN apt-get update && apt-get install -y --no-install-recommends python3-jsonschema \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -11,5 +12,7 @@ COPY source ./source
 COPY schemas ./schemas
 COPY tests ./tests
 COPY *.py tsconfig.json ./
+# The source bind mount is read-only; dependencies are supplied by a separate
+# Docker-managed volume populated from this image's /app/node_modules.
 ENTRYPOINT []
 CMD ["node", "source/main.ts"]

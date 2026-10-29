@@ -1,4 +1,4 @@
-// Real runner + sandbox + trusted Git publisher, never the user's repository.
+// Real runner + native Pi tools + Git publisher, never the user's repository.
 import assert from 'node:assert/strict';
 import { mkdir, writeFile, readFile, mkdtemp, rm } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { runOnce } from '../source/backend/runner.ts';
 import { loadScenario } from '../source/backend/scenario.ts';
-import { modelConfiguration } from '../source/environment.ts';
+import { modelConfiguration, configRoot } from '../source/environment.ts';
 import { Store } from '../source/backend/storage.ts';
 import { loadProduction } from '../source/backend/workflow.ts';
 import { GitPublisher } from '../source/backend/git-publisher.ts';
@@ -21,7 +21,7 @@ await writeFile(join(root, 'README.md'), 'Disposable integration repository\n');
 await git('add', 'README.md'); await git('commit', '-m', 'chore: initialize fixture');
 await writeFile(join(root, 'unrelated.txt'), 'Operator-staged work\n'); await git('add', 'unrelated.txt');
 const staged = await git('diff', '--cached');
-const config = '/app/config', model = await modelConfiguration(config), scenario = await loadScenario(config, 'happy-path');
+const config = configRoot, model = await modelConfiguration(config), scenario = await loadScenario(config, 'happy-path');
 const result = await runOnce({ storage: join(root, 'test'), config, prompt: scenario.prompt, scenario,
   selectedModel: model.model, registryURL: join(config, model.registry), apiKey: '',
   git: { root, environment: 'test' } });

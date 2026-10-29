@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Docker-only refAInery: two environments, one application."""
+"""Docker-only refAInery: one shared development container per environment."""
 import argparse
 import json
 import os
@@ -25,32 +25,47 @@ def production_credentials():
     return credentials
 
 
-def container_name(args):
-    return f"refainery-{args.environment}-{args.action}-{os.getpid()}"
+def sdk_archives(home=None):
+    """Mount only SDK archives, never the containing home directory."""
+    root = (home or Path.home()) / ".altivec"
+    preferred = root / "altivec-sdk"
+    legacy = root / ".altivec-sdk"
+    return preferred if preferred.is_dir() or not legacy.is_dir() else legacy
+
+
+def compose(args):
+    return ["docker", "compose", "--project-name", f"refainery-{args.environment}",
+            "--file", str(ROOT / "compose.yaml")]
+
+
+def start_command(args, detached=False):
+    return compose(args) + ["up", "--no-build", "--renew-anon-volumes",
+                            *(["--detach"] if detached else []), "app"]
 
 
 def command(args):
-    """Build one Compose command; the host never executes Node or npm."""
-    base = ["docker", "compose", "--project-name", f"refainery-{args.environment}",
-            "--file", str(ROOT / "compose.yaml")]
+    """All Node/npm commands execute inside the shared Compose app service."""
+    base = compose(args)
     if args.action == "build":
         return base + ["build", "app"]
     if args.action == "serve":
-        return base + ["run", "--rm", "--name", container_name(args), "--service-ports", "app"]
-    run = base + ["run", "--rm", "--name", container_name(args), "-T"]
-    if args.action in ("run", "archive") and args.environment == "prod":
-        run += ["--volume", f"{ROOT.parent / 'refAInery-storage'}:/storage-repo"]
+        return start_command(args)
+    if args.action == "stop":
+        return base + ["down", "--volumes"]
+    execution = base + ["exec", "-T"]
+    if args.action == "run" and args.environment == "prod":
+        # Compose resolves the values from the client environment; values never
+        # appear in argv or the persistent service/container configuration.
+        execution += ["--env", "OPENROUTER_API_KEY", "--env", "GITHUB_TOKEN"]
     if args.action == "archive":
-        return run + ["app", "node", "source/archive-run.ts", "--run-id", args.run_id]
+        return execution + ["app", "node", "source/archive-run.ts", "--run-id", args.run_id]
     if args.action == "run":
-        if args.prompt_file:
-            run += ["--volume", f"{args.prompt_file.resolve()}:/app/request.md:ro"]
-        return run + ["app", "node", "source/run-once.ts",
-                      *(["--prompt-file", "/app/request.md"] if args.prompt_file else []),
-                      *(["--scenario", args.scenario] if args.scenario else [])]
+        return execution + ["app", "node", "source/run-once.ts",
+                            *(["--prompt-stdin"] if args.prompt_file else []),
+                            *(["--scenario", args.scenario] if args.scenario else [])]
     if args.action == "check":
-        return run + ["app", "bash", "tests/check.sh"]
-    return run + ["app", "node", "source/reset-test.ts"]
+        return execution + ["app", "bash", "tests/check.sh"]
+    return execution + ["app", "node", "source/reset-test.ts"]
 
 
 def main(argv=None):
@@ -58,15 +73,18 @@ def main(argv=None):
     parser.add_argument("environment", choices=["test", "prod"])
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("build", help="Build/update the Docker image, including test tools")
-    serve = sub.add_parser("serve", help="View saved workflow; does not dispatch work")
-    serve.add_argument("--port", type=int, default=8080)
-    run = sub.add_parser("run", help="Execute one request with real Pi sessions")
+    serve = sub.add_parser("serve", help="Start/view the app service; does not dispatch work")
+    run = sub.add_parser("run", help="Execute a request inside the app service")
     run.add_argument("--prompt-file", type=Path)
     run.add_argument("--scenario", help="Test response script (default: happy-path)")
-    archive = sub.add_parser("archive", help="Archive a stopped run without replaying or deleting its history")
+    archive = sub.add_parser("archive", help="Archive a stopped run without replaying or deleting history")
     archive.add_argument("--run-id", required=True)
-    sub.add_parser("check", help="Run type, unit, integration and browser checks in Docker")
-    sub.add_parser("reset", help="Remove generated test records, retaining fixtures")
+    check = sub.add_parser("check", help="Run type, unit, integration and browser checks in Docker")
+    reset = sub.add_parser("reset", help="Remove generated test records, retaining fixtures")
+    sub.add_parser("stop", help="Stop the service and remove its disposable dependency volume")
+    for action in (serve, run, archive, check, reset):
+        action.add_argument("--port", type=int, default=8080,
+                            help="Local viewer port (use the same value for this environment's commands)")
     args = parser.parse_args(argv)
     if args.action in ("reset", "check") and args.environment != "test":
         parser.error(f"{args.action} is a test action")
@@ -77,18 +95,27 @@ def main(argv=None):
             parser.error("prompt file does not exist")
     env = dict(os.environ)
     env.update(REFAINERY_ENV=args.environment,
-               REFAINERY_HOST_STORAGE=str(ROOT.parent / "refAInery-storage" / args.environment),
+               REFAINERY_SDK_ARCHIVES=str(sdk_archives()),
                REFAINERY_PORT=str(getattr(args, "port", 8080)),
-               OPENROUTER_API_KEY="", GITHUB_TOKEN="", GH_TOKEN="",
-               REFAINERY_GIT_ROOT="/storage-repo" if args.environment == "prod" and args.action in ("run", "archive") else "")
-    if args.environment == "prod" and args.action == "run":
-        env.update(production_credentials())
+               OPENROUTER_API_KEY="", GITHUB_TOKEN="", GH_TOKEN="")
     try:
+        if args.action not in ("build", "serve", "stop"):
+            # Start the server if needed. Pi execution uses exec in this same
+            # service; no nested worker containers or host Docker socket.
+            result = subprocess.call(start_command(args, detached=True), cwd=ROOT, env=env)
+            if result:
+                return result
+        if args.environment == "prod" and args.action == "run":
+            env.update(production_credentials())
+        if args.action == "run" and args.prompt_file:
+            with args.prompt_file.open("rb") as prompt:
+                return subprocess.call(command(args), cwd=ROOT, env=env, stdin=prompt)
         return subprocess.call(command(args), cwd=ROOT, env=env)
     except KeyboardInterrupt:
-        # Compose's client may exit before the app has finished worker teardown.
+        # Stop the shared service so interrupted execs/background processes do
+        # not continue after the operator has cancelled execution.
         if args.action != "build":
-            subprocess.run(["docker", "stop", "--time", "60", container_name(args)],
+            subprocess.run(compose(args) + ["stop", "--timeout", "60", "app"],
                            check=False, stdout=subprocess.DEVNULL)
         return 130
 

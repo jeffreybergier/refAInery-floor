@@ -30,7 +30,7 @@ async function setup(t, role = 'orchestrator', limits = { contextWindow: 300000 
     current: { models: [{ id: 'test', context_length: 300000, supported_parameters: ['tools'], pricing: {} }] },
     reference: () => ({ registrySnapshotId: null, registryFreshness: 'fresh' }),
   };
-  const adapter = new PiAdapter(store, flow, registry, 'test', 'offline-test-key', { workspace, tools: () => [] });
+  const adapter = new PiAdapter(store, flow, registry, 'test', 'offline-test-key', workspace);
   await adapter.initialize();
   const agent = await adapter.create(personality);
   if (role === 'orchestrator') {

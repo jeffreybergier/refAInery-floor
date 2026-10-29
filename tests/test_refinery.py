@@ -22,6 +22,17 @@ class CredentialTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, missing):
                     refinery.production_credentials()
 
+    def test_sdk_mount_is_only_the_archive_directory_with_legacy_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            preferred = home / ".altivec" / "altivec-sdk"
+            legacy = home / ".altivec" / ".altivec-sdk"
+            self.assertEqual(refinery.sdk_archives(home), preferred)
+            legacy.mkdir(parents=True)
+            self.assertEqual(refinery.sdk_archives(home), legacy)
+            preferred.mkdir()
+            self.assertEqual(refinery.sdk_archives(home), preferred)
+
 
 class LauncherTests(unittest.TestCase):
     def setUp(self):
@@ -34,59 +45,68 @@ class LauncherTests(unittest.TestCase):
         return self.call.call_args.args[0], self.call.call_args.kwargs["env"]
 
     @patch.dict("os.environ", {"GITHUB_TOKEN": "ambient-secret", "GH_TOKEN": "ambient-secret"})
-    def test_test_actions_only_use_docker_and_test_mounts(self):
-        for action in ["build", "serve", "run", "check", "reset"]:
+    def test_test_actions_only_use_docker_without_credentials_or_extra_mounts(self):
+        for action in ["build", "serve", "run", "check", "reset", "stop"]:
             with self.subTest(action=action):
                 command, env = self.launch("test", action)
                 self.assertEqual(command[:2], ["docker", "compose"])
                 self.assertEqual(env["REFAINERY_ENV"], "test")
-                self.assertTrue(env["REFAINERY_HOST_STORAGE"].endswith("refAInery-storage/test"))
+                self.assertEqual(env["REFAINERY_SDK_ARCHIVES"], str(refinery.sdk_archives()))
                 self.assertEqual(env["OPENROUTER_API_KEY"], "")
                 self.assertEqual(env["GITHUB_TOKEN"], "")
                 self.assertEqual(env["GH_TOKEN"], "")
-                self.assertEqual(env["REFAINERY_GIT_ROOT"], "")
-                self.assertFalse(any(":/storage-repo" in part for part in command))
+                self.assertNotIn("--volume", command)
         self.key.assert_not_called()
 
     def test_prod_view_does_not_require_1password(self):
         command, env = self.launch("prod", "serve", "--port", "8090")
-        self.assertIn("--service-ports", command)
+        self.assertEqual(command[-4:], ["up", "--no-build", "--renew-anon-volumes", "app"])
         self.assertEqual(env["REFAINERY_ENV"], "prod")
         self.assertEqual(env["REFAINERY_PORT"], "8090")
-        self.assertEqual(env["REFAINERY_GIT_ROOT"], "")
-        self.assertFalse(any(":/storage-repo" in part for part in command))
+        self.assertEqual(env["GITHUB_TOKEN"], "")
         self.key.assert_not_called()
 
-    def test_prod_run_mounts_prompt_and_passes_key_only_in_environment(self):
+    def test_prod_run_uses_same_service_and_passes_prompt_via_stdin(self):
+        seen = []
+        def capture(command, **kwargs):
+            seen.append((command, dict(kwargs["env"]),
+                         kwargs["stdin"].read() if "stdin" in kwargs else None))
+            return 0
+        self.call.side_effect = capture
         with tempfile.TemporaryDirectory() as directory:
             prompt = Path(directory) / "request.md"
             prompt.write_text("Test")
             command, env = self.launch("prod", "run", "--prompt-file", str(prompt))
-            self.assertIn(f"{prompt}:/app/request.md:ro", command)
-            self.assertEqual(env["OPENROUTER_API_KEY"], "test-secret")
-            self.assertEqual(env["GITHUB_TOKEN"], "test-github-secret")
-            self.assertNotIn("test-github-secret", " ".join(command))
-            self.assertEqual(env["REFAINERY_GIT_ROOT"], "/storage-repo")
-            self.assertIn(f"{refinery.ROOT.parent / 'refAInery-storage'}:/storage-repo", command)
-            self.assertNotIn("test-secret", " ".join(command))
-            self.assertEqual(command[-4:], ["node", "source/run-once.ts", "--prompt-file", "/app/request.md"])
+        start, startup_env, _ = seen[0]
+        self.assertEqual(start[-5:], ["up", "--no-build", "--renew-anon-volumes", "--detach", "app"])
+        self.assertEqual(startup_env["OPENROUTER_API_KEY"], "")
+        self.assertEqual(startup_env["GITHUB_TOKEN"], "")
+        self.assertEqual(seen[1][2], b"Test")
+        self.assertIn("exec", command)
+        self.assertNotIn("--volume", command)
+        self.assertIn("GITHUB_TOKEN", command)
+        self.assertIn("OPENROUTER_API_KEY", command)
+        self.assertEqual(env["OPENROUTER_API_KEY"], "test-secret")
+        self.assertEqual(env["GITHUB_TOKEN"], "test-github-secret")
+        self.assertNotIn("test-secret", " ".join(command))
+        self.assertNotIn("test-github-secret", " ".join(command))
+        self.assertEqual(command[-4:], ["app", "node", "source/run-once.ts", "--prompt-stdin"])
         self.key.assert_called_once()
 
-    def test_archive_mounts_git_without_requesting_credentials(self):
-        command, env = self.launch("prod", "archive", "--run-id", "run-example")
-        self.assertEqual(command[-4:], ["node", "source/archive-run.ts", "--run-id", "run-example"])
-        self.assertEqual(env["OPENROUTER_API_KEY"], "")
-        self.assertEqual(env["GITHUB_TOKEN"], "")
-        self.assertEqual(env["REFAINERY_GIT_ROOT"], "/storage-repo")
-        self.assertIn(f"{refinery.ROOT.parent / 'refAInery-storage'}:/storage-repo", command)
-        command, env = self.launch("test", "archive", "--run-id", "run-example")
-        self.assertEqual(env["REFAINERY_GIT_ROOT"], "")
-        self.assertFalse(any(":/storage-repo" in part for part in command))
+    def test_archive_runs_in_service_without_requesting_credentials(self):
+        for mode in ["prod", "test"]:
+            command, env = self.launch(mode, "archive", "--run-id", "run-example")
+            self.assertEqual(command[-4:], ["node", "source/archive-run.ts", "--run-id", "run-example"])
+            self.assertIn("exec", command)
+            self.assertNotIn("--env", command)
+            self.assertEqual(env["OPENROUTER_API_KEY"], "")
+            self.assertEqual(env["GITHUB_TOKEN"], "")
         self.key.assert_not_called()
 
     def test_test_run_accepts_scenario(self):
         command, _ = self.launch("test", "run", "--scenario", "happy-path")
         self.assertEqual(command[-2:], ["--scenario", "happy-path"])
+        self.assertIn("exec", command)
 
     def test_no_custom_environment_roots(self):
         for option in ["--storage", "--config"]:
@@ -100,13 +120,20 @@ class LauncherTests(unittest.TestCase):
         self.key.assert_not_called()
         self.call.assert_not_called()
 
-    def test_interrupt_stops_the_owned_container(self):
+    def test_failed_service_start_prevents_dispatch_and_credential_lookup(self):
+        self.call.return_value = 17
+        with tempfile.TemporaryDirectory() as directory:
+            prompt = Path(directory) / "request.md"
+            prompt.write_text("Test")
+            self.assertEqual(refinery.main(["prod", "run", "--prompt-file", str(prompt)]), 17)
+        self.assertEqual(self.call.call_count, 1)
+        self.key.assert_not_called()
+
+    def test_interrupt_stops_the_shared_service(self):
         self.call.side_effect = KeyboardInterrupt
         with patch.object(refinery.subprocess, "run") as stop:
             self.assertEqual(refinery.main(["test", "serve"]), 130)
-            command = stop.call_args.args[0]
-            self.assertEqual(command[:4], ["docker", "stop", "--time", "60"])
-            self.assertTrue(command[4].startswith("refainery-test-serve-"))
+            self.assertEqual(stop.call_args.args[0][-4:], ["stop", "--timeout", "60", "app"])
 
     def test_compatibility_aliases_delegate_to_container_launcher(self):
         import runpy

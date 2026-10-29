@@ -7,21 +7,33 @@ services:
     working_dir: /app
     environment:
       REFAINERY_MODE: ${REFAINERY_ENV:-test}
-      REFAINERY_HOST_STORAGE: ${REFAINERY_HOST_STORAGE}
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
-      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
-      REFAINERY_GIT_ROOT: ${REFAINERY_GIT_ROOT:-}
+      ALTIVEC_SDK_ARCHIVE_DIR: /sdk-archives
     volumes:
-      - ./source:/app/source:ro
-      - ./schemas:/app/schemas:ro
-      - ./tests:/app/tests:ro
-      - ./refinery.py:/app/refinery.py:ro
-      - ./serve.py:/app/serve.py:ro
-      - ./run-once.py:/app/run-once.py:ro
-      - ../refAInery-config/${REFAINERY_ENV:-test}:/app/config:ro
-      - ../refAInery-storage/${REFAINERY_ENV:-test}:/app/storage
-      # Only the trusted controller gets Docker access, not the worker.
-      - /var/run/docker.sock:/var/run/docker.sock
+      - type: bind
+        source: .
+        target: /app
+        read_only: true
+      # Image-installed dependencies, never the host's node_modules. Replaced
+      # on image recreation by the launcher's --renew-anon-volumes option.
+      - type: volume
+        target: /app/node_modules
+      - type: bind
+        source: ../refAInery-config
+        target: /config-repo
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ../refAInery-storage
+        target: /storage-repo
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${REFAINERY_SDK_ARCHIVES:?SDK archive directory is required}
+        target: /sdk-archives
+        read_only: true
+        bind:
+          create_host_path: false
     ports:
       - 127.0.0.1:${REFAINERY_PORT:-8080}:8080
     stop_grace_period: 60s

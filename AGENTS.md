@@ -1,0 +1,73 @@
+# refAInery architecture: one development container
+
+This is a personal, trusted-agent workshop. The Docker container is the intended
+host boundary, not the starting point for another agent sandbox. The user has
+explicitly chosen agent freedom inside this container and accepted writable
+storage as a trust boundary to strengthen later if needed.
+
+## Non-negotiable direction
+
+- Run the server, controller, Pi sessions, Node/npm, tests, and Altivec toolchain
+  in the same development container for each environment. `run` executes inside
+  the existing Compose app service. Test and production use separate services
+  via separate Compose projects, not nested worker containers.
+- Use Pi's built-in `read`, `write`, `edit`, and `bash` tools directly. Do not
+  replace their execution operations, proxy individual tools through Docker,
+  translate paths to another container, or invent filesystem/tool sandboxes.
+  Application-specific workflow, skill, and web extensions remain appropriate.
+- Do not require Node, npm, Pi, or browser tooling on the host. The host launcher
+  uses Python, Docker Compose, and (only for production runs) 1Password CLI.
+  Install application dependencies and browsers in the image. A Docker-managed
+  dependency volume masks any host `node_modules` under the source
+  checkout. Rebuild the image when dependencies change.
+- Keep normal outbound networking and a writable container filesystem. Do not
+  reintroduce no-network workers, artificial CPU/RAM/process/tmp/output caps,
+  application shell deadlines, or rootless/read-only-root restrictions without
+  an explicit user request. Preserve Pi's native timeouts, cancellation,
+  output handling, and image-reading behavior rather than reimplementing them.
+- Fresh agent sessions are conversation boundaries, not process/filesystem
+  isolation boundaries. Container state can survive between assignments and
+  runs. Put deliverables in the request workspace; do not promise that worker
+  handoff deletes temporary files or terminates background services.
+
+## Host mounts and credentials
+
+- Core checkout: `/app`, read-only.
+- Entire config repository: `/config-repo`, read-only.
+- Entire storage repository: `/storage-repo`, read/write. Agents can modify or
+  delete storage, including run records and Git history. This is an accepted
+  limitation, not a security guarantee; checkpoints are not an external backup.
+- SDK archives only: `~/.altivec/altivec-sdk`, read-only at `/sdk-archives`.
+  For existing setups, `~/.altivec/.altivec-sdk` is the fallback if the preferred
+  directory is absent. Never broaden this to the home directory or ~/.altivec.
+- Never mount the host Docker socket, SSH directory, general home folder, or
+  unrelated repositories. Do not enable privileged mode. Bind the UI to
+  localhost. Send external prompt files over stdin, not extra host mounts.
+- GitHub credentials are intentionally available to production agent tools.
+  Read-only mounts protect against writes, not disclosure. Do not print tokens,
+  commit credentials, or store them in prompts/snapshots/remote URLs.
+- Supply secrets only to explicit production execution, not the service's
+  persistent configuration or test/view/archive actions. No paid/live tests
+  without authorization.
+
+## Development and validation
+
+Start with README.md, Dockerfile, compose.yaml, and refinery.py. Use:
+
+```sh
+python3 refinery.py test build
+python3 refinery.py test check
+python3 refinery.py test run
+python3 refinery.py test serve
+python3 refinery.py test stop
+```
+
+Preserve frozen configuration, native Pi sessions, workflow checkpoints, scoped
+local Git publication, and historical run readability during refactors. Keep
+browser-content sandboxing and HTTP route protection: those protect viewers
+from rendered content and are unrelated to agent execution restrictions.
+
+This project-specific architecture supersedes generic workspace/home-mount
+recipes in parent guidance. If another instruction conflicts with this file,
+identify the conflict and follow the governing instruction; do not silently
+restore the rejected multi-container sandbox architecture.

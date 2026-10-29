@@ -72,6 +72,21 @@ test('runtime v2 freezes config once and reconstructs plans without checkpoint/d
   await assert.rejects(loadRun(store, flow.state.runId), /configuration changed/);
 });
 
+test('execution provenance supports native containers and historical sandbox records', async t => {
+  for (const type of ['execution', 'sandbox']) {
+    const { flow, store } = await jsonlFixture(await directory(t));
+    const data = type === 'execution'
+      ? { mode: 'shared-container', tools: 'pi-built-in', workspace: '/storage-repo/test/workspaces/request-test' }
+      : { image: 'historical-image', network: 'none', workspace: '/old/workspace' };
+    await flow.journal.append(type, data);
+    const saved = await loadRun(store, flow.state.runId);
+    assert.deepEqual(saved[type], data);
+    assert.equal(saved[type === 'execution' ? 'sandbox' : 'execution'], null);
+    await flow.journal.append(type === 'execution' ? 'sandbox' : 'execution', data);
+    await assert.rejects(loadRun(store, flow.state.runId), /execution record/);
+  }
+});
+
 test('control projections preserve session, assignment, receipt and decision identities', async t => {
   const { flow } = await jsonlFixture(await directory(t));
   await flow.beginTurn();

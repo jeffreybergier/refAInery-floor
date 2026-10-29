@@ -1,14 +1,16 @@
 import { readJSON } from "./backend/storage.ts";
 import { validateModelLimits, type ModelLimits } from "./backend/model-limits.ts";
 
-export const configRoot = "/app/config";
-export const storageRoot = "/app/storage";
 export type Environment = "test" | "prod";
 export function environment(): Environment {
   const mode = process.env.REFAINERY_MODE ?? "test";
   if (mode !== "test" && mode !== "prod") throw new Error("Unknown environment");
   return mode;
 }
+export const configRoot = `/config-repo/${environment()}`;
+export const storageRepositoryRoot = "/storage-repo";
+export const storageRoot = `${storageRepositoryRoot}/${environment()}`;
+
 export interface ModelConfiguration extends ModelLimits {
   provider: "openrouter" | "faux";
   model: string;

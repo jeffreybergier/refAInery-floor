@@ -25,7 +25,7 @@ Vibing/
 | Storage | `refAInery-storage/test/` | `refAInery-storage/prod/` |
 | Pi model provider | Built-in faux provider, scripted responses | OpenRouter |
 | Model registry | Local `catalog.json` | Configured OpenRouter catalog |
-| 1Password | Not used | API key for an explicit run only |
+| 1Password | Not used | Model/GitHub credentials for an explicit run only |
 | Application, tools and checks | Docker | Docker |
 
 Both environments use **the same runner, schemas, workflow tools, persistence,
@@ -35,8 +35,41 @@ differ. Test runs execute actual tools, not fabricated tool results.
 The host needs Python 3 and Docker Compose. Production execution additionally
 needs the 1Password CLI and both model and GitHub credentials. No host Node, npm, Playwright or Apple SDK installation
 is needed. Image building downloads dependencies; subsequent runs use the image.
-Source is mounted for development, but `node_modules` stays inside the image.
-Rebuild after changing dependency manifests or the Dockerfile.
+The entire source checkout is mounted read-only. A separate Docker-managed
+`node_modules` volume is populated from the image, masking host dependencies;
+no host npm install is needed or used. Rebuild after changing dependency manifests
+or the Dockerfile; the launcher renews this volume when recreating the service.
+
+### One development container, not nested worker sandboxes
+
+Each environment has one Compose app service containing the server, controller,
+Pi sessions, and Altivec toolchain. Agents use Pi's **built-in read/write/edit/bash
+tools directly**. Docker is the host boundary; there are no per-assignment
+containers, tool execution adapters, or Docker socket mounts. This is a trusted
+personal workshop, not isolation between agents and the controller. See
+[AGENTS.md](AGENTS.md) for the explicit architecture policy.
+
+| Host directory | Container path | Access |
+| --- | --- | --- |
+| `refAInery/` | `/app` | Read-only |
+| `refAInery-config/` | `/config-repo` | Read-only |
+| `refAInery-storage/` | `/storage-repo` | Read/write |
+| `~/.altivec/altivec-sdk` | `/sdk-archives` | Read-only |
+
+The SDK-only mount falls back to the existing `~/.altivec/.altivec-sdk` directory
+if the preferred directory is absent. The directory must exist; startup does not
+create it or mount its parent. `ALTIVEC_SDK_ARCHIVE_DIR=/sdk-archives` lets
+`altivec-sdk` find those archives. SDK extraction is explicit and writes inside
+the container, not into the read-only archives. Extracted SDKs and other container
+changes survive assignments/runs but must be recreated after container replacement.
+Your home directory, SSH files, and host Docker socket are not mounted.
+
+The container has normal outbound networking and a writable filesystem. There
+are no application-imposed CPU/RAM/process/tmp limits or custom shell deadlines.
+Pi handles tool timeout requests, cancellation, streaming, output truncation/spill
+files, and image reads. Agents can modify **all writable storage**, including run
+records and Git history; local checkpoints are not an independent backup. Read-only
+mounts do not prevent disclosure of readable data over the network.
 
 ## Start here
 
@@ -48,11 +81,16 @@ python3 refinery.py test run
 python3 refinery.py test serve
 ```
 
-Open `http://127.0.0.1:8080`. Run and serve are separate actions: starting the
-viewer never dispatches a request. Run another command in a second terminal and
-watch saved progress refresh automatically every two seconds (or click **Refresh saved workflow**). Use `--port 8090` with
-`serve` to view test and production simultaneously. Ctrl-C stops the foreground
-container.
+Open `http://127.0.0.1:8080`. `run` starts the app service if needed, then executes
+Pi inside that same container using Compose `exec`; it leaves the viewer running.
+`serve` attaches to the app service and never dispatches a request. Run commands
+in another terminal and watch saved progress refresh every two seconds (or click
+**Refresh saved workflow**). To view both environments, use `--port 8090` for all
+commands in one environment (`serve`, `run`, `check`, etc.). Ctrl-C stops the
+shared service and its running work. `python3 refinery.py test stop` removes the
+service and disposable dependency volume; it does not delete host storage.
+When upgrading from the old launcher, stop its one-off `serve` container first
+so it releases the viewer port; the new launcher uses a persistent Compose service.
 
 The default scenario is `happy-path`. It scripts the orchestrator's plan and
 assignment, then exercises the worker's `write`, `read`, `edit` and `bash` tools,
@@ -200,12 +238,13 @@ ordinary configuration, not a secret. `MODEL_SELECTED` and `MODEL_REGISTRY` in
 1Password are no longer read. Keep both required credentials in the existing
 **Dev Key - refAInery** item: `OPENROUTER_API_KEY` and `GITHUB_TOKEN`.
 The launcher reads them only for `prod run` and fails if either is absent.
-The model key stays in the controller; the GitHub token is passed to production
-workers as `GH_TOKEN` and `GITHUB_TOKEN`, with a GitHub HTTPS credential helper
-using `gh auth git-credential`. No token is placed in command arguments, remote
-URLs, run snapshots, or workspace credential files by the harness. Worker
-processes and Docker administrators can access the worker environment; agents
-must not print credentials. GitHub authentication does not provide Actions
+Secrets are passed only to the explicit production `exec` process, not to the
+persistent app service configuration. The model key is consumed into the Pi
+runtime and removed from its environment. Native tool processes inherit the
+GitHub token as `GH_TOKEN` and `GITHUB_TOKEN`, with a GitHub HTTPS credential
+helper using `gh auth git-credential`. The harness does not put tokens in command
+arguments, remote URLs, snapshots, or workspace credential files. This is not
+secret isolation from agents sharing the container; agents must not print secrets. GitHub authentication does not provide Actions
 repository secrets or override the token's repository permissions.
 
 ```sh
@@ -216,35 +255,23 @@ python3 refinery.py prod run --prompt-file examples/milestone/request.md
 **Production run makes paid model calls.** Only that action invokes 1Password.
 The viewer can refresh the public catalog without credentials. There is no interactive
 GitHub login, storage clone, SDK installation, or arbitrary config/storage-root
-option in normal startup. Both directories are the sibling `prod/` directories.
+option in normal startup. Environment data lives under `/config-repo/prod` and
+`/storage-repo/prod`; both complete repositories are mounted. Prompt files are
+sent over stdin rather than added as host mounts.
 
-Production runs also receive the storage repository in the trusted controller
-for automatic **local checkpoint commits**. An initialized repository with an
-attached branch is required; unrelated staged/unstaged work is preserved. No
-commits are pushed. Interactive test runs remain uncommitted; checks exercise Git
-publication in disposable repositories. The viewer does not get this Git mount.
-
-The existing worker sandbox is retained: Pi and orchestration run in the app
-container; file/shell tools execute in a separate Altivec worker with only its
-scratch workspace. The trusted controller has Docker socket access to manage
-workers. Credential-enabled production workers use Docker bridge networking
-for GitHub access; this is outbound network access, not a GitHub-only egress
-allowlist. Test workers remain offline (`--network none`) and receive no GitHub
-or model credentials, including credentials inherited by the host launcher.
-Workers retain the read-only root filesystem, unprivileged user, dropped Linux
-capabilities, no-new-privileges setting, and workspace-only host mount. File tools
-can access other container paths (including `/altivec` and `/tmp`), subject to
-filesystem permissions. They do not gain access to unmounted host app checkouts.
-There are no application-imposed CPU, memory, process-count, or `/tmp` size limits;
-Docker/host defaults still apply, including the default tmpfs capacity for `/tmp`.
-Shell commands have no default deadline; an explicit tool timeout is honored
-without a 30-second cap. Docker management and file operations retain a separate
-45-second timeout. Docker output capture has no byte ceiling; Pi's normal tool
-result truncation still applies. Only workspace files persist across workers.
+Production makes automatic **local checkpoint commits** in the storage repository.
+An initialized repository with an attached branch is required; unrelated staged
+and unstaged work is preserved. The publisher never pushes. Interactive test runs
+remain uncommitted; checks exercise Git publication in disposable repositories.
+The server and agents share access to this writable storage; it is not protected
+from an agent's shell commands. Test execution receives no model/GitHub credentials,
+but has the same native tools and networking as production. Normal checks use
+scripted model responses and do not contact paid/live services.
 
 The workflow is still supervised and single-request, with no automatic queue
-draining or replay. Multiple worker assignments are supported sequentially;
-each gets a fresh sandbox using the same workspace and pinned image.
+draining or replay. Multiple worker assignments run sequentially. Each gets a
+fresh Pi conversation, not a fresh container: files and background services can
+remain between assignments. No automatic process isolation is claimed.
 
 ### Model context capacity and Pi-triggered handoff
 
@@ -345,9 +372,9 @@ compaction or automatic replay.
 
 New request IDs use the first two UUID sections, e.g. `request-550e8400-e29b`.
 Their shared working directory is `workspaces/<request-id>` under storage,
-passed to Pi as its controller-side cwd and mounted alone at
-`/workspace/<request-id>` in the worker. The agent instructions name that worker
-path by resolving `{{ CURRENT WORKING DIRECTORY }}` in the shared `instructions`
+at `/storage-repo/<environment>/workspaces/<request-id>`. Pi and its native tools
+use that exact cwd, without path translation. The agent instructions name it
+by resolving `{{ CURRENT WORKING DIRECTORY }}` in the shared `instructions`
 text before agent sessions are created. Workspace allocation fails if the directory
 already exists; there is no
 collision search or retry. Tasks are numbered within the run (`task-001`), and
@@ -372,7 +399,10 @@ This runs inside Docker:
 
 - TypeScript checking, including the application-owned Pi extensions.
 - Node unit/contract tests and Python launcher/schema tests.
-- End-to-end Pi sessions with real worker tools, native JSONL and workflow journals.
+- End-to-end Pi sessions with native tools, image reads, outside-workspace access,
+  large-output spill files, same-container networking, native JSONL and journals.
+- Live mount checks: read-only code/config/SDKs, writable storage, image-installed
+  dependencies, and no host home or Docker socket mounts.
 - Scripted inference/tool failures, publication barriers, torn writes and corruption.
 - Scoped Git checkpoint commits, unrelated-index preservation, and independent
   reconstruction of every committed checkpoint from a real scripted run.

@@ -322,7 +322,7 @@ test('SDK integration explicitly registers workflow tools without ambient defaul
   };`);
   const {mkdir}=await import('node:fs/promises');const workspace=store.path(flow.prefix,'workspace');await mkdir(workspace,{recursive:true});
   const registry={current:{models:[{...catalog().data[0]}]}};
-  const adapter=new PiAdapter(store,flow,registry,'requested-alias','not-a-real-key',{workspace,tools:()=>[]},0);
+  const adapter=new PiAdapter(store,flow,registry,'requested-alias','not-a-real-key',workspace,0);
   await adapter.initialize();const agent=await adapter.create(personality);t.after(()=>agent.session.dispose());
   assert.deepEqual(agent.session.getActiveToolNames(),['update_plan']);
   for (const name of ['spawn_subagent', 'finish_task', 'finish_request']) {

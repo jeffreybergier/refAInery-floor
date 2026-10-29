@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, requestIdentity, localIdentity } from '../source/backend/storage.ts';
 import { enqueue } from '../source/backend/workflow.ts';
-import { Sandbox, createWorkspace } from '../source/backend/sandbox.ts';
+import { createWorkspace } from '../source/backend/workspace.ts';
 import { instructions, resolveWorkspaceInstructions } from '../source/agents/shared.ts';
 
 async function setup(t) {
@@ -34,11 +34,8 @@ test('requests own separate workspaces, and existing workspaces fail closed', as
   await assert.rejects(readFile(join(secondPath, 'artifact.txt')), { code: 'ENOENT' });
   await assert.rejects(createWorkspace(firstPath), { code: 'EEXIST' });
   assert.equal(await readFile(join(firstPath, 'artifact.txt'), 'utf8'), 'First request');
-  const sandbox = new Sandbox('test', firstPath);
-  assert.equal(sandbox.workspace, firstPath);
-  assert.equal(sandbox.workerWorkspace, `/workspace/${first.id}`);
-  const guidance = resolveWorkspaceInstructions(instructions, sandbox.workerWorkspace);
-  assert.ok(guidance.includes(sandbox.workerWorkspace));
+  const guidance = resolveWorkspaceInstructions(instructions, firstPath);
+  assert.ok(guidance.includes(firstPath));
   assert.ok(!guidance.includes('{{ CURRENT WORKING DIRECTORY }}'));
 });
 

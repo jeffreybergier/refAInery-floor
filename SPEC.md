@@ -227,7 +227,8 @@ On each normal handback, including a context-limit handback:
 
 1. The subagent submits its Markdown handover; the journal records the accepted text.
 2. The application publishes the stopped subagent's synced native Pi session prefix.
-3. The worker sandbox is stopped and a durable review checkpoint is saved.
+3. The Pi session is disposed and a durable review checkpoint is saved.
+   The shared container and its background services remain available.
 4. Control returns to the orchestrator to review the handover and decide next steps.
 
 All native sessions publish progress at completed Pi turns and control boundaries,
@@ -428,8 +429,10 @@ retain required workflow tools. Unknown or unauthorized IDs fail validation
 before execution. New catalog tools do not
 expand existing permissions. The server must expose only the resolved allowlist,
 not default tools plus advisory instructions. It enforces orchestrator-only
-delegation and sequential work. Shell access requires separate workspace/network
-isolation; an allowlist alone is not a sandbox.
+delegation and sequential work. All agents share the application development
+container. Tool allowlists are workflow controls, not isolation between agents
+and the controller. Docker and explicit host mounts are the intended boundary;
+there is no separate workspace/network sandbox.
 
 Freeze complete personalities, resolved tool permissions, and the tool catalog/
 implementation version in each run's configuration. Attempts reference a frozen
@@ -459,8 +462,12 @@ The future server catalog must distinguish native capabilities from local tools,
 validate provider support, and disable ambient extension discovery. A later or
 unreviewed extension must not be able to silently re-enable denied capabilities.
 
-The supervised runner activates these definitions and workflow tools, with
-worker file/shell operations delegated to an isolated Docker workspace.
+The supervised runner activates these definitions and workflow tools, using Pi's
+built-in local file/shell tools without execution adapters. The server, controller,
+Pi, and Altivec toolchain run in one Docker Compose service per environment.
+The host does not need Node/npm. Code/config/SDK archive mounts are read-only;
+the entire storage repo is writable, including its Git history. No home directory
+or Docker socket is mounted. See AGENTS.md for the governing architecture policy.
 Provider-native web behavior still needs live verification; the first live
 milestone intentionally makes no web search/fetch calls. Test personalities omit
 native web capabilities. See `schemas/config/v1/README.md` and
@@ -471,7 +478,7 @@ native web capabilities. See `schemas/config/v1/README.md` and
 A checkpoint is a durable **workflow boundary**, not a separate snapshot file.
 Each run has one append-only `workflow.jsonl`, one frozen configuration, and one
 native Pi JSONL per agent session. The journal records state deltas, accepted
-Markdown documents, inference intent/results, sandbox provenance, and synced
+Markdown documents, inference intent/results, execution provenance, and synced
 session-prefix publications. Rebuilding it yields complete validated control
 state and a small checkpoint history. It does not infer control decisions from
 assistant prose, equate tool success with acceptance, or replay uncertain work.
@@ -493,9 +500,11 @@ automatic stale-lock reclamation is allowed. Saved state is not a heartbeat.
 Production commits meaningful control checkpoints locally using an explicit file
 allowlist and private Git index. Include referenced immutable registry snapshots;
 exclude workspaces, private scratch, mutable registry status and unrelated files.
-Preserve unrelated operator work. Never push automatically or give workers Git
-repository access. Publication failure halts further dispatch. The viewer and
-interactive scripted environment do not need Git access.
+Preserve unrelated operator work. The checkpoint publisher never pushes
+automatically. Agents and the viewer share writable storage/Git access with the
+controller; protection from agent modification is intentionally deferred.
+Publication failure halts further dispatch. Scripted checks use disposable Git
+repositories and no live credentials.
 
 `schemas/storage/v2/state.schema.json` defines materialized control state.
 `schemas/storage/v2/README.md` defines the journal protocol, layout, publication

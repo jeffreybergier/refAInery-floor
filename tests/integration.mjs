@@ -1,10 +1,10 @@
-// End-to-end Pi, sandbox, persistence and shared HTTP reader. No model service.
+// End-to-end Pi native tools, persistence and shared HTTP reader. No model service.
 import assert from 'node:assert/strict';
 import { readFile, readdir, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { runOnce } from '../source/backend/runner.ts';
 import { loadScenario } from '../source/backend/scenario.ts';
-import { modelConfiguration } from '../source/environment.ts';
+import { modelConfiguration, configRoot } from '../source/environment.ts';
 import { Store } from '../source/backend/storage.ts';
 import { loadProduction, loadRun } from '../source/backend/workflow.ts';
 import { workflowPresentation } from '../source/public/workflow.js';
@@ -15,7 +15,7 @@ import { firstPrompt as subagentFirstPrompt, instructionsPrompt } from '../sourc
 
 const storage = process.env.REFAINERY_CHECK_STORAGE;
 assert.ok(storage, 'check.sh supplies disposable storage');
-const config = '/app/config';
+const config = configRoot;
 const model = await modelConfiguration(config);
 const scenario = await loadScenario(config, 'happy-path');
 // Historical configs without a selection manifest still have a worker role.
@@ -45,12 +45,12 @@ assert.match(result.requestId, /^request-[0-9a-f]{8}-[0-9a-f]{4}$/);
 const workspace = store.path('workspaces', result.requestId);
 assert.equal(await readFile(join(workspace, 'hello.txt'), 'utf8'), 'Hello from refAInery.\n');
 for (const personality of run.checkpoints.at(-1).configuration.personalities) {
-  assert.ok(personality.instructions.includes(`/workspace/${result.requestId}`));
+  assert.ok(personality.instructions.includes(workspace));
   assert.ok(!personality.instructions.includes('{{ CURRENT WORKING DIRECTORY }}'));
 }
-const sandbox = (await loadRun(store, result.runId)).sandbox;
-assert.equal(sandbox.workspace, workspace);
-assert.equal(sandbox.workerWorkspace, `/workspace/${result.requestId}`);
+const execution = (await loadRun(store, result.runId)).execution;
+assert.deepEqual(execution, { mode: 'shared-container', tools: 'pi-built-in', workspace });
+assert.equal((await loadRun(store, result.runId)).sandbox, null);
 const sessions = await readdir(store.path('runs', result.runId, 'sessions'));
 assert.equal(sessions.length, 2);
 const entries = (await Promise.all(sessions.map(file => readFile(store.path('runs', result.runId, 'sessions', file), 'utf8'))))
@@ -83,6 +83,60 @@ for (const mode of ['test', 'prod']) {
     const oldView = await fetch(origin + '/v2', { redirect: 'manual' });
     assert.equal(oldView.headers.get('location'), '/v1');
   } finally {
+    await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+  }
+}
+// Native Pi tools run in this very process/container: outside-workspace paths,
+// image detection, inherited GitHub auth, local networking, and large-output
+// spill files all work without custom Docker adapters or paid network calls.
+{
+  const root = join(storage, 'native-tool-behavior');
+  await mkdir(root);
+  const outside = join(root, 'outside.txt');
+  const png = join(root, 'pixel.png');
+  await writeFile(png, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64'));
+  const { createServer } = await import('node:http');
+  const server = createServer((_request, response) => response.end('same-container-network'));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const originalToken = process.env.GH_TOKEN;
+  process.env.GH_TOKEN = 'dummy-local-test-token';
+  try {
+    const responses = [
+      { agent: 'orchestrator', tool: 'spawn_subagent', arguments: {
+        personality: 'implementer', model: 'default', title: 'Native tools', assignment: 'Test native tools', rationale: 'Regression test',
+      } },
+      { agent: 'implementer', tool: 'write', arguments: { path: outside, content: 'Before\n' } },
+      { agent: 'implementer', tool: 'edit', arguments: { path: outside, edits: [{ oldText: 'Before', newText: 'After' }] } },
+      { agent: 'implementer', tool: 'read', arguments: { path: outside } },
+      { agent: 'implementer', tool: 'read', arguments: { path: '/altivec/README.md', limit: 2 } },
+      { agent: 'implementer', tool: 'read', arguments: { path: png } },
+      { agent: 'implementer', tool: 'bash', arguments: {
+        command: `test -n "$GH_TOKEN" && test -n "$PI_SESSION_ID" && node -e 'fetch("http://127.0.0.1:${server.address().port}").then(r=>r.text()).then(console.log)'`,
+      } },
+      { agent: 'implementer', tool: 'bash', arguments: {
+        command: 'node -e \'process.stdout.write("x".repeat(3 * 1024 * 1024))\'', timeout: 120,
+      } },
+      { agent: 'implementer', tool: 'finish_task', arguments: { markdown: 'Native tools verified.', stopReason: 'success' } },
+      scenario.responses.at(-1),
+    ];
+    const result = await runOnce({ ...options, storage: root, scenario: { ...scenario, responses } });
+    assert.equal(result.outcome, 'completed');
+    assert.equal(await readFile(outside, 'utf8'), 'After\n');
+    const transcript = (await readFile(join(root, 'runs', result.runId, 'sessions/task-001-attempt-001.jsonl'), 'utf8'))
+      .trim().split('\n').map(JSON.parse);
+    const results = transcript.filter(entry => entry.message?.role === 'toolResult').map(entry => entry.message);
+    assert.ok(results.every(message => !message.isError));
+    assert.ok(results.some(message => message.content.some(part => part.type === 'image')),
+      JSON.stringify(results.filter(message => message.toolName === 'read').map(message => message.content.map(part => part.text?.slice(0, 250)))));
+    assert.ok(results.some(message => message.content.some(part => part.text?.includes('same-container-network'))));
+    const large = results.find(message => message.details?.fullOutputPath);
+    assert.ok(large, 'native Bash supplies a readable full-output file instead of killing the command');
+    assert.equal((await readFile(large.details.fullOutputPath)).length, 3 * 1024 * 1024);
+    const { rm } = await import('node:fs/promises');
+    await rm(large.details.fullOutputPath);
+  } finally {
+    if (originalToken === undefined) delete process.env.GH_TOKEN;
+    else process.env.GH_TOKEN = originalToken;
     await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
   }
 }
@@ -180,7 +234,7 @@ for (const [name, outcome, stopReason, beforeDispatch] of [
     entry.message.content === state.configuration.agentText.subagent.contextHandback).length, 1);
   assert.equal(native.some(entry => ['compaction', 'context_edit'].includes(entry.type)), false);
 }
-// Sequential verification workers share files, not running processes. Plans are
+// Sequential verification workers share a container and files. Plans are
 // optional and an existing revision may be reused across every review turn.
 for (const withPlan of [false, true]) {
   const root = join(storage, withPlan ? 'reused-plan-workers' : 'no-plan-workers');
@@ -195,15 +249,15 @@ for (const withPlan of [false, true]) {
     assign('implementer', 'Create the artifact'),
     { agent: 'implementer', tool: 'write', arguments: { path: 'shared.txt', content: 'Verified artifact\n' } },
     { agent: 'implementer', tool: 'bash', arguments: {
-      command: 'case "$PWD" in /workspace/request-????????-????) ;; *) exit 1;; esac; pwd > cwd.txt; touch /tmp/previous-worker',
+      command: 'case "$PWD" in */workspaces/request-????????-????) ;; *) exit 1;; esac; pwd > cwd.txt; mktemp > temporary-path.txt; printf shared > "$(cat temporary-path.txt)"',
     } },
     handback('implementer', 'Created shared.txt.'),
     assign('tester', 'Verify the artifact'),
     { agent: 'tester', tool: 'read', arguments: { path: 'shared.txt' } },
     { agent: 'tester', tool: 'bash', arguments: {
-      command: 'test ! -e /tmp/previous-worker && test "$(cat shared.txt)" = "Verified artifact" && test "$(cat cwd.txt)" = "$PWD"',
+      command: 'test "$(cat "$(cat temporary-path.txt)")" = shared && rm "$(cat temporary-path.txt)" && test "$(cat shared.txt)" = "Verified artifact" && test "$(cat cwd.txt)" = "$PWD"',
     } },
-    handback('tester', 'Verified persisted contents in a fresh sandbox.'),
+    handback('tester', 'Verified shared container state in a fresh Pi session.'),
     assign('implementer', 'Review the verification findings'),
     handback('implementer', 'Reviewed the supplied findings.'),
     { agent: 'orchestrator', tool: 'finish_request', arguments: {

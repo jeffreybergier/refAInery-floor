@@ -4,12 +4,12 @@ npm run check
 npm test
 # Validate all selected environment overlays; an unmatched glob is not a filename.
 shopt -s nullglob
-python3 tests/check-agent-schema.py /app/config/agents/*.json
-# Disposable storage shares the selected test mount so Docker can bind workers.
-# It never resets or rewrites the interactive environment's runs.
-mkdir -p /app/storage/.checks
+python3 tests/check-agent-schema.py /config-repo/test/agents/*.json
+# Disposable storage never resets or rewrites interactive runs.
+node tests/container-layout.mjs
+mkdir -p /storage-repo/test/.checks
 export REFAINERY_CHECK_STORAGE
-REFAINERY_CHECK_STORAGE=$(mktemp -d /app/storage/.checks/run-XXXXXX)
+REFAINERY_CHECK_STORAGE=$(mktemp -d /storage-repo/test/.checks/run-XXXXXX)
 trap 'rm -rf "$REFAINERY_CHECK_STORAGE"' EXIT
 node tests/integration.mjs
 node tests/integration-git.mjs

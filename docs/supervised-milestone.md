@@ -13,18 +13,21 @@ python3 refinery.py prod run --prompt-file examples/milestone/request.md
 python3 refinery.py prod serve
 ```
 
-There are no operator-selected storage roots. The launcher mounts the selected
-sibling config and storage directories at `/app/config` and `/app/storage`.
+There are no operator-selected storage roots. Compose mounts the entire config
+repository read-only at `/config-repo`, storage read/write at `/storage-repo`,
+the app checkout read-only at `/app`, and only SDK archives read-only at
+`/sdk-archives`. Environment data uses the respective `test` or `prod` subdirectory.
 The server always reads saved workflow records; no backend-enable flag is needed.
-All Node/npm/browser execution occurs in the app container. The host launcher
-only constructs Docker commands and obtains a production API key when running.
+All Node/npm/browser execution occurs in the app container. `run` starts that
+service if needed and uses Compose `exec` in the same container. The host launcher
+only constructs Docker commands and obtains production credentials when running.
 
 ## Configuration and providers
 
 `model.json` supplies model/provider selection and registry source. Test uses
 Pi 1.4.0's built-in faux provider and local `catalog.json`. Scenario JSON supplies
-assistant text and tool calls. Production uses OpenRouter and reads only
-`OPENROUTER_API_KEY` from the existing 1Password item. Neither test action nor
+assistant text and tool calls. Production uses OpenRouter and reads
+`OPENROUTER_API_KEY` and `GITHUB_TOKEN` from the existing 1Password item. Neither test action nor
 production viewing needs 1Password. Model selection and registry URL no longer
 come from secret fields.
 
@@ -95,28 +98,32 @@ Receipts make repeat call IDs idempotent; changed arguments with an existing ID
 remain an error.
 
 After a worker handover, the application publishes its synced native Pi session,
-stops the worker container (including background work), and saves the review
-checkpoint. Production also commits each control checkpoint locally in Git.
-Only then does the orchestrator resume. It may assign another worker without
-updating the plan. Each worker has its own session and accepted journal handover; the next
-sandbox uses the same persisted workspace and pinned image but no prior worker
-processes or temporary files. The final decision precedes the orchestrator's final
-session publication and terminal checkpoint.
+disposes that session, and saves the review checkpoint. Production also commits
+each control checkpoint locally in Git. Only then does the orchestrator resume.
+It may assign another worker without updating the plan. Each worker has its own
+session and accepted journal handover, but shares the container and workspace.
+Temporary files and background services are not erased at assignment boundaries.
+The final decision precedes the orchestrator's final session publication and
+terminal checkpoint.
 
 ## Docker workspace
 
-The controller invokes Docker through its socket. Worker tools use Pi's standard
-definitions with custom operations delegated to the existing sandbox. The worker
-has no network, credentials or Docker socket; its only bind mount is that run's
-scratch workspace. Existing read-only root, unprivileged user and resource limits
-are retained, not expanded by the environment cleanup.
+One app container per environment runs the server, controller, Pi, and Altivec.
+Pi builds its native read/write/edit/bash tools for the request's actual cwd:
+`/storage-repo/<environment>/workspaces/<request-id>`. There are no tool execution
+adapters, separate worker containers, path translation, or Docker socket mounts.
+The container has network access, a writable root filesystem, and no application
+resource caps. Pi owns tool deadlines, cancellation, streaming and output handling.
+No host Node/npm installation is used. Image dependencies mask host node_modules
+through a separate Docker-managed volume.
 
-Docker bind sources are host paths. The launcher supplies the selected host
-storage directory so the controller can translate `/app/storage/runs/.../workspace`
-to the corresponding host path. Pi-relative tool paths are translated from the
-session cwd into `/workspace` too. No host Node process or shell tool execution
-is used. Production-native web tools still run through the model API, outside
-the worker's shell network policy.
+Only explicit production execs receive credentials. Native Git/gh tools inherit
+GitHub authentication through the process environment; the model key is removed
+from the environment after loading. Test runs have no credentials, but share the
+same execution model. Read-only mounts prevent ordinary host writes, not data
+exfiltration. Agents can modify all writable storage, including run records/Git.
+This accepted trust model is documented in the root AGENTS.md. Browser-content
+sandboxing and HTTP route protections remain separate and unchanged.
 
 ## Storage layout (identical in test and prod)
 
@@ -137,7 +144,8 @@ workspaces/<request-id>/...
 See [storage v2](../schemas/storage/v2/README.md) for event/commit-marker framing,
 session-prefix checksums, state deltas, virtual Markdown documents and Git policy.
 There is no migration from numbered checkpoint storage. Configuration is frozen
-once; inference accounting and sandbox provenance live in the journal.
+once; inference accounting and execution provenance live in the journal.
+Historical sandbox provenance remains readable without changing old runs.
 
 Writer locks, state validation, explicit interruption and no automatic recovery
 remain in force. Interrupted runs require operator inspection. A stopped run
@@ -170,7 +178,7 @@ checks, scripted end-to-end runs and Chromium checks in Docker. Disposable check
 storage is separate from interactive runs. It covers real Pi text and tool-call
 streaming, file operations, lifecycle/export boundaries, workflow reads in both
 environments, direct completion without workers or plans, repeated assignments
-with absent or unchanged plans, workspace continuity across fresh sandboxes, and
+with absent or unchanged plans, container/workspace continuity across sessions, and
 scripted provider/tool failures (including failure in a later worker).
 
 Live model quality, OpenRouter transport, paid web tools, crash recovery,

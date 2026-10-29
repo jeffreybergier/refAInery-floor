@@ -29,7 +29,7 @@ async function setup(t) {
   ];
   const scripted = { bind(faux) { faux.setResponses(responses.map(message => () => { modelCalls++; return message; })); } };
   const registry = { current: { models: [{ id: 'probe', context_length: 250000, supported_parameters: ['tools'] }] }, reference: () => ({ registrySnapshotId: null, registryFreshness: 'fresh' }) };
-  const adapter = new PiAdapter(store, flow, registry, 'probe', '', { workspace, tools: () => [] }, 0, scripted);
+  const adapter = new PiAdapter(store, flow, registry, 'probe', '', workspace, 0, scripted);
   await adapter.initialize();
   const agent = await adapter.create(config.personalities.find(p => p.role === 'orchestrator'));
   t.after(() => agent.session.dispose());
