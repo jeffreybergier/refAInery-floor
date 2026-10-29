@@ -14,6 +14,7 @@ checkpoint schema and design fixtures are not runtime storage.
     workflow.jsonl
     metadata.json                       # Optional immutable archive marker
     sessions/orchestrator.jsonl
+    sessions/orchestrator-002.jsonl       # Optional context-limit successor
     sessions/task-001-attempt-001.jsonl
     pi-private/                         # Runtime scratch, not published to Git
   workspaces/<request-id>/              # Worker scratch, not published to Git
@@ -23,7 +24,7 @@ The frozen configuration is written once before the first checkpoint. Its model
 records include resolved `contextWindow` and `compactionReserveTokens` for new
 runs; historical records may omit the reserve. The window is model/provider
 configuration, not a hard-coded capacity or output-token budget. Pi's threshold
-notification requests a worker handoff while actual compaction is cancelled.
+notification requests a worker or orchestrator handoff while actual compaction is cancelled.
 The native session preserves a `refainery-context-handback` custom audit entry
 and the exact system-role handoff instruction; it contains no compaction summary. There are
 no numbered checkpoint files, per-inference directories, required HTML exports,
@@ -77,6 +78,33 @@ Earlier v2 catalog versions can omit `goal` and retain their original tool names
 stop reasons, request outcomes and snapshots. The reader does not execute those
 old extensions or rewrite them into the new protocol. New execution rejects old
 tool names; no migration or automatic replay is introduced.
+
+## Orchestrator conversation history
+
+New execution stores ordered `orchestrator.sessions` records with native identity,
+path, transcript publication state, start/end times, stop reason and optional
+handover document key. Every turn carries its `sessionId`. The root
+`orchestrator.sessionId`, `sessionPath` and `transcript` project the latest
+conversation for existing consumers. Old single-session runs omit `sessions`
+and turn linkage; readers use their original root identity without migration.
+
+A context-limit response is recorded in `handovers/orchestrator-001.md` (a virtual
+journal document), with session/turn stop reason `context-limit` and phase
+`rotating-orchestrator`. This checkpoint must publish before the successor is
+created. Retired records are immutable; subsequent checkpoints may only append a
+new conversation after a saved context-limit predecessor. Publications and
+inference identity checks include every conversation, not only the current root.
+The current conversation ends as `final-response` on durable goal finalization or
+`interrupted` on failure; a failure after a durable handoff leaves that closed
+predecessor unchanged. Goal status and customer summary never come from rotation.
+
+Replacement sessions use numbered native paths and get their own seeded get_goal
+exchange before first inference, but ordinary worker-review turns do not reseed.
+The authoritative continuation snapshot includes the current goal/plan, tasks,
+decisions, pending action and latest worker handover. Prior orchestrator notes
+are a separate JSON field, not control state. Run-wide inference accounting and
+the logical planning phase's optional deadline do not reset. The viewer binds
+turn links and handovers to their actual conversation and lists all conversations.
 
 ## Archive metadata
 

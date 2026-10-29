@@ -7,7 +7,7 @@ import { Workflow, enqueue, queuedRequests, notDue, type Checkpoint } from "./wo
 import { PiAdapter, ContextCapacityError } from "./pi.ts";
 import { createWorkspace } from "./workspace.ts";
 import { ScriptedResponses, type Scenario } from "./scenario.ts";
-import { firstPrompt as orchestratorFirstPrompt, subagentReview } from "../agents/orchestrator.ts";
+import { firstPrompt as orchestratorFirstPrompt, subagentReview, contextResume } from "../agents/orchestrator.ts";
 import { firstPrompt as subagentFirstPrompt } from "../agents/subagent.ts";
 import { resolveWorkspaceInstructions } from "../agents/shared.ts";
 import { resolveModelLimits, ModelConfigurationError, type ModelLimits } from "./model-limits.ts";
@@ -37,6 +37,7 @@ export async function runOnce(options: RunOptions) {
   const stage = (name: string) => {
     if (options.signal?.aborted) throw new Error("Cancelled");
     options.onProgress?.(name);
+    if (options.signal?.aborted) throw new Error("Cancelled");
   };
   try {
     stage("preflight");
@@ -90,15 +91,40 @@ export async function runOnce(options: RunOptions) {
       config.runtime.maxInferenceCalls, scripted, config.runtime.promptTimeoutMs);
     await adapter.initialize();
     options.apiKey = "";
-    orchestrator = await adapter.create(config.personalities.find((p) => p.role === "orchestrator")!);
-    engine.state.orchestrator.sessionId = orchestrator.sessionId;
-    engine.state.orchestrator.sessionPath = orchestrator.path;
-    await engine.save();
-    stage("orchestrator-planning");
-    await engine.beginTurn();
-    let orchestratorReply = await orchestrator.prompt(orchestratorFirstPrompt(request.prompt,
+    const flow = engine;
+    const orchestratorPersonality = config.personalities.find((p) => p.role === "orchestrator")!;
+    orchestrator = await adapter.create(orchestratorPersonality);
+    await flow.startOrchestrator(orchestrator.sessionId, orchestrator.path);
+    const orchestrate = async (initialPrompt: string) => {
+      // A replacement conversation does not reset this logical phase's deadline
+      // or the adapter's run-wide inference budget. Zero remains unlimited.
+      const deadline = config.runtime.promptTimeoutMs > 0 ? Date.now() + config.runtime.promptTimeoutMs : undefined;
+      let prompt = initialPrompt;
+      for (;;) {
+        stage("orchestrator-planning");
+        await flow.beginTurn();
+        const reply = await orchestrator!.prompt(prompt, deadline);
+        if (reply.stopReason !== "context-limit") {
+          await flow.endTurn();
+          return reply;
+        }
+        if (!reply.text?.trim()) throw new Error("Orchestrator stopped without a context handover");
+        stage("saving-orchestrator-handoff");
+        if (!await adapter.persist(orchestrator!.session)) throw new Error("Orchestrator session missing");
+        await flow.handoffOrchestrator(orchestrator!.sessionId, reply.text);
+        // Handover, session prefix and checkpoint publication must all succeed
+        // before disposing the old conversation or constructing its successor.
+        adapter.dispose(orchestrator!.session);
+        orchestrator = undefined;
+        stage("orchestrator-restarting");
+        const number = flow.state.orchestrator.sessions!.length + 1;
+        orchestrator = await adapter.create(orchestratorPersonality, `orchestrator-${String(number).padStart(3, "0")}`);
+        await flow.startOrchestrator(orchestrator.sessionId, orchestrator.path);
+        prompt = contextResume(flow.orchestratorContext(), reply.text, config.agentText.orchestrator.contextResume);
+      }
+    };
+    let orchestratorReply = await orchestrate(orchestratorFirstPrompt(request.prompt,
       config.agentText.orchestrator.firstPrompt, config.agentText.orchestrator.planTemplate));
-    await engine.endTurn();
     while (engine.state.pendingAction?.kind === "assign") {
       stage("worker-starting");
       // Each worker gets a fresh Pi conversation in the same container/workspace.
@@ -136,16 +162,14 @@ export async function runOnce(options: RunOptions) {
       stage("saving-worker-session");
       if (!await adapter.persist(worker.session)) throw new Error("Worker session missing");
       engine.state.tasks.at(-1)!.attempts.at(-1)!.transcript = { state: "saved", path: worker.path, error: null };
-      worker.session.dispose(); worker = undefined;
+      adapter.dispose(worker.session); worker = undefined;
       attempt = engine.state.tasks.at(-1)!.attempts.at(-1)!;
       attempt.review = "pending";
       engine.state.phase = "awaiting-review";
       await engine.save();
       const handover = engine.readDocument(attempt.handover!);
       stage("orchestrator-reviewing");
-      await engine.beginTurn();
-      orchestratorReply = await orchestrator.prompt(subagentReview(attempt, handover, config.agentText.orchestrator.subagentReview));
-      await engine.endTurn();
+      orchestratorReply = await orchestrate(subagentReview(attempt, handover, config.agentText.orchestrator.subagentReview));
     }
     const decision = engine.state.pendingAction as Checkpoint["pendingAction"];
     if (decision?.kind !== "finish") throw new Error("Orchestrator did not update the goal");
@@ -153,10 +177,10 @@ export async function runOnce(options: RunOptions) {
     scripted?.assertComplete();
     stage("saving-final-session");
     engine.state.phase = "finalizing";
-    engine.state.orchestrator.transcript = { state: "pending", path: null, error: null };
+    engine.setOrchestratorTranscript({ state: "pending", path: null, error: null });
     await engine.save();
-    if (!await adapter.persist(orchestrator.session)) throw new Error("Orchestrator session missing");
-    engine.state.orchestrator.transcript = { state: "saved", path: orchestrator.path, error: null };
+    if (!await adapter.persist(orchestrator!.session)) throw new Error("Orchestrator session missing");
+    engine.setOrchestratorTranscript({ state: "saved", path: orchestrator!.path, error: null });
     await engine.finishGoal(orchestratorReply.text);
     stage(engine.state.phase === "waiting-for-user" ? engine.state.status : "complete");
     return { runId: engine.state.runId, requestId: request.id, outcome: engine.state.status, storage: store.root };
@@ -173,6 +197,8 @@ export async function runOnce(options: RunOptions) {
           execution.endedAt ??= now(); execution.status = "interrupted";
         }
       }
+      const current = engine.state.orchestrator.sessions?.at(-1);
+      if (current && !current.endedAt) { current.endedAt = now(); current.stopReason = "interrupted"; }
       try { await engine.save(); } catch { /* last committed checkpoint remains authoritative */ }
     }
     if (cause instanceof ModelConfigurationError || cause instanceof ContextCapacityError) throw cause;

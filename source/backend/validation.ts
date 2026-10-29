@@ -77,11 +77,44 @@ export function validateCheckpoint(value: unknown, previous?: Checkpoint): asser
         state.tasks.some((task) => task.attempts.some((attempt) => !attempt.endedAt))))) {
     throw new Error("Invalid run boundary");
   }
+  const history = state.orchestrator.sessions;
+  const orchestrators = history ?? [state.orchestrator];
+  if (history) {
+    const current = history.at(-1)!;
+    if (state.orchestrator.sessionId !== current.sessionId || state.orchestrator.sessionPath !== current.sessionPath ||
+        JSON.stringify(state.orchestrator.transcript) !== JSON.stringify(current.transcript)) throw new Error("Changed orchestrator projection");
+    for (const [index, session] of history.entries()) {
+      const earlier = history[index - 1];
+      const turns = state.orchestrator.turns.filter(turn => turn.sessionId === session.sessionId);
+      if (!before(state.startedAt, session.startedAt) || !before(session.startedAt, state.savedAt) ||
+          ((session.endedAt === null) !== (session.stopReason === null)) ||
+          (session.endedAt && (!before(session.startedAt, session.endedAt) || !before(session.endedAt, state.savedAt))) ||
+          (earlier && (!earlier.endedAt || !before(earlier.endedAt, session.startedAt) || earlier.stopReason !== "context-limit")) ||
+          (index < history.length - 1 && session.stopReason !== "context-limit") ||
+          ((session.handover !== null) !== (session.stopReason === "context-limit")) ||
+          (session.stopReason === "context-limit" && (session.transcript.state !== "saved" ||
+            !turns.length || turns.at(-1)!.stopReason !== "context-limit" || turns.at(-1)!.endedAt !== session.endedAt)) ||
+          (session.stopReason === "final-response" && (session.transcript.state !== "saved" ||
+            !["completed", "blocked", "paused"].includes(state.status))) ||
+          (session.stopReason === "interrupted" && state.status !== "interrupted") ||
+          turns.some(turn => !before(session.startedAt, turn.startedAt) ||
+            (session.endedAt && (!turn.endedAt || !before(turn.endedAt, session.endedAt))))) {
+        throw new Error("Invalid orchestrator session history");
+      }
+    }
+    if (state.orchestrator.turns.some(turn => !history.some(session => session.sessionId === turn.sessionId) ||
+        (turn.stopReason === "context-limit" && history.find(session => session.sessionId === turn.sessionId)?.stopReason !== "context-limit"))) {
+      throw new Error("Unlinked orchestrator turn");
+    }
+  } else if (state.orchestrator.turns.some(turn => turn.sessionId || turn.stopReason)) throw new Error("Missing orchestrator session history");
+  if (state.phase === "rotating-orchestrator" && (!history || state.pendingAction || state.goal?.status !== "active" ||
+      state.status !== "running" || (history.at(-1)!.stopReason !== "context-limit" &&
+        !(history.length > 1 && history.at(-1)!.endedAt === null)))) throw new Error("Invalid orchestrator rotation boundary");
   const paths = new Set(state.plans.map((plan) => plan.path));
   if (paths.size !== state.plans.length || state.plan !== (state.plans.at(-1)?.path ?? null)) throw new Error("Invalid plan history");
   const attempts = state.tasks.flatMap((task) => task.attempts);
   const executions = [...state.orchestrator.turns, ...attempts].sort((a, b) => a.startedAt.localeCompare(b.startedAt));
-  const sessions = [state.orchestrator, ...attempts].filter(record => record.sessionId);
+  const sessions = [...orchestrators, ...attempts].filter(record => record.sessionId);
   if (new Set(state.tasks.map(task => task.id)).size !== state.tasks.length ||
       new Set(executions.map(execution => execution.id)).size !== executions.length ||
       new Set(sessions.map(session => session.sessionId)).size !== sessions.length ||
@@ -92,7 +125,7 @@ export function validateCheckpoint(value: unknown, previous?: Checkpoint): asser
         !before(e.startedAt, state.savedAt) || (e.endedAt && (!before(e.startedAt, e.endedAt) || !before(e.endedAt, state.savedAt))) ||
         (previousExecution && (!previousExecution.endedAt || !before(previousExecution.endedAt, e.startedAt)))) throw new Error("Invalid sequential execution");
   }
-  for (const record of [state.orchestrator, ...attempts]) {
+  for (const record of [...orchestrators, ...attempts]) {
     const transcript = record.transcript;
     if ((transcript.state === "saved") !== (transcript.path !== null) ||
         (transcript.state === "failed") !== (transcript.error !== null) ||
@@ -116,8 +149,30 @@ export function validateCheckpoint(value: unknown, previous?: Checkpoint): asser
     if (JSON.stringify(previous.goal) !== JSON.stringify(state.goal) &&
         (!previous.goal || !state.goal || previous.goal.objective !== state.goal.objective ||
          previous.goal.status !== "active")) throw new Error("Changed goal history");
-    if (previous.orchestrator.sessionId && (state.orchestrator.sessionId !== previous.orchestrator.sessionId ||
+    const oldHistory = previous.orchestrator.sessions;
+    if (oldHistory) {
+      if (!history || history.length < oldHistory.length || history.length > oldHistory.length + 1) throw new Error("Lost orchestrator history");
+      for (const [index, old] of oldHistory.entries()) {
+        const current = history[index]!;
+        if (current.sessionId !== old.sessionId || current.sessionPath !== old.sessionPath || current.startedAt !== old.startedAt ||
+            (old.endedAt && JSON.stringify(current) !== JSON.stringify(old))) throw new Error("Changed orchestrator history");
+      }
+      if (history.length > oldHistory.length && (previous.phase !== "rotating-orchestrator" ||
+          oldHistory.at(-1)!.stopReason !== "context-limit" || oldHistory.at(-1)!.transcript.state !== "saved" ||
+          JSON.stringify(state.tasks) !== JSON.stringify(previous.tasks) ||
+          JSON.stringify(state.decisions) !== JSON.stringify(previous.decisions) ||
+          JSON.stringify(state.receipts) !== JSON.stringify(previous.receipts) ||
+          state.plan !== previous.plan || JSON.stringify(state.goal) !== JSON.stringify(previous.goal))) {
+        throw new Error("Orchestrator rotation changed workflow state");
+      }
+    } else if (previous.orchestrator.sessionId && (history || state.orchestrator.sessionId !== previous.orchestrator.sessionId ||
         state.orchestrator.sessionPath !== previous.orchestrator.sessionPath)) throw new Error("Changed orchestrator identity");
+    for (const old of previous.orchestrator.turns) {
+      const current = state.orchestrator.turns.find(turn => turn.id === old.id);
+      if (!current || current.sessionId !== old.sessionId || (old.stopReason && current.stopReason !== old.stopReason)) {
+        throw new Error("Changed orchestrator turn identity");
+      }
+    }
     for (const old of previous.tasks) {
       const current = state.tasks.find(task => task.id === old.id);
       if (!current || current.personality !== old.personality) throw new Error("Changed task personality");

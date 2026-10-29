@@ -21,7 +21,7 @@
         "status": { "enum": ["active", "complete", "blocked", "paused"] }
       }
     },
-    "phase": { "enum": ["created", "planning", "dispatching", "executing", "stopping-worker", "saving-session", "awaiting-review", "finalizing", "ended", "recovery-required", "waiting-for-user"] },
+    "phase": { "enum": ["created", "planning", "dispatching", "executing", "stopping-worker", "saving-session", "awaiting-review", "rotating-orchestrator", "finalizing", "ended", "recovery-required", "waiting-for-user"] },
     "configuration": {
       "type": "object", "additionalProperties": false,
       "required": ["id", "models", "orchestratorModel", "personalities", "extensions", "sdkVersion", "toolCatalogVersion"],
@@ -83,7 +83,15 @@
       "properties": {
         "sessionId": { "type": "string" }, "sessionPath": { "type": "string", "pattern": "^(?:sessions/[a-zA-Z0-9_.-]+\\.jsonl)?$" },
         "transcript": { "$ref": "#/$defs/transcript" },
-        "turns": { "type": "array", "items": { "$ref": "#/$defs/execution" } }
+        "turns": { "type": "array", "items": {
+          "allOf": [{ "$ref": "#/$defs/execution" }],
+          "type": "object", "properties": {
+            "sessionId": { "$ref": "#/$defs/id" },
+            "stopReason": { "const": "context-limit" }
+          }
+        } },
+        "sessions": { "description": "Ordered conversations including the current one; absent in historical runs.",
+          "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/orchestratorSession" } }
       }
     },
     "tasks": { "type": "array", "items": {
@@ -134,6 +142,19 @@
         "state": { "enum": ["not-due", "pending", "saved", "failed"] },
         "path": { "anyOf": [{ "type": "null" }, { "type": "string", "pattern": "^sessions/[a-zA-Z0-9_-]+\\.jsonl$" }] },
         "error": { "type": ["string", "null"] }
+      }
+    },
+    "orchestratorSession": {
+      "type": "object", "additionalProperties": false,
+      "required": ["sessionId", "sessionPath", "transcript", "startedAt", "endedAt", "stopReason", "handover"],
+      "properties": {
+        "sessionId": { "$ref": "#/$defs/id" },
+        "sessionPath": { "type": "string", "pattern": "^sessions/[a-zA-Z0-9_-]+\\.jsonl$" },
+        "transcript": { "$ref": "#/$defs/transcript" },
+        "startedAt": { "$ref": "#/$defs/time" },
+        "endedAt": { "anyOf": [{ "$ref": "#/$defs/time" }, { "type": "null" }] },
+        "stopReason": { "enum": [null, "context-limit", "final-response", "interrupted"] },
+        "handover": { "anyOf": [{ "$ref": "#/$defs/markdown" }, { "type": "null" }] }
       }
     },
     "execution": {

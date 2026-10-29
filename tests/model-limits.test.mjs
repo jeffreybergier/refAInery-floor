@@ -258,18 +258,30 @@ test('a clean final handover is not followed by another threshold reminder', asy
   assert.equal(agent.session.sessionManager.getEntries().some(e => e.type === 'compaction' || e.customType === 'refainery-context-handback'), false);
 });
 
-test('orchestrator threshold interrupts explicitly rather than asking for a nonexistent worker tool', async t => {
-  const { agent } = await setup(t, 'orchestrator', { contextWindow: 32768, compactionReserveTokens: 4096 });
+test('orchestrator threshold produces one tool-free handover without changing the goal', async t => {
+  const { agent, flow, config } = await setup(t, 'orchestrator', { contextWindow: 32768, compactionReserveTokens: 4096 });
   const original = agent.session.agent.streamFunction;
   let calls = 0;
   agent.session.agent.streamFunction = (model, context, options) => original(model, context, {
-    ...options, fetch: async () => {
-      assert.equal(++calls, 1);
-      return completion({ role: 'assistant', content: usefulWork }, 'stop', nearLimitUsage);
+    ...options, fetch: async (_url, init) => {
+      const payload = JSON.parse(init.body);
+      if (++calls === 1) return completion({ role: 'assistant', content: usefulWork }, 'stop', nearLimitUsage);
+      assert.equal(calls, 2);
+      assert.deepEqual(payload.tools ?? [], []);
+      assert(payload.messages.some(m => ['system', 'developer'].includes(m.role) &&
+        JSON.stringify(m.content).includes('fresh orchestrator session')));
+      return completion({ role: 'assistant', content: 'Preserve the plan; verify the outstanding build.' }, 'stop', nearLimitUsage);
     },
   });
-  await assert.rejects(agent.prompt('Work.'), /Orchestrator context threshold/);
-  assert.equal(agent.session.sessionManager.getEntries().some(e => e.type === 'compaction'), false);
+  assert.deepEqual(await agent.prompt('Work.'), {
+    text: 'Preserve the plan; verify the outstanding build.', stopReason: 'context-limit',
+  });
+  assert.equal(flow.state.goal.status, 'active');
+  assert.equal(flow.state.pendingAction, null);
+  const entries = agent.session.sessionManager.getEntries();
+  assert.equal(entries.filter(e => e.customType === 'refainery-context-handback').length, 1);
+  assert(entries.some(e => e.message?.content === config.agentText.orchestrator.contextHandback));
+  assert.equal(entries.some(e => ['compaction', 'context_edit'].includes(e.type)), false);
 });
 
 test('provider overflow errors preserve the failed attempt without compaction or omission/retry', async t => {

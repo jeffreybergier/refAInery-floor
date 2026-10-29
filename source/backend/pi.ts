@@ -88,6 +88,11 @@ export class PiAdapter {
     if (publication) await this.workflow.recordSession(publication);
     return publication;
   }
+  /** Release retired conversation memory after its final durable publication. */
+  dispose(session: AgentSession) {
+    session.dispose();
+    this.sessions.delete(session);
+  }
   async initialize() {
     const catalog = this.registry.current;
     const entry = catalog?.models.find((m) => m.id === this.selected);
@@ -129,9 +134,7 @@ export class PiAdapter {
       ?? resolveAgentText(personality.role === "orchestrator" ? orchestratorText : subagentText);
     const firstReply = text.firstReply;
     const finalAnswer = text.finalAnswer;
-    const contextHandbackPrompt = personality.resolvedPrompts?.contextHandback
-      ?? this.workflow.state.configuration.agentText?.subagent.contextHandback
-      ?? subagentText.contextHandback;
+    const contextHandbackPrompt = text.contextHandback;
     let contextHandback = false;
     let contextFailure: ContextCapacityError | undefined;
     const yielded = () => personality.role === "orchestrator"
@@ -187,10 +190,8 @@ export class PiAdapter {
               // Latch once so the reserve can be used for handoff, not repeated
               // compaction notifications. Never prompt recursively in this hook.
               settingsManager.setCompactionEnabled(false);
-              if (personality.role !== "subagent" || event.reason !== "threshold") {
-                contextFailure = new ContextCapacityError(personality.role === "orchestrator"
-                  ? "Orchestrator context threshold reached; goal remains unfinished."
-                  : "Provider context overflow reached before a safe worker handoff.");
+              if (event.reason !== "threshold") {
+                contextFailure = new ContextCapacityError("Provider context overflow reached before a safe handoff.");
                 this.fatal = true;
                 session.agent.abort();
               } else {
@@ -340,10 +341,12 @@ export class PiAdapter {
       catch { this.fatal = true; session.agent.abort(); throw new Error("Cannot persist inference result"); }
     });
     return { session, sessionId, path, personality,
-      prompt: async (prompt: string) => {
+      prompt: async (prompt: string, deadline?: number) => {
         if (this.scripted) this.scripted.agent = personality.id;
-        const timer = this.promptTimeoutMs > 0
-          ? setTimeout(() => { this.fatal = true; session.agent.abort(); }, this.promptTimeoutMs)
+        const timeout = deadline === undefined ? this.promptTimeoutMs : deadline - Date.now();
+        if (deadline !== undefined && timeout <= 0) throw new Error("Prompt deadline expired during orchestrator rotation");
+        const timer = timeout > 0
+          ? setTimeout(() => { this.fatal = true; session.agent.abort(); }, timeout)
           : undefined;
         try {
           await session.prompt(prompt);
@@ -351,7 +354,7 @@ export class PiAdapter {
             if (personality.role === "orchestrator") {
               // A text-only stop is not goal completion. Continue while active,
               // preserving the configured timer/inference budget and errors.
-              while (!this.fatal && !yielded() && finalText(session.messages.at(-1)) !== null) {
+              while (!this.fatal && !contextHandback && !yielded() && finalText(session.messages.at(-1)) !== null) {
                 await session.prompt(finalAnswer);
               }
             } else if (finalText(session.messages.at(-1))?.trim() === "") {

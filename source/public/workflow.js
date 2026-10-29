@@ -20,11 +20,14 @@ export function workflowPresentation(data) {
     const tasks = [];
     for (const turn of checkpoint.orchestrator.turns) {
       const selectedModel = model(config.orchestratorModel);
+      const conversation = checkpoint.orchestrator.sessions?.find(session => session.sessionId === turn.sessionId)
+        ?? checkpoint.orchestrator;
       tasks.push({ ...turn, id: `orchestrator-${turn.id}`, kind: "orchestrator", agentId: "orchestrator",
-        transcriptUrl: sessionURL(checkpoint.orchestrator, turn), nativeSession: !!run.sessions,
-        export: transcript(checkpoint.orchestrator), sessionPath: checkpoint.orchestrator.sessionPath,
-        runId: run.id, handover: null, contextWindow: selectedModel.contextWindow,
-        details: { turnId: turn.id, sessionId: checkpoint.orchestrator.sessionId,
+        transcriptUrl: sessionURL(conversation, turn), nativeSession: !!run.sessions,
+        export: transcript(conversation), sessionPath: conversation.sessionPath,
+        runId: run.id, handover: turn.stopReason === "context-limit" ? document(run.id, conversation.handover) : null,
+        contextWindow: selectedModel.contextWindow,
+        details: { turnId: turn.id, sessionId: conversation.sessionId, reason: turn.stopReason ?? null,
           model: selectedModel.modelId, provider: selectedModel.provider,
           configuration: config.id, review: "not-applicable" } });
     }

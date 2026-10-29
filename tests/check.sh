@@ -14,6 +14,7 @@ trap 'rm -rf "$REFAINERY_CHECK_STORAGE"' EXIT
 node tests/integration.mjs
 node tests/integration-git.mjs
 node tests/browser-workflow.mjs
+node tests/browser-orchestrator-rotation.mjs
 node tests/browser-live-session.mjs
 node tests/browser-pi-export.mjs
 node tests/browser-intake.mjs

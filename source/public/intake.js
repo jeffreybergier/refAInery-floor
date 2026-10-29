@@ -111,7 +111,7 @@ function executionCard(task, agents, asOf) {
   card.append(element("p", "small mt-3", `Configured context capacity: ${task.contextWindow.toLocaleString("en-US")} tokens (not usage).`),
     element("p", "small text-break", `Session file: ${task.sessionPath ?? "No attempt dispatched"}`));
   if (task.kind === "orchestrator" && task.transcriptUrl) {
-    card.append(element("p", "small", task.nativeSession ? "Shared native session; the viewer focuses the selected execution and can refresh while the run progresses." : "This is the shared final orchestrator session, not a per-turn export."));
+    card.append(element("p", "small", task.nativeSession ? "Native orchestrator session; the viewer focuses this execution. Earlier conversations remain available after context handoff." : "This is the shared final orchestrator session, not a per-turn export."));
   }
   if (task.handover) {
     card.append(disclosure(`Markdown handover · ${task.handover.path}`, task.handover.text));
@@ -129,6 +129,20 @@ function runDetails(run) {
     element("p", "", `Latest checkpoint ${String(checkpoint.number).padStart(6, "0")} saved ${utc(checkpoint.savedAt)}. This is not an execution timestamp.`),
     disclosure(checkpoint.goal ? "Original goal" : "Original request", checkpoint.goal?.objective ?? run.request.prompt));
   if (checkpoint.goal) section.append(element("p", "", `Goal status: ${checkpoint.goal.status}`));
+  if (checkpoint.orchestrator.sessions) {
+    const sessions = element("details", "my-3");
+    sessions.append(element("summary", "", `Orchestrator conversations (${checkpoint.orchestrator.sessions.length})`));
+    for (const [index, session] of checkpoint.orchestrator.sessions.entries()) {
+      const row = element("p", "mt-2", `${index + 1} · ${session.stopReason ?? "active"} · `);
+      const url = run.sessions?.find(saved => saved.sessionId === session.sessionId)?.url;
+      if (url) {
+        const link = element("a", "", session.sessionPath); link.href = url;
+        link.target = "_blank"; link.rel = "noopener noreferrer"; row.append(link);
+      } else row.append(document.createTextNode(session.sessionPath));
+      sessions.append(row);
+    }
+    section.append(sessions);
+  }
   if (run.plan) section.append(disclosure(`Current Markdown plan · ${run.plan.path}`, run.plan.text));
   const decisions = element("details", "my-3");
   decisions.append(element("summary", "", `Applied orchestrator decisions (${checkpoint.decisions.length})`));

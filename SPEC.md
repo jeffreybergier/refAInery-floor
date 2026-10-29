@@ -220,8 +220,18 @@ queues the `contextHandback` application instruction as a persisted system-role
 message (mapped to system/developer by the provider adapter), and disables tools.
 The worker returns its final handover; the harness records `context-limit`. This transition
 is latched once per worker so the reserve is used for handoff rather than repeated
-compaction notifications. Manual compaction is cancelled too. Orchestrator
-context exhaustion is an explicit interruption, not a worker handoff.
+compaction notifications. Manual compaction is cancelled too. An orchestrator
+threshold similarly requests a tool-free final handover, not a customer summary.
+The scheduler publishes its native session, handover and rotation checkpoint
+before disposing it and starting a new orchestrator conversation in the same run.
+Every replacement gets a fresh paired get_goal exchange, authoritative workflow
+snapshot, and the preceding handover as separately labelled untrusted notes.
+Goal, tasks, plan history, decisions, receipts, workspace, frozen configuration,
+run-wide inference count and the current planning phase's configured deadline
+survive rotation. Pending delegation/finalization takes precedence and is never
+replayed. All conversations remain linked to their own turns and publications.
+Empty handovers, provider/persistence failures and cancellation stop explicitly;
+rotation is neither crash recovery nor a change to goal status.
 
 There is no application-estimated context cutoff. Agent requests omit output-token
 limits, including SDK-derived token budgets. Actual provider errors remain visible

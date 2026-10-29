@@ -21,6 +21,16 @@ export interface Goal {
   objective: string;
   status: "active" | "complete" | "blocked" | "paused";
 }
+export interface OrchestratorSession {
+  sessionId: string; sessionPath: string; transcript: TranscriptState;
+  startedAt: string; endedAt: string | null;
+  stopReason: "context-limit" | "final-response" | "interrupted" | null;
+  handover: string | null;
+}
+export interface OrchestratorTurn extends Execution {
+  /** Optional only for historical single-session runs. */
+  sessionId?: string; stopReason?: "context-limit";
+}
 /** Materialized control state, not a file. Configuration is frozen only once. */
 export interface Checkpoint {
   schemaVersion: 2; runId: string; requestId: string; number: number; savedAt: string;
@@ -29,7 +39,8 @@ export interface Checkpoint {
   /** Absent only in historical runs predating the goal protocol. */
   goal?: Goal;
   plan: string | null; plans: { path: string; turnId: string; at: string }[];
-  orchestrator: { sessionId: string; sessionPath: string; transcript: TranscriptState; turns: Execution[] };
+  orchestrator: { sessionId: string; sessionPath: string; transcript: TranscriptState;
+    turns: OrchestratorTurn[]; sessions?: OrchestratorSession[] };
   tasks: { id: string; title: string; model: string; personality?: string; assignment: string; attempts: Attempt[] }[];
   decisions: { attemptId: string | null; at: string; action: string; summary: string; plan: string | null }[];
   receipts: Record<string, { action: string; argsHash: string; result: unknown }>;
@@ -37,6 +48,8 @@ export interface Checkpoint {
   failure: string | null; resultSummary: string | null;
 }
 export interface RequestRecord { schemaVersion: 1; id: string; prompt: string; receivedAt: string; source: "manual" }
+/** Historical single-session records remain valid without synthesizing history. */
+export const orchestratorSessions = (state: Checkpoint) => state.orchestrator.sessions ?? [state.orchestrator];
 const withoutConfiguration = ({ configuration: _, ...state }: Checkpoint) => state;
 const markdownPath = (path: string) => /^(plans|handovers)\/[a-zA-Z0-9_-]+\.md$/.test(path);
 
@@ -101,12 +114,67 @@ export class Workflow {
     if (text === undefined) throw new Error("Missing accepted document");
     return text;
   }
+  /** Register a fresh conversation only after a durable, closed predecessor. */
+  async startOrchestrator(sessionId: string, sessionPath: string) {
+    if (this.poisoned) throw new Error("Storage degraded");
+    const orchestrator = this.state.orchestrator, previous = orchestrator.sessions?.at(-1);
+    if (this.state.status !== "running" || this.state.pendingAction ||
+        (orchestrator.sessionId && (!previous || previous.stopReason !== "context-limit" ||
+         !previous.endedAt || !previous.handover || previous.transcript.state !== "saved" ||
+         this.state.phase !== "rotating-orchestrator"))) throw new Error("Orchestrator predecessor is not durable");
+    orchestrator.sessions ??= [];
+    orchestrator.sessions.push({ sessionId, sessionPath, transcript: notDue(),
+      startedAt: now(), endedAt: null, stopReason: null, handover: null });
+    orchestrator.sessionId = sessionId;
+    orchestrator.sessionPath = sessionPath;
+    orchestrator.transcript = notDue();
+    await this.save();
+  }
+  setOrchestratorTranscript(transcript: TranscriptState) {
+    this.state.orchestrator.transcript = transcript;
+    const session = this.state.orchestrator.sessions?.at(-1);
+    if (session) session.transcript = structuredClone(transcript);
+  }
+  /** Retire only a clean context-limit response, never a pending goal action. */
+  async handoffOrchestrator(sessionId: string, markdown: string) {
+    if (this.poisoned) throw new Error("Storage degraded");
+    const orchestrator = this.state.orchestrator, session = orchestrator.sessions?.at(-1);
+    const turn = orchestrator.turns.at(-1);
+    if (this.state.status !== "running" || this.state.goal?.status !== "active" ||
+        this.state.phase !== "planning" || this.state.pendingAction || !session ||
+        session.sessionId !== sessionId || session.endedAt || !turn || turn.endedAt ||
+        turn.sessionId !== sessionId || !this.publications.has(session.sessionPath)) {
+      throw new Error("Invalid orchestrator handoff");
+    }
+    const path = `handovers/orchestrator-${numbered(orchestrator.sessions!.length)}.md`;
+    await this.document(path, requireText(markdown, Number.MAX_SAFE_INTEGER));
+    const at = now();
+    session.handover = path; session.stopReason = "context-limit"; session.endedAt = at;
+    turn.endedAt = at; turn.status = "completed"; turn.stopReason = "context-limit";
+    this.setOrchestratorTranscript({ state: "saved", path: session.sessionPath, error: null });
+    this.state.phase = "rotating-orchestrator";
+    await this.save();
+  }
+  /** Current control state, not a lossy reconstruction from the model handover. */
+  orchestratorContext(): Record<string, unknown> {
+    const state = this.state, attempt = state.tasks.at(-1)?.attempts.at(-1);
+    return structuredClone({ runId: state.runId, requestId: state.requestId,
+      checkpoint: state.number, status: state.status, phase: state.phase, goal: state.goal,
+      plan: state.plan ? { path: state.plan, text: this.readDocument(state.plan) } : null,
+      plans: state.plans, tasks: state.tasks, decisions: state.decisions,
+      receipts: state.receipts, pendingAction: state.pendingAction,
+      orchestratorSessions: state.orchestrator.sessions,
+      latestWorkerHandover: attempt?.handover
+        ? { attemptId: attempt.id, review: attempt.review, text: this.readDocument(attempt.handover) } : null });
+  }
   async beginTurn() {
     if (this.state.status !== "running") throw new Error("Run is not active");
     if (this.state.pendingAction) throw new Error("Unconsumed action");
+    if (this.state.orchestrator.sessions?.at(-1)?.endedAt) throw new Error("Orchestrator session is closed");
     this.state.phase = "planning";
     this.state.orchestrator.turns.push({ id: identity("turn"), title: this.state.tasks.length ? "Review handover" : "Plan goal",
-      status: "running", startedAt: now(), endedAt: null });
+      status: "running", startedAt: now(), endedAt: null,
+      ...(this.state.orchestrator.sessions ? { sessionId: this.state.orchestrator.sessionId } : {}) });
     await this.save();
   }
   async endTurn() {
@@ -128,6 +196,8 @@ export class Workflow {
     this.state.phase = status === "completed" ? "ended" : "waiting-for-user";
     this.state.endedAt = status === "completed" ? now() : null;
     this.state.pendingAction = null;
+    const session = this.state.orchestrator.sessions?.at(-1);
+    if (session) { session.endedAt = now(); session.stopReason = "final-response"; }
     await this.save();
   }
   /** Capture a settled worker response; never exposed as a model-callable tool. */
@@ -269,7 +339,7 @@ export async function loadRun(store: Store, id: string) {
       sessions.set(data.path, data);
     } else if (entry.type === "inference") {
       const record = data as Inference, previous = inferences.get(record.id);
-      const identities = [state.orchestrator, ...state.tasks.flatMap(task => task.attempts)];
+      const identities = [...orchestratorSessions(state), ...state.tasks.flatMap(task => task.attempts)];
       if (record.schemaVersion !== 1 || record.runId !== id || typeof record.id !== "string" || !/^call-[\w-]+$/.test(record.id) ||
           !identities.some(identity => identity.sessionId === record.sessionId) ||
           [record.personalityId, record.provider, record.requestedModel].some(value => typeof value !== "string" || !value) ||
@@ -294,9 +364,11 @@ export async function loadRun(store: Store, id: string) {
     }
   }
   if (!state) throw new Error("Missing committed checkpoint");
-  const referenced = new Set([state.plan, ...state.plans.map(p => p.path), ...state.tasks.flatMap(t => t.attempts.map(a => a.handover))].filter((p): p is string => p !== null));
+  const referenced = new Set([state.plan, ...state.plans.map(p => p.path),
+    ...(state.orchestrator.sessions ?? []).map(session => session.handover),
+    ...state.tasks.flatMap(t => t.attempts.map(a => a.handover))].filter((p): p is string => p !== null));
   for (const path of referenced) if (!documents.has(path)) throw new Error("Missing accepted document");
-  const identities = [state.orchestrator, ...state.tasks.flatMap(t => t.attempts)];
+  const identities = [...orchestratorSessions(state), ...state.tasks.flatMap(t => t.attempts)];
   for (const publication of sessions.values()) {
     if (!identities.some(s => s.sessionId === publication.sessionId && s.sessionPath === publication.path)) throw new Error("Unlinked session publication");
     await readSession(store, prefix, publication);

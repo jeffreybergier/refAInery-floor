@@ -21,15 +21,26 @@ await writeFile(join(root, 'README.md'), 'Disposable integration repository\n');
 await git('add', 'README.md'); await git('commit', '-m', 'chore: initialize fixture');
 await writeFile(join(root, 'unrelated.txt'), 'Operator-staged work\n'); await git('add', 'unrelated.txt');
 const staged = await git('diff', '--cached');
-const config = configRoot, model = await modelConfiguration(config), scenario = await loadScenario(config, 'happy-path');
+const config = configRoot, model = await modelConfiguration(config), originalScenario = await loadScenario(config, 'happy-path');
+const scenario = { ...originalScenario, responses: [
+  { agent: 'orchestrator', text: 'Context observations for handoff. '.repeat(6000),
+    tool: 'update_plan', arguments: { plan: [] } },
+  { agent: 'orchestrator', text: 'Continue the original goal and preserve the saved workflow.' },
+  ...originalScenario.responses,
+] };
 const result = await runOnce({ storage: join(root, 'test'), config, prompt: scenario.prompt, scenario,
-  selectedModel: model.model, registryURL: join(config, model.registry), apiKey: '',
+  selectedModel: model.model, contextWindow: 60000, compactionReserveTokens: 20000,
+  registryURL: join(config, model.registry), apiKey: '',
   git: { root, environment: 'test' } });
 assert.equal(result.outcome, 'completed');
 assert.equal(await git('diff', '--cached'), staged);
 const paths = (await git('ls-tree', '-r', '--name-only', 'HEAD')).trim().split('\n');
 assert(paths.includes(`test/runs/${result.runId}/workflow.jsonl`));
 assert(paths.includes(`test/runs/${result.runId}/sessions/orchestrator.jsonl`));
+assert(paths.includes(`test/runs/${result.runId}/sessions/orchestrator-002.jsonl`));
+const conversations = (await loadProduction(new Store(join(root, 'test')))).runs[0].checkpoints.at(-1).orchestrator.sessions;
+assert.equal(conversations.length, 2);
+assert.equal(conversations[0].stopReason, 'context-limit');
 assert(paths.some(path => path.startsWith('test/registry/snapshots/')));
 assert(!paths.some(path => /\/(exports|inferences|checkpoints|workspaces|pi-private)\//.test(path)));
 assert(!paths.includes('unrelated.txt'));
@@ -79,4 +90,4 @@ const failed = (await loadProduction(new Store(join(root, 'test')))).runs.find(r
 assert.equal(failed.checkpoints.at(-1).phase, 'ended');
 await assert.rejects(runOnce(finalOptions), /EEXIST/);
 assert.equal(await git('diff', '--cached'), staged);
-console.log(`Git integration passed: ${revisions.length} real runner checkpoints independently reconstructed; scoped commits, registry provenance, unrelated staging, and final-publication failure lock preserved.`);
+console.log(`Git integration passed: ${revisions.length} real runner checkpoints independently reconstructed across orchestrator rotation; scoped commits, registry provenance, unrelated staging, and final-publication failure lock preserved.`);

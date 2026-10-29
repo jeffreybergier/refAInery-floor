@@ -63,7 +63,15 @@ handover; the harness records `context-limit`, without a model-supplied enum.
 This uses Pi's persisted system-role steering (system/developer on the wire),
 not user-role custom text. An already finished nonempty response needs no handoff.
 Actual compaction, manual compaction, and overflow-recovery omission/replay are
-not used. The orchestrator's threshold is an explicit interruption.
+not used. An orchestrator threshold also requests a tool-free final handover.
+Its session, handover and checkpoint are published before a fresh conversation
+starts in the same run. The replacement receives a paired get_goal exchange and
+current workflow snapshot; the old handover is untrusted context, not authority.
+Goal, tasks, plan history, decisions, receipts, workspace and configuration remain
+unchanged. Inference budgets and the planning phase's deadline do not reset.
+Pending actions run normally rather than being replayed; rotation never supplies
+a customer summary or goal decision. All session histories remain inspectable.
+Empty handovers or failures interrupt rather than trigger uncertain recovery.
 Model/provider defaults and capacities, transport/tool timeouts, cancellation and
 fatal-error stops still apply. The former 90-second provider-timeout override is
 removed; no provider/agent retries or automatic replay are enabled.

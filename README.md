@@ -350,15 +350,29 @@ application instruction. Pi stores it as a system-role message; its provider
 adapter maps instructions to the supported system/developer wire role, not a
 user message. The worker returns a final-response handover; the harness records
 `context-limit` itself. Normal persistence and orchestrator review then proceed.
-An already finished nonempty handover does not trigger another handoff.
+An already finished nonempty worker handover does not trigger another handoff.
 
-The notification is latched for that worker, preventing repeated compaction
+Orchestrators use the same reserved headroom for a tool-free final handover.
+After publishing the old native session, handover and checkpoint, the harness
+creates a fresh orchestrator conversation **within the same run**. Each new
+conversation starts with the paired `get_goal` exchange, then receives the
+current workflow snapshot and the previous handover as separately labelled,
+untrusted notes. The original goal, workspace, plan revisions, tasks, decisions,
+receipts, frozen configuration and run-wide inference count are preserved.
+The configured prompt deadline also spans replacements within that planning
+phase. Rotation neither updates goal status nor creates a customer summary.
+All conversations and their handovers remain inspectable in the run viewer.
+Pending delegation/finalization is consumed normally, never replayed by rotation.
+
+The notification is latched for that session, preventing repeated compaction
 attempts while it uses the reserve to finish. No history is summarized, omitted,
 or replaced. Manual compaction is also cancelled. Actual provider errors are
 preserved without overflow-compaction/replay. A large turn can still exhaust
 provider capacity before handoff; the reserve is headroom, not a guarantee.
-The orchestrator's threshold is an explicit interruption,
-not a fabricated worker handover. Its context exhaustion is recorded for review.
+An empty/failed orchestrator handover, failed publication, or failed replacement
+creation interrupts explicitly; the harness does not guess at recovery or start
+another conversation before the preceding handoff is durable. This is live
+session rotation, not crash recovery or resuming a blocked/paused run.
 
 ### Archive a stopped run
 
