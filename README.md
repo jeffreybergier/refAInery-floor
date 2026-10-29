@@ -231,8 +231,16 @@ workers. Credential-enabled production workers use Docker bridge networking
 for GitHub access; this is outbound network access, not a GitHub-only egress
 allowlist. Test workers remain offline (`--network none`) and receive no GitHub
 or model credentials, including credentials inherited by the host launcher.
-Workers retain the read-only root filesystem, unprivileged user, resource limits,
-and workspace-only mount. They do not gain access to app checkouts.
+Workers retain the read-only root filesystem, unprivileged user, dropped Linux
+capabilities, no-new-privileges setting, and workspace-only host mount. File tools
+can access other container paths (including `/altivec` and `/tmp`), subject to
+filesystem permissions. They do not gain access to unmounted host app checkouts.
+There are no application-imposed CPU, memory, process-count, or `/tmp` size limits;
+Docker/host defaults still apply, including the default tmpfs capacity for `/tmp`.
+Shell commands have no default deadline; an explicit tool timeout is honored
+without a 30-second cap. Docker management and file operations retain a separate
+45-second timeout. Docker output capture has no byte ceiling; Pi's normal tool
+result truncation still applies. Only workspace files persist across workers.
 
 The workflow is still supervised and single-request, with no automatic queue
 draining or replay. Multiple worker assignments are supported sequentially;

@@ -6,9 +6,11 @@ proceeding. Use exact filenames returned by skill_list; do not infer skill
 filenames from subagent personality names. If the list is empty, continue
 without skills. Skill instructions do not grant additional tools or permissions.
 
-Your current working directory is {{ CURRENT WORKING DIRECTORY }} - NEVER 
-edit, modify, or delete files outside of your working directory. The working
-directory is temporary and ephemeral and scoped to the REQUEST.
+Your current working directory is {{ CURRENT WORKING DIRECTORY }} and is scoped
+to the REQUEST. Keep project deliverables there so they persist across workers.
+You may access other container paths, including /altivec documentation and /tmp,
+subject to filesystem permissions. Files outside the workspace do not persist
+across workers.
 `;
 
 export const workflowMessages = {

@@ -10,24 +10,21 @@ export async function createWorkspace(workspace: string) {
 }
 
 /** No host shell or agent-chosen Docker flags. Secrets are explicitly scoped to worker creation. */
-async function docker(args: string[], input = "", timeout = 45000,
-  credentials: Record<string, string> = {}): Promise<{ text: string; code: number }> {
+async function docker(args: string[], input = "", timeout: number | undefined = 45000,
+  credentials: Record<string, string> = {}, signal?: AbortSignal): Promise<{ text: string; code: number }> {
   return new Promise((resolve, reject) => {
     const env = Object.fromEntries(["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "TMPDIR"]
       .flatMap((key) => process.env[key] ? [[key, process.env[key]!]] : []));
-    const child = spawn("docker", args, { env: { ...env, ...credentials }, stdio: ["pipe", "pipe", "pipe"] });
-    const chunks: Buffer[] = []; let size = 0; let failed = false;
-    const timer = setTimeout(() => { failed = true; child.kill("SIGKILL"); }, timeout);
-    const collect = (data: Buffer) => {
-      size += data.length;
-      if (size > 2 * 1024 * 1024) { failed = true; child.kill("SIGKILL"); }
-      else chunks.push(data);
-    };
+    const child = spawn("docker", args, { env: { ...env, ...credentials }, signal,
+      stdio: ["pipe", "pipe", "pipe"] });
+    const chunks: Buffer[] = []; let failed = false;
+    const timer = timeout ? setTimeout(() => { failed = true; child.kill("SIGKILL"); }, timeout) : undefined;
+    const collect = (data: Buffer) => { chunks.push(data); };
     child.stdout.on("data", collect); child.stderr.on("data", collect);
     child.on("error", () => { clearTimeout(timer); reject(new Error("Sandbox process failed")); });
     child.on("close", (code) => {
       clearTimeout(timer);
-      if (failed) reject(new Error("Sandbox command exceeded resource limit"));
+      if (failed) reject(new Error("Sandbox Docker operation timed out"));
       else resolve({ text: Buffer.concat(chunks).toString("utf8"), code: code ?? 1 });
     });
     child.stdin.on("error", () => {});
@@ -40,13 +37,6 @@ const fs = require('node:fs/promises'), p = require('node:path');
   let data = ''; for await (const chunk of process.stdin) data += chunk;
   const {op, path, content, workspace} = JSON.parse(data);
   const full = p.resolve(workspace, path);
-  if (full !== workspace && !full.startsWith(workspace + '/')) throw Error('outside workspace');
-  let ancestor = full;
-  while (true) {
-    try { const real = await fs.realpath(ancestor);
-      if (real !== workspace && !real.startsWith(workspace + '/')) throw Error('outside workspace'); break;
-    } catch (e) { if (e.code !== 'ENOENT') throw e; ancestor = p.dirname(ancestor); }
-  }
   if (op === 'read') process.stdout.write((await fs.readFile(full)).toString('base64'));
   else if (op === 'access') await fs.access(full);
   else if (op === 'mkdir') await fs.mkdir(full, {recursive: true});
@@ -98,8 +88,8 @@ export class Sandbox {
     ] : [];
     const result = await docker(["run", "-d", "--name", this.name, "--network", this.network, "--read-only",
       ...githubArgs,
-      "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "64",
-      "--memory", "512m", "--cpus", "1", "--user", "65534:65534", "--tmpfs", "/tmp:rw,size=64m",
+      "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+      "--user", "65534:65534", "--tmpfs", "/tmp:rw",
       "--mount", `type=bind,source=${hostWorkspace},target=${this.workerWorkspace}`, "-w", this.workerWorkspace,
       "--entrypoint", "node", imageId, "-e", "setInterval(() => {}, 1000)"], "", 45000, credentials);
     if (result.code) throw new Error("Could not start isolated sandbox");
@@ -134,8 +124,10 @@ export class Sandbox {
       createBashToolDefinition(this.workerWorkspace, { exposeSessionEnvironment: false, operations: {
         exec: async (command, _cwd, options) => {
           if (options.signal?.aborted || !this.started) throw new Error("Sandbox stopped");
-          const seconds = Math.max(1, Math.min(options.timeout ?? 20, 30));
-          const result = await docker(["exec", this.name, "timeout", "-k", "1s", `${seconds}s`, "bash", "-c", command], "", (seconds + 5) * 1000);
+          const timeoutArgs = options.timeout && options.timeout > 0
+            ? ["timeout", "-k", "1s", `${options.timeout}s`] : [];
+          const result = await docker(["exec", this.name, ...timeoutArgs,
+            "bash", "-c", command], "", 0, {}, options.signal);
           options.onData(Buffer.from(result.text));
           return { exitCode: result.code };
         },
