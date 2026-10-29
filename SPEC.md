@@ -196,23 +196,29 @@ Only the orchestrator creates subagents. Subagents cannot delegate or pass work
 directly to another subagent. The orchestrator owns the plan and decides whether
 the original request is finished.
 
-The implemented tools are `update_plan`, `spawn_subagent`, `finish_request`, and
-worker-only `finish_task`. Their thin Pi definitions live in `source/extensions/`;
-the backend binds caller identity and owns durable transitions. The orchestrator
-may save a full Markdown plan at any point in a planning/review turn. Neither
+The implemented workflow tools are `get_goal` (both roles), and orchestrator-only
+`update_goal`, `update_plan`, and `spawn_agent`. Intake creates the original goal;
+the first orchestrator inference sees a harness-seeded get_goal call/result pair.
+Their thin Pi definitions live in `source/extensions/`; the backend binds caller
+identity and owns durable transitions. The orchestrator may save structured plan
+steps and an explanation, rendered as Markdown, during any planning/review turn. Neither
 assignment nor finalization requires a plan or a new revision. Each saved revision
 is immutable; actions reference the latest revision, or null if none exists. Reviewing uses a prompt plus the next saved action, not a `review_handover`
 tool or a required accepted/rejected ceremony. Production records use pending
 versus decision-recorded states; preview accepted/rejected examples stay fictional.
-Terminal workflow tools must be called alone and yield control.
+Delegation and goal updates must be called alone. Delegation yields control;
+goal updates are followed by a final customer-facing summary with tools disabled.
+Only a durable summary and session can finalize the run. Goals use complete,
+blocked, or paused; blocked/paused are unfinished and do not permit fresh intake
+without explicit recovery/archive. See docs/supervised-milestone.md.
 
 A subagent writes a handover and stops when its assignment finishes or Pi signals
 its configured context threshold. Model configuration owns `contextWindow` and
 `compactionReserveTokens`; both are frozen per run. Pi threshold detection is
 enabled, but the application always cancels compaction. For workers it instead
-queues the unchanged `contextHandback` application instruction as a persisted
-system-role message (mapped to system/developer by the provider adapter), and
-restricts tools to `finish_task` with `stopReason: "context-limit"`. This transition
+queues the `contextHandback` application instruction as a persisted system-role
+message (mapped to system/developer by the provider adapter), and disables tools.
+The worker returns its final handover; the harness records `context-limit`. This transition
 is latched once per worker so the reserve is used for handoff rather than repeated
 compaction notifications. Manual compaction is cancelled too. Orchestrator
 context exhaustion is an explicit interruption, not a worker handoff.
@@ -220,12 +226,13 @@ context exhaustion is an explicit interruption, not a worker handoff.
 There is no application-estimated context cutoff. Agent requests omit output-token
 limits, including SDK-derived token budgets. Actual provider errors remain visible
 without compaction, failed-attempt omission or automatic replay. A large turn can
-exceed available capacity before handoff. A subagent may also voluntarily report
-`context-limit`. A crash without a handover is an interruption, not a completed result.
+exceed available capacity before handoff. A worker's ordinary final response is
+recorded as `final-response`, not a claim of success. A crash without a handover
+is an interruption, not a completed result.
 
 On each normal handback, including a context-limit handback:
 
-1. The subagent submits its Markdown handover; the journal records the accepted text.
+1. The subagent returns its final-response handover; the journal records the text.
 2. The application publishes the stopped subagent's synced native Pi session prefix.
 3. The Pi session is disposed and a durable review checkpoint is saved.
    The shared container and its background services remain available.

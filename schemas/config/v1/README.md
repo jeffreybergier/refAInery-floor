@@ -78,10 +78,10 @@ Composition happens once, during configuration loading:
 - Shared guidance, handover format, context-handback prompts, and tool policy
   cannot be customized through `prompts`.
 
-The editable role slots include marker-only defaults. With no addition these
-resolve to whitespace, so they do not seed an assistant reply or enable a
-completion reminder. Filling `prompts.firstReply` or `prompts.finalAnswer` enables
-that slot without changing its message role or timing.
+The editable slots include harness guidance plus optional additions. A blank
+resolved `firstReply` disables that optional text, but never the orchestrator's
+mandatory seeded `get_goal` exchange. A blank resolved `finalAnswer` disables
+continuation/reminder text; nonblank worker replies never need a completion tool.
 
 **Migration:** move the old top-level `instructions` value to
 `prompts.instructions`. The old field is rejected rather than silently appended.
@@ -91,19 +91,21 @@ run configurations are not reinterpreted using the new input schema.
 ## Tools and enforcement
 
 `availableTools` remains an optional compatibility field. If omitted, the
-orchestrator gets `update_plan`, `spawn_subagent`, and `finish_request`; the
-subagent gets `read`, `write`, `edit`, `bash`, and `finish_task`. Both roles
+orchestrator gets `get_goal`, `update_goal`, `update_plan`, `spawn_agent`, `read`,
+`web_search`, and `web_fetch`; subagents get `get_goal`, `read`, `write`, `edit`,
+`bash`, `web_search`, and `web_fetch`. Both roles
 also always receive `skill_list` and `skill_read`, including when an explicit
 `availableTools` list omits them. `allowedSkills` controls their accessible data.
 
 Explicit lists must contain unique role-authorized IDs and retain all required
-workflow tools. They can restrict optional tools. For compatibility, production
-configurations may also explicitly select the role-authorized `web_search`
-capability, plus `web_fetch` for subagents. Web capabilities are not enabled by
-default, so built-in roles also work with the offline scripted provider.
-Unsupported transport/capability combinations still fail session creation.
+workflow tools. Orchestrators require all four goal/plan/delegation tools;
+workers require only `get_goal`. Lists can restrict optional tools. Production
+uses provider-native web capabilities; the faux transport omits them to remain
+offline. Unsupported production transport/capability combinations still fail.
+New configs reject `finish_task`, `finish_request`, and `spawn_subagent`; use
+final-response handovers, `update_goal`, and `spawn_agent` instead.
 
-The frozen `subagentIds` list drives both the `spawn_subagent` personality enum
+The frozen `subagentIds` list drives both the `spawn_agent` personality enum
 and backend membership validation. A valid tool call cannot select `worker`, the
 orchestrator, or an unlisted personality when the list is implementer/tester.
 Tasks retain their selected personality before dispatch; attempts must match it.
@@ -117,8 +119,8 @@ boot runs this loader before registry initialization or opening the port, and
 run preflight repeats it before accepting a request. Unknown tools, role-forbidden
 tools, and missing required workflow tools are startup errors. Neither
 personality text nor prompt precedence is a security boundary. Tool permissions,
-state transitions, assignment budgets, and workspace isolation remain enforced
-by code. Ambient Pi tools/extensions cannot re-enable denied capabilities.
+and state transitions remain enforced by code. The container is the host boundary,
+not a per-worker filesystem isolation boundary. Ambient Pi tools/extensions cannot re-enable denied capabilities.
 See `source/extensions/README.md` for provider-native web capability details.
 
 ## Skills
@@ -155,8 +157,8 @@ Review behavior in the marked text sections at the top of:
 - `source/agents/subagent.ts`: `instructions`, `firstPrompt`, `firstReply`, and
   `finalAnswer`, plus the handover format and context-handback prompt. The format
   guides the agent but is not enforced as a submission prerequisite.
-- `source/extensions/workflow.ts`: workflow tool descriptions, unchanged in this
-  refactor. Schemas and handlers follow the text section.
+- `source/extensions/workflow.ts`: goal, plan and delegation tool descriptions.
+  Schemas and handlers follow the text section.
 - `source/backend/workflow.ts`: workflow state and persistence logic. Diagnostic
   errors stay near their checks.
 
@@ -168,16 +170,17 @@ not a validated live-model prompting strategy. Do not add inline behavioral pros
 | Slot | Role and timing |
 | --- | --- |
 | `instructions` | System-role guidance, composed with shared harness instructions and optional personality. Orchestrator marker: `{{ AVAILABLE_SUBAGENTS }}`. |
-| `firstPrompt` | Initial user-role guidance. Orchestrator markers: `{{ REQUEST }}`, `{{ PLAN_TEMPLATE }}`. Subagent markers: `{{ ASSIGNMENT }}`, `{{ REQUEST }}`, `{{ PLAN }}`, `{{ HANDOVER_TEMPLATE }}`. |
+| `firstPrompt` | Initial user-role guidance. Orchestrator markers: `{{ GOAL }}`, `{{ PLAN_TEMPLATE }}`. Subagent markers: `{{ ASSIGNMENT }}`, `{{ GOAL }}`, `{{ PLAN }}`, `{{ HANDOVER_TEMPLATE }}`. `{{ REQUEST }}` remains a compatibility alias. |
 | `firstReply` | Assistant-role history seeded once immediately after that initial user message, before the first model call. Blank means no seed. |
-| `finalAnswer` | User-role reminder after a successful text-only stop with no terminal workflow action. Blank disables it. |
+| `finalAnswer` | Orchestrator continuation after a clean text-only stop while the goal is active; worker reminder only after an empty final response. Blank disables it. |
 | `subagentReview` | Orchestrator-only user-role guidance after a handover, followed by attempt ID, stop reason, and handover as JSON. |
 
 Orchestrator request and plan markers expand in one pass when building the initial
 message. Inserted request and plan content is not recursively substituted. The plan
-format comes from `planTemplate` at the top of `source/agents/orchestrator.ts` and is
-saved in the run snapshot. Without a request marker, request JSON is appended as a
-fallback, including for empty guidance. Subagent markers likewise expand in one
+guidance comes from `planTemplate` at the top of `source/agents/orchestrator.ts`
+and is saved in the run snapshot. The default prompt relies on the seeded
+`get_goal` exchange rather than repeating the objective. Even empty guidance
+retains that exchange; there is no appended request-JSON fallback. Subagent markers likewise expand in one
 pass: the delegated assignment, original user request, saved plan at dispatch,
 and snapshotted handover format. With no saved plan, the runner supplies an empty
 plan string. Missing request or plan context for a referenced
@@ -204,13 +207,21 @@ prefill and not a user-role custom message. Pi persists it in JSONL and exports.
 It is labeled with provider `refainery` and model `firstReply`, has zero usage,
 and does not create a model-inference record. Later rounds do not seed it again.
 
-A final-answer reminder is sent only for `stopReason: stop`, with no error and
-no tool-call content. A confirmed `spawn_subagent` is a valid orchestrator yield,
-not a missing completion. There is at most one reminder per externally prompted
-round, sharing that round's timeout and the run's inference budget. No reminder
-is sent after errors, aborts, truncation, or a confirmed completion. If the agent
-still omits its workflow tool, normal interruption/recovery handling applies.
-Context-limit handback retains its separate, stricter path.
+Once per new orchestrator session, after optional firstReply text, the harness
+inserts an assistant `get_goal({})` call and matching actual result. The assistant
+message uses provider `refainery`, model `seeded-get-goal`, and zero usage; a
+`refainery-seeded-get-goal` custom entry records provenance. Native history and
+exports retain both messages. It is not a model inference. Later review turns
+do not reseed the goal, and workers have no synthetic goal call.
+
+Continuations/reminders require `stopReason: stop`, no error and no tool calls.
+A confirmed `spawn_agent` yields to a worker. `update_goal` leaves tools disabled
+and allows the final customer-facing summary. Without either action, a nonblank
+orchestrator `finalAnswer` keeps the active goal working within the configured
+phase timeout and run-wide inference limit. Workers get one reminder only after
+an empty response. No reminder follows provider errors, aborts or truncation.
+Context-limit handoff disables all tools and asks for a final response; the
+harness records its reason. No model-chosen stopReason is required.
 
 Each new run freezes the fully composed system instructions, original optional
 additions (`personalities[].personalityPrompts`), original harness templates

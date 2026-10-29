@@ -75,6 +75,13 @@ for (const role of ['orchestrator', 'subagent']) {
     await agent.prompt('Continue without compaction or an early handback.');
     assert.equal(requests.length, 1);
     assert.equal(requests[0].marker, 'preserved');
+    if (role === 'orchestrator') {
+      const call = requests[0].messages.find(m => m.role === 'assistant' && m.tool_calls?.some(c => c.function.name === 'get_goal'));
+      assert.ok(call, 'the real OpenRouter adapter preserves the seeded assistant tool call');
+      const result = requests[0].messages.find(m => m.role === 'tool' && m.tool_call_id === call.tool_calls[0].id);
+      assert.ok(result, 'the wire result has the matching normalized tool-call ID');
+      assert.match(JSON.stringify(result.content), /Output-limit regression/);
+    }
     for (const field of ['max_tokens', 'max_completion_tokens', 'max_output_tokens']) assert.equal(field in requests[0], false);
     assert.equal(agent.session.messages.at(-1).content[0].text, longReply);
     assert.equal(agent.session.sessionManager.getEntries().some(e => e.type === 'compaction'), false);
@@ -99,13 +106,13 @@ test('long tool arguments survive the real provider adapter and reach the workfl
       const payload = JSON.parse(init.body);
       assert.equal('max_tokens' in payload || 'max_completion_tokens' in payload, false);
       if (calls++ === 0) return completion({ role: 'assistant', tool_calls: [{ index: 0,
-        id: 'large-plan', type: 'function', function: { name: 'update_plan', arguments: JSON.stringify({ markdown }) } }] }, 'tool_calls');
+        id: 'large-plan', type: 'function', function: { name: 'update_plan', arguments: JSON.stringify({ explanation: markdown, plan: [] }) } }] }, 'tool_calls');
       return completion({ role: 'assistant', content: 'Plan saved.' });
     },
   });
   await agent.prompt('Save the plan.');
   assert.equal(calls, 2);
-  assert.equal(flow.readDocument(flow.state.plan), markdown);
+  assert.equal(flow.readDocument(flow.state.plan), '# Plan\n\n' + markdown);
 });
 
 async function startWorker(flow, agent) {
@@ -113,7 +120,7 @@ async function startWorker(flow, agent) {
   flow.state.orchestrator.sessionPath = 'sessions/orchestrator.jsonl';
   await flow.save();
   await flow.beginTurn();
-  await flow.action('orchestrator', 'orchestrator-probe', 'assignment', 'spawn_subagent', {
+  await flow.action('orchestrator', 'orchestrator-probe', 'assignment', 'spawn_agent', {
     personality: 'worker', model: 'default', title: 'Context test', assignment: 'Do useful work', rationale: 'Test handoff',
   });
   await flow.endTurn();
@@ -130,7 +137,7 @@ const usefulWork = 'Useful work progress. '.repeat(4500);
 const toolDelta = (name, args, content = '') => ({ role: 'assistant', content, tool_calls: [{ index: 0,
   id: `call-${name}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
 
-for (const initialStop of ['tool_calls', 'stop']) {
+for (const initialStop of ['tool_calls']) {
   test(`Pi threshold after ${initialStop} delivers one persisted instruction and a real worker handoff`, async t => {
     const { agent, flow, store, config } = await setup(t, 'subagent', { contextWindow: 32768, compactionReserveTokens: 4096 });
     await startWorker(flow, agent);
@@ -146,13 +153,14 @@ for (const initialStop of ['tool_calls', 'stop']) {
           ? { role: 'assistant', content: usefulWork }
           : toolDelta('skill_list', {}, usefulWork), initialStop, nearLimitUsage);
         assert.equal(requests.length, 2, 'no compaction/repeated handoff inference');
-        assert.deepEqual(payload.tools.map(tool => tool.function.name), ['finish_task']);
+        assert.deepEqual((payload.tools ?? []).map(tool => tool.function.name), []);
         assert(payload.messages.some(message => ['developer', 'system'].includes(message.role)
           && JSON.stringify(message.content).includes('You have filled your context window.')));
-        return completion(toolDelta('finish_task', { markdown: handover, stopReason: 'context-limit' }), 'tool_calls', nearLimitUsage);
+        return completion({ role: 'assistant', content: handover }, 'stop', nearLimitUsage);
       },
     });
-    await agent.prompt('Work until a handoff is needed.');
+    const reply = await agent.prompt('Work until a handoff is needed.');
+    await flow.handback(agent.sessionId, reply.text, reply.stopReason);
     assert.equal(requests.length, 2);
     const attempt = flow.state.tasks[0].attempts[0];
     assert.equal(attempt.stopReason, 'context-limit');
@@ -179,11 +187,12 @@ test('Pi handoff also works below the old 250K requirement and its default retai
     ...options, fetch: async () => {
       if (++calls === 1) return completion(toolDelta('skill_list', {}), 'tool_calls', usage);
       assert.equal(calls, 2);
-      assert.deepEqual(agent.session.getActiveToolNames(), ['finish_task']);
-      return completion(toolDelta('finish_task', { markdown: 'Small-model handoff', stopReason: 'context-limit' }), 'tool_calls', usage);
+      assert.deepEqual(agent.session.getActiveToolNames(), []);
+      return completion({ role: 'assistant', content: 'Small-model handoff' }, 'stop', usage);
     },
   });
-  await agent.prompt('Work.');
+  const reply = await agent.prompt('Work.');
+  await flow.handback(agent.sessionId, reply.text, reply.stopReason);
   assert.equal(flow.state.tasks[0].attempts[0].stopReason, 'context-limit');
   assert.equal(agent.session.sessionManager.getEntries().filter(e => e.customType === 'refainery-context-handback').length, 1);
 });
@@ -209,7 +218,7 @@ test('cancellation during the handoff does not retry or manufacture an accepted 
   assert.equal(entries.some(e => ['compaction', 'context_edit'].includes(e.type)), false);
 });
 
-test('handoff mode rejects the wrong stop reason without reissuing the reminder', async t => {
+test('handoff mode rejects tool calls without reissuing the reminder', async t => {
   const { agent, flow } = await setup(t, 'subagent', { contextWindow: 32768, compactionReserveTokens: 4096 });
   await startWorker(flow, agent);
   let calls = 0;
@@ -219,12 +228,12 @@ test('handoff mode rejects the wrong stop reason without reissuing the reminder'
     fetch: async () => {
       if (++calls === 1) return completion(toolDelta('skill_list', {}, usefulWork), 'tool_calls', nearLimitUsage);
       assert(calls <= 3);
-      const delta = toolDelta('finish_task', { markdown: 'Handoff', stopReason: calls === 2 ? 'success' : 'context-limit' });
-      delta.tool_calls[0].id += `-${calls}`;
-      return completion(delta, 'tool_calls', nearLimitUsage);
+      if (calls === 2) return completion(toolDelta('skill_list', {}), 'tool_calls', nearLimitUsage);
+      return completion({ role: 'assistant', content: 'Handoff' }, 'stop', nearLimitUsage);
     },
   });
-  await agent.prompt('Work.');
+  const reply = await agent.prompt('Work.');
+  await flow.handback(agent.sessionId, reply.text, reply.stopReason);
   assert.equal(calls, 3);
   assert.equal(flow.state.tasks[0].attempts[0].stopReason, 'context-limit');
   const entries = agent.session.sessionManager.getEntries();
@@ -232,7 +241,7 @@ test('handoff mode rejects the wrong stop reason without reissuing the reminder'
   assert.equal(entries.some(e => e.type === 'compaction'), false);
 });
 
-test('an already submitted handoff is not followed by another threshold reminder', async t => {
+test('a clean final handover is not followed by another threshold reminder', async t => {
   const { agent, flow } = await setup(t, 'subagent', { contextWindow: 32768, compactionReserveTokens: 4096 });
   await startWorker(flow, agent);
   const original = agent.session.agent.streamFunction;
@@ -240,11 +249,12 @@ test('an already submitted handoff is not followed by another threshold reminder
   agent.session.agent.streamFunction = (model, context, options) => original(model, context, {
     ...options, fetch: async () => {
       assert.equal(++calls, 1);
-      return completion(toolDelta('finish_task', { markdown: 'Done', stopReason: 'success' }, usefulWork), 'tool_calls', nearLimitUsage);
+      return completion({ role: 'assistant', content: usefulWork }, 'stop', nearLimitUsage);
     },
   });
-  await agent.prompt('Work.');
-  assert.equal(flow.state.tasks[0].attempts[0].stopReason, 'success');
+  const reply = await agent.prompt('Work.');
+  await flow.handback(agent.sessionId, reply.text, reply.stopReason);
+  assert.equal(flow.state.tasks[0].attempts[0].stopReason, 'final-response');
   assert.equal(agent.session.sessionManager.getEntries().some(e => e.type === 'compaction' || e.customType === 'refainery-context-handback'), false);
 });
 

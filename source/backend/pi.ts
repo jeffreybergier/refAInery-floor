@@ -18,6 +18,7 @@ import { workflowMessages, resolveAgentText } from "../agents/shared.ts";
 import { resolveModelLimits } from "./model-limits.ts";
 
 type Raw = Record<string, unknown>;
+type AgentMessage = AgentSession["messages"][number];
 export interface Inference {
   schemaVersion: 1; id: string; runId: string; sessionId: string; personalityId: string;
   revision: number; startedAt: string; endedAt: string | null; status: string;
@@ -46,6 +47,13 @@ export function observeProvider(record: Inference, event: unknown) {
 }
 
 export class ContextCapacityError extends Error {}
+
+/** Only a clean final response may become a handover or customer summary. */
+function finalText(message: AgentMessage | undefined): string | null {
+  if (message?.role !== "assistant" || message.stopReason !== "stop" || message.errorMessage ||
+      message.content.some(part => part.type === "toolCall")) return null;
+  return message.content.filter(part => part.type === "text").map(part => part.text).join("\n");
+}
 
 export class PiAdapter {
   private runtime!: ModelRuntime;
@@ -160,26 +168,28 @@ export class PiAdapter {
       noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
       systemPrompt: personality.instructions,
       extensionFactories: [
-        web.createWebSearchExtension(personality.availableTools, model),
+        // Faux has no provider-native web transport and must never contact live services.
+        web.createWebSearchExtension(this.scripted ? [] : personality.availableTools, model,
+          () => !contextHandback && this.workflow.state.pendingAction?.kind !== "finish"),
         skills.createSkillsExtension(Type, this.workflow.state.configuration.skills ?? [], personality.allowedSkills ?? []),
         workflow.createWorkflowExtension(Type, personality.availableTools,
           async (callId: string, name: string, args: Raw) => {
             if (this.fatal) throw new Error("Run halted");
-            if (contextHandback && name === "finish_task" && args.stopReason !== "context-limit") {
-              throw new Error(workflowMessages.contextStopReasonRequired);
-            }
-            return this.workflow.action(personality.role, sessionId, callId, name, args);
+            const result = await this.workflow.action(personality.role, sessionId, callId, name, args);
+            if (name === "update_goal") session.setActiveToolsByName([]);
+            return result;
           }, this.workflow.state.configuration.subagentIds),
         (pi: ExtensionAPI) => {
           pi.on("session_before_compact", (event) => {
             try {
-              if (event.reason === "manual" || this.fatal || contextHandback || yielded()) return { cancel: true };
+              if (event.reason === "manual" || this.fatal || contextHandback || yielded() ||
+                  (personality.role === "subagent" && finalText(session.messages.at(-1))?.trim())) return { cancel: true };
               // Latch once so the reserve can be used for handoff, not repeated
               // compaction notifications. Never prompt recursively in this hook.
               settingsManager.setCompactionEnabled(false);
               if (personality.role !== "subagent" || event.reason !== "threshold") {
                 contextFailure = new ContextCapacityError(personality.role === "orchestrator"
-                  ? "Orchestrator context threshold reached; no worker handoff tool is available."
+                  ? "Orchestrator context threshold reached; goal remains unfinished."
                   : "Provider context overflow reached before a safe worker handoff.");
                 this.fatal = true;
                 session.agent.abort();
@@ -188,7 +198,7 @@ export class PiAdapter {
                 session.sessionManager.appendCustomEntry("refainery-context-handback", {
                   reason: event.reason, tokensBefore: event.preparation.tokensBefore, ...this.limits,
                 });
-                session.setActiveToolsByName(["finish_task"]);
+                session.setActiveToolsByName([]);
                 // Pi persists system-role steering as application/developer
                 // instructions. Its provider adapter chooses developer/system
                 // wire roles; custom messages would instead become user text.
@@ -220,17 +230,29 @@ export class PiAdapter {
     // Add the seed to that first message batch so Pi persists it in order and
     // sends it as assistant history, not as a custom (user-role) message.
     const agentPrompt = session.agent.prompt.bind(session.agent);
-    let seedPending = !!firstReply.trim();
+    let seedPending = personality.role === "orchestrator" || !!firstReply.trim();
     session.agent.prompt = async (input, images?: ImageContent[]) => {
       if (seedPending && Array.isArray(input) && input.some((message) => message.role === "user")) {
-        seedPending = false;
-        await agentPrompt([...input, {
-          role: "assistant", content: [{ type: "text", text: firstReply }],
-          api: model.api, provider: "refainery", model: "firstReply",
-          stopReason: "stop", timestamp: Date.now(),
+        const seed: AgentMessage[] = [];
+        const metadata = {
+          api: model.api, provider: "refainery", timestamp: Date.now(),
           usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-        }]);
+        };
+        if (firstReply.trim()) seed.push({ ...metadata, role: "assistant", model: "firstReply",
+          content: [{ type: "text", text: firstReply }], stopReason: "stop" });
+        if (personality.role === "orchestrator") {
+          const callId = identity("seed-goal");
+          const goal = await this.workflow.action("orchestrator", sessionId, callId, "get_goal", {});
+          seed.push({ ...metadata, role: "assistant", model: "seeded-get-goal", stopReason: "toolUse",
+            content: [{ type: "toolCall", id: callId, name: "get_goal", arguments: {} }] },
+          { role: "toolResult", toolCallId: callId, toolName: "get_goal", isError: false,
+            content: [{ type: "text", text: JSON.stringify(goal) }],
+            details: { source: "harness-startup" }, timestamp: Date.now() });
+          manager.appendCustomEntry("refainery-seeded-get-goal", { callId, source: "harness-startup" });
+        }
+        seedPending = false;
+        await agentPrompt([...input, ...seed]);
       } else if (typeof input === "string") {
         await agentPrompt(input, images);
       } else {
@@ -250,12 +272,13 @@ export class PiAdapter {
     const oldBefore = session.agent.beforeToolCall;
     session.agent.beforeToolCall = async (context, signal) => {
       if (this.fatal || signal?.aborted) return { block: true, reason: "Run halted" };
-      const terminal = ["spawn_subagent", "finish_task", "finish_request"];
+      const terminal = ["spawn_agent", "update_goal"];
       const calls = context.assistantMessage.content.filter((c) => c.type === "toolCall");
       if (calls.some((c) => terminal.includes(c.name)) && calls.length !== 1) {
         return { block: true, reason: workflowMessages.terminalCallRequired };
       }
-      if (contextHandback && context.toolCall.name !== "finish_task") return { block: true, reason: workflowMessages.handbackRequired };
+      if (contextHandback) return { block: true, reason: workflowMessages.handbackRequired };
+      if (this.workflow.state.pendingAction?.kind === "finish") return { block: true, reason: workflowMessages.goalSummaryRequired };
       return oldBefore?.(context, signal);
     };
     let current: Inference | null = null;
@@ -325,11 +348,14 @@ export class PiAdapter {
         try {
           await session.prompt(prompt);
           if (!this.fatal && finalAnswer.trim()) {
-            const last = session.messages.at(-1);
-            if (!yielded() && last?.role === "assistant" && last.stopReason === "stop" &&
-                !last.errorMessage && !last.content.some((part) => part.type === "toolCall")) {
-              // One reminder per externally prompted round, within the same
-              // timer/inference budget. Never retry provider errors or tool calls.
+            if (personality.role === "orchestrator") {
+              // A text-only stop is not goal completion. Continue while active,
+              // preserving the configured timer/inference budget and errors.
+              while (!this.fatal && !yielded() && finalText(session.messages.at(-1)) !== null) {
+                await session.prompt(finalAnswer);
+              }
+            } else if (finalText(session.messages.at(-1))?.trim() === "") {
+              // Workers need no completion ceremony; only retry an empty reply.
               await session.prompt(finalAnswer);
             }
           }
@@ -339,6 +365,8 @@ export class PiAdapter {
           if (last?.role === "assistant" && ["error", "aborted", "length"].includes(last.stopReason)) {
             throw new Error("Pi turn did not finish successfully", { cause: last.errorMessage });
           }
+          return { text: finalText(session.messages.at(-1)),
+            stopReason: contextHandback ? "context-limit" as const : "final-response" as const };
         } finally {
           if (timer !== undefined) clearTimeout(timer);
           if (!this.fatal) await this.persist(session);

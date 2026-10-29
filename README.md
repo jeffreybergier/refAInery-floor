@@ -120,7 +120,7 @@ Add `test/scenarios/<name>.json` in the config repository, then pass its name:
       "agent": "orchestrator",
       "text": "I will save a plan.",
       "tool": "update_plan",
-      "arguments": {"markdown": "# Plan\nDescribe the assignment."}
+      "arguments": {"plan": [{"step": "Implement and verify the goal", "status": "pending"}]}
     }
   ]
 }
@@ -162,6 +162,50 @@ Boot and run preflight reject malformed skills, missing allowed files, unknown
 or role-forbidden tools, and missing required workflow tools. See the config
 repository's README for the file format and examples.
 
+## Goals and agent tools
+
+Intake creates an immutable objective from the user's original prompt. New runs
+use goal protocol `refainery-tools-v7`; no model-facing `create_goal` is needed.
+
+| Role | Default tools |
+| --- | --- |
+| Orchestrator | `get_goal`, `update_goal`, `update_plan`, `spawn_agent`, `read`, `skill_list`, `skill_read`, `web_search`, `web_fetch` |
+| Implementer / tester | `get_goal`, `read`, `write`, `edit`, `bash`, `skill_list`, `skill_read`, `web_search`, `web_fetch` |
+
+Before its first inference, the orchestrator receives a harness-seeded assistant
+`get_goal({})` call and its matching real goal-store result. Both persist in native
+Pi JSONL. The exchange is labeled `refainery` / `seeded-get-goal`, with zero model
+usage and a `refainery-seeded-get-goal` provenance entry. It is not an inference
+call or a fake provider response. Later review rounds do not repeat the seed;
+`get_goal` remains available to read current state. Workers receive the original
+goal in their assignment context and may also call `get_goal`.
+
+Workers return ordinary final responses as handovers: there is no `finish_task`.
+The harness records `final-response` or `context-limit`, publishes the session,
+and returns control for review. Stopping is not independent verification.
+The orchestrator updates the goal with `update_goal({"status":"complete"})`,
+`blocked`, or `paused`, then provides a final customer-facing summary. There is
+no `finish_request`. An active goal continues after text-only stops; existing
+runtime limits and cancellation still apply. Completion checking is prompt
+instructions, not a separate audit subsystem or an enforced test gate.
+
+`blocked` and `paused` stop execution without success and block fresh intake until
+explicit recovery or archiving. Pausing only at the user's request is an agent
+instruction, not a natural-language authorization checker. No resume/answer API
+is introduced. Provider errors, cancellation, missing summaries and persistence
+failures remain interruptions, not goal completion.
+
+`update_plan` accepts `{plan: [{step, status}], explanation?}` with step statuses
+`pending`, `in_progress`, and `completed`; at most one may be `in_progress`.
+Revisions are rendered as immutable Markdown journal documents. `spawn_agent`
+keeps refAInery's personality/model/title/assignment/rationale arguments and
+sequential handover behavior; it is not the full Codex multi-agent API.
+Provider-native web capabilities are enabled for production, omitted for the
+offline faux transport, and disabled while generating final handovers/summaries.
+
+Historical runs retain their old tools, outcomes and snapshots without migration.
+Request IDs and workspace paths are unchanged. See [workflow details](docs/supervised-milestone.md).
+
 ## Agent roles and personalities
 
 The harness owns the fundamental orchestrator and subagent contracts. Review
@@ -173,24 +217,25 @@ live in `source/backend/workflow.ts`.
 
 Each role has editable `instructions`, `firstPrompt`, `firstReply`, and
 `finalAnswer` slots; the orchestrator also has `subagentReview`. `firstReply`
-seeds assistant-role history once. A nonblank `finalAnswer` enables one bounded
-reminder for a text-only stop without a terminal workflow action. Marker-only
-slots are authoring placeholders; request/assignment/handover data is still supplied.
+seeds optional assistant-role text once, before the mandatory orchestrator goal
+exchange. A nonblank orchestrator `finalAnswer` continues an active goal after a
+clean text-only stop. For workers it supplies one reminder only for an empty
+final response. Neither path retries provider failures.
 
 The orchestrator's `instructions` supports `{{ AVAILABLE_SUBAGENTS }}`, expanded
 at configuration loading to the exact IDs in the frozen subagent allowlist. This
-makes valid `spawn_subagent` personality values explicit in its system prompt;
+makes valid `spawn_agent` personality values explicit in its system prompt;
 the tool schema and backend still enforce the same choices.
 
-The orchestrator's `firstPrompt` supports `{{ REQUEST }}` for the literal request
-and `{{ PLAN_TEMPLATE }}` for the editable `planTemplate` constant at the top of
-`source/agents/orchestrator.ts`. Expansion is single-pass: markers inside inserted
-request/template text stay literal. If `{{ REQUEST }}` is omitted, request JSON is
-still appended so blank or older templates cannot lose the task. The plan template
-is retained in each run's agent-text snapshot.
+The orchestrator's `firstPrompt` supports `{{ GOAL }}` for the literal objective
+and `{{ PLAN_TEMPLATE }}` for editable structured-plan guidance. The default
+prompt relies on the seeded goal result rather than repeating the objective.
+Even a blank prompt retains that exchange. Expansion is single-pass; inserted
+text stays literal. `{{ REQUEST }}` remains a compatibility alias for custom
+templates. The plan guidance is retained in each run's agent-text snapshot.
 
 The subagent's `firstPrompt` supports `{{ ASSIGNMENT }}` (the orchestrator's
-delegated task), `{{ REQUEST }}` (the original user request), `{{ PLAN }}` (the
+delegated task), `{{ GOAL }}` (the original objective; `{{ REQUEST }}` is an alias), `{{ PLAN }}` (the
 saved plan at dispatch), and `{{ HANDOVER_TEMPLATE }}` (the snapshotted
 `subagentText.handover` format). These also expand in one pass. Without an
 assignment marker, assignment JSON is appended as a fallback. These data markers
@@ -299,19 +344,20 @@ frozen in the run's model snapshot, so edits apply to new runs only.
 Pi detects when its context accounting exceeds `contextWindow - reserve`:
 with the production settings above, **above 245,760 tokens**. Detection is
 intentionally enabled, but refAInery **always cancels actual compaction**. For a
-worker, the threshold hook records one notification, limits its tools to
-`finish_task`, and queues the existing `contextHandback` text unchanged as an
+worker, the threshold hook records one notification, disables its tools
+(including provider-native web capabilities), and queues `contextHandback` as an
 application instruction. Pi stores it as a system-role message; its provider
 adapter maps instructions to the supported system/developer wire role, not a
-user message. The worker must submit its handover with `stopReason:
-"context-limit"`; normal persistence and orchestrator review then proceed.
+user message. The worker returns a final-response handover; the harness records
+`context-limit` itself. Normal persistence and orchestrator review then proceed.
+An already finished nonempty handover does not trigger another handoff.
 
 The notification is latched for that worker, preventing repeated compaction
 attempts while it uses the reserve to finish. No history is summarized, omitted,
 or replaced. Manual compaction is also cancelled. Actual provider errors are
 preserved without overflow-compaction/replay. A large turn can still exhaust
 provider capacity before handoff; the reserve is headroom, not a guarantee.
-The orchestrator has no `finish_task`: its threshold is an explicit interruption,
+The orchestrator's threshold is an explicit interruption,
 not a fabricated worker handover. Its context exhaustion is recorded for review.
 
 ### Archive a stopped run

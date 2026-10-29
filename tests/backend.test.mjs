@@ -38,6 +38,7 @@ async function nativeSession(flow, record) {
   await flow.recordSession({ path: record.sessionPath, sessionId: record.sessionId, bytes: Buffer.byteLength(content), sha256: digest(content), leafId: 'first', entries: 1 });
 }
 const action=(f,id,name,args)=>f.action('orchestrator','session-orchestrator',id,name,args);
+const plan = explanation => ({ explanation, plan: [] });
 const assignment={personality:'worker',model:'default',title:'Small task',assignment:'Do it',rationale:'Next step'};
 
 test('immutable atomic records and exclusive writer lock',async(t)=>{
@@ -59,14 +60,14 @@ test('role/session authority, idempotent calls and optional plan revision histor
   const {flow,store}=await planning(t);
   await assert.rejects(flow.action('orchestrator','wrong','p','update_plan',{markdown:'plan'}),/planning/);
   await assert.rejects(flow.action('subagent','worker','p','update_plan',{markdown:'plan'}),/authorized/);
-  const saved=await action(flow,'p','update_plan',{markdown:'# Plan\nFirst'});
-  assert.deepEqual(await action(flow,'p','update_plan',{markdown:'# Plan\nFirst'}),saved);
-  await assert.rejects(action(flow,'p','update_plan',{markdown:'changed'}),/reused/);
+  const saved=await action(flow,'p','update_plan',plan('First'));
+  assert.deepEqual(await action(flow,'p','update_plan',plan('First')),saved);
+  await assert.rejects(action(flow,'p','update_plan',plan('changed')),/reused/);
   assert.equal(flow.state.plans.length,1);
-  await action(flow,'p2','update_plan',{markdown:'# Plan\nSecond'});
-  assert.equal(flow.readDocument('plans/000001.md'),'# Plan\nFirst');
+  await action(flow,'p2','update_plan',plan('Second'));
+  assert.equal(flow.readDocument('plans/000001.md'),'# Plan\n\nFirst');
   assert.deepEqual(await names(store.path(flow.prefix, 'plans')), []);
-  await action(flow,'a','spawn_subagent',assignment);
+  await action(flow,'a','spawn_agent',assignment);
   assert.equal(flow.state.pendingAction.kind,'assign');
   await assert.rejects(action(flow,'late','update_plan',{markdown:'late'}),/planning/);
 });
@@ -74,26 +75,27 @@ test('role/session authority, idempotent calls and optional plan revision histor
 test('write failure poisons workflow and prevents later actions',async(t)=>{
   const {flow,store}=await planning(t);
   flow.journal.append=async()=>{throw Error('simulated disk failure')};
-  await assert.rejects(action(flow,'p','update_plan',{markdown:'plan'}));
-  await assert.rejects(action(flow,'a','spawn_subagent',assignment),/degraded/);
+  await assert.rejects(action(flow,'p','update_plan',plan('plan')));
+  await assert.rejects(action(flow,'a','spawn_agent',assignment),/degraded/);
 });
 
-async function handback(t, stopReason = 'success', { plan = true, markdown = handover } = {}) {
+async function handback(t, stopReason = 'final-response', { plan: withPlan = true, markdown = handover } = {}) {
   const context=await planning(t);const {flow,store}=context;
-  if (plan) await action(flow,'plan1','update_plan',{markdown:'# Initial plan'});
-  await action(flow,'assign','spawn_subagent',assignment);await flow.endTurn();
+  if (withPlan) await action(flow,'plan1','update_plan',plan('Initial plan'));
+  await action(flow,'assign','spawn_agent',assignment);await flow.endTurn();
   flow.state.pendingAction=null;flow.state.phase='executing';
   flow.state.tasks[0].attempts.push({id:'attempt-one',title:'Small task',number:1,model:'default',personality:'worker',
     sessionId:'session-worker',sessionPath:'sessions/worker.jsonl',status:'running',startedAt:now(),endedAt:null,
     handover:null,transcript:notDue(),stopReason:null,review:'not-submitted',reviewedAt:null,retryReason:null,planRevision:flow.state.plan});
   await flow.save();
   await nativeSession(flow, flow.state.tasks[0].attempts[0]);
-  await assert.rejects(flow.action('subagent','wrong','h','finish_task',{markdown:handover,stopReason}));
-  await assert.rejects(flow.action('subagent','session-worker','bad','finish_task',{markdown:'',stopReason}));
-  await assert.rejects(flow.action('subagent','session-worker','legacy','submit_handover',{markdown:handover,stopReason}),/authorized/);
-  await assert.rejects(flow.action('subagent','session-worker','invalid','finish_task',{markdown:handover,stopReason:'completed'}),/stop reason/);
-  await assert.rejects(flow.action('subagent','session-worker','scope','finish_request',{outcome:'success',summary:'done',rationale:'done'}),/authorized/);
-  await flow.action('subagent','session-worker','h','finish_task',{markdown,stopReason});
+  assert.equal((await flow.action('subagent', 'session-worker', 'goal', 'get_goal', {})).objective, flow.state.goal.objective);
+  await assert.rejects(flow.handback('wrong', handover, stopReason));
+  await assert.rejects(flow.handback('session-worker', '', stopReason));
+  await assert.rejects(flow.action('subagent','session-worker','legacy','finish_task',{markdown:handover,stopReason}),/authorized/);
+  await assert.rejects(flow.handback('session-worker', handover, 'completed'), /handback/);
+  await assert.rejects(flow.action('subagent','session-worker','scope','update_goal',{status:'complete'}),/authorized/);
+  await flow.handback('session-worker', markdown, stopReason);
   assert.equal(flow.state.phase,'stopping-worker');
   const a=flow.state.tasks[0].attempts[0];a.endedAt=now();a.status='completed';
   a.transcript={state:'pending',path:null,error:null};await flow.save();
@@ -105,11 +107,11 @@ async function handback(t, stopReason = 'success', { plan = true, markdown = han
 test('handover -> new plan -> decision uses real saved documents and no acceptance fiction',async(t)=>{
   const {flow,store}=await handback(t);
   await flow.beginTurn();
-  await action(flow,'plan2','update_plan',{markdown:'# Final plan\nDone'});
-  await action(flow,'finish','finish_request',{outcome:'success',summary:'done',rationale:'checked'});await flow.endTurn();
+  await action(flow,'plan2','update_plan',plan('Done'));
+  await action(flow,'finish','update_goal',{status:'complete'});await flow.endTurn();
   assert.equal(flow.state.tasks[0].attempts[0].review,'decided');
   flow.state.orchestrator.transcript={state:'saved',path:'sessions/orchestrator.jsonl',error:null};
-  await flow.finishRequest();
+  await flow.finishGoal('done');
   assert.equal(flow.state.status,'completed');
   assert.ok(flow.state.endedAt);
   const data=await loadProduction(store), view=workflowPresentation(data);
@@ -120,7 +122,7 @@ test('handover -> new plan -> decision uses real saved documents and no acceptan
 
 test('workers can start without a plan and submit arbitrary nonempty handover Markdown', async t => {
   const markdown = 'Completed the task. Checked the output.';
-  const { flow, store } = await handback(t, 'success', { plan: false, markdown });
+  const { flow, store } = await handback(t, 'final-response', { plan: false, markdown });
   assert.equal(flow.state.plan, null);
   assert.deepEqual(flow.state.plans, []);
   assert.equal(flow.state.tasks[0].attempts[0].planRevision, null);
@@ -135,10 +137,10 @@ test('workers can start without a plan and submit arbitrary nonempty handover Ma
 
 for (const plan of [false, true]) {
   test(`another worker can be assigned after handover without updating the ${plan ? 'existing' : 'absent'} plan`, async t => {
-    const { flow, store } = await handback(t, 'success', { plan });
+    const { flow, store } = await handback(t, 'final-response', { plan });
     await flow.beginTurn();
-    const receipt = await action(flow, 'verify', 'spawn_subagent', { ...assignment, title: 'Verify previous work' });
-    assert.deepEqual(await action(flow, 'verify', 'spawn_subagent', { ...assignment, title: 'Verify previous work' }), receipt);
+    const receipt = await action(flow, 'verify', 'spawn_agent', { ...assignment, title: 'Verify previous work' });
+    assert.deepEqual(await action(flow, 'verify', 'spawn_agent', { ...assignment, title: 'Verify previous work' }), receipt);
     assert.equal(flow.state.tasks.length, 2);
     assert.equal(flow.state.tasks[0].attempts[0].review, 'decided');
     assert.equal(flow.state.pendingAction.kind, 'assign');
@@ -152,16 +154,17 @@ test('historical tool-catalog checkpoints remain readable', async (t) => {
   const { flow } = await handback(t);
   const old = structuredClone(flow.state);
   old.configuration.toolCatalogVersion = 'refainery-tools-v1';
+  delete old.goal;
   old.tasks[0].attempts[0].stopReason = 'completed';
   for (const decision of old.decisions) decision.action = 'assign_subagent';
   for (const receipt of Object.values(old.receipts)) {
-    if (receipt.action === 'spawn_subagent') receipt.action = 'assign_subagent';
+    if (receipt.action === 'spawn_agent') receipt.action = 'assign_subagent';
     if (receipt.action === 'finish_task') receipt.action = 'submit_handover';
   }
   assert.doesNotThrow(() => validateCheckpoint(old));
 });
 
-for (const stopReason of ['failure', 'context-limit']) {
+for (const stopReason of ['final-response', 'context-limit']) {
   test(`worker ${stopReason} hands back without finishing the request`, async (t) => {
     const { flow, store } = await handback(t, stopReason);
     assert.equal(flow.state.tasks[0].attempts[0].stopReason, stopReason);
@@ -171,32 +174,33 @@ for (const stopReason of ['failure', 'context-limit']) {
   });
 }
 
-for (const outcome of ['success', 'failure', 'question']) {
+for (const outcome of ['complete', 'blocked', 'paused']) {
   for (const afterWorker of [false, true]) {
     test(`${outcome} ${afterWorker ? 'after review' : 'before dispatch'} is persisted honestly`, async (t) => {
       const { flow, store } = await (afterWorker ? handback(t) : planning(t));
       if (afterWorker) await flow.beginTurn();
-      const args = { outcome, summary: 'Which target should be used?', rationale: 'Essential target missing.' };
-      await assert.rejects(action(flow, 'old', 'finish_run', args), /authorized/);
-      await assert.rejects(action(flow, 'bad', 'finish_request', { ...args, outcome: 'completed' }), /outcome/);
-      const receipt = await action(flow, 'finish', 'finish_request', args);
-      assert.deepEqual(await action(flow, 'finish', 'finish_request', args), receipt);
-      await assert.rejects(flow.finishRequest(), /durable/);
+      const args = { status: outcome }, summary = 'Results and remaining work.';
+      await assert.rejects(action(flow, 'old', 'finish_request', args), /authorized/);
+      await assert.rejects(action(flow, 'bad', 'update_goal', { status: 'completed' }), /status/);
+      const receipt = await action(flow, 'finish', 'update_goal', args);
+      assert.deepEqual(await action(flow, 'finish', 'update_goal', args), receipt);
+      await assert.rejects(flow.finishGoal(summary), /durable/);
       await flow.endTurn();
-      await assert.rejects(flow.finishRequest(), /durable/);
+      await assert.rejects(flow.finishGoal(summary), /durable/);
       flow.state.orchestrator.transcript = { state: 'saved', path: 'sessions/orchestrator.jsonl', error: null };
-      await flow.finishRequest();
+      await flow.finishGoal(summary);
       const saved = (await loadProduction(store)).runs[0].checkpoints.at(-1);
-      assert.equal(saved.resultSummary, args.summary);
+      assert.equal(saved.resultSummary, summary);
       assert.equal(saved.pendingAction, null);
-      assert.equal(saved.status, { success: 'completed', failure: 'failed', question: 'waiting-for-user' }[outcome]);
+      assert.equal(saved.status, { complete: 'completed', blocked: 'blocked', paused: 'paused' }[outcome]);
+      assert.equal(saved.goal.status, outcome);
       assert.equal(saved.plans.length, afterWorker ? 1 : 0);
       assert.equal(saved.decisions.at(-1).plan, afterWorker ? saved.plan : null);
-      assert.equal(saved.phase, outcome === 'question' ? 'waiting-for-user' : 'ended');
-      assert.equal(saved.endedAt === null, outcome === 'question');
+      assert.equal(saved.phase, outcome === 'complete' ? 'ended' : 'waiting-for-user');
+      assert.equal(saved.endedAt === null, outcome !== 'complete');
       assert.equal(saved.tasks.length, afterWorker ? 1 : 0);
       assert.equal(workflowPresentation(await loadProduction(store)).runs[0].status, saved.status);
-      if (outcome === 'question') {
+      if (outcome !== 'complete') {
         await assert.rejects(queuedRequests(store), /recovery/);
         for (const change of [
           { endedAt: now() }, { resultSummary: null }, { phase: 'ended' },
@@ -325,7 +329,7 @@ test('SDK integration explicitly registers workflow tools without ambient defaul
   const adapter=new PiAdapter(store,flow,registry,'requested-alias','not-a-real-key',workspace,0);
   await adapter.initialize();const agent=await adapter.create(personality);t.after(()=>agent.session.dispose());
   assert.deepEqual(agent.session.getActiveToolNames(),['update_plan']);
-  for (const name of ['spawn_subagent', 'finish_task', 'finish_request']) {
+  for (const name of ['spawn_agent', 'update_goal']) {
     const toolCall = { type: 'toolCall', id: 'terminal', name, arguments: {} };
     const blocked = await agent.session.agent.beforeToolCall({ toolCall,
       assistantMessage: { content: [toolCall, { type: 'toolCall', id: 'plan', name: 'update_plan', arguments: {} }] },
@@ -337,6 +341,51 @@ test('SDK integration explicitly registers workflow tools without ambient defaul
   adapter.fatal = true; // Zero now means unlimited; halt explicitly to stay offline.
   await assert.rejects(agent.session.agent.streamFunction(agent.session.model,{messages:[]}),/Run halted/);
   assert.deepEqual(await names(store.path(flow.prefix,'inferences')),[]);
+});
+
+test('goal reads preserve the exact objective, enforce identity, and do not create checkpoints', async t => {
+  const { flow, request } = await planning(t);
+  const number = flow.state.number;
+  const goal = await action(flow, 'read-goal', 'get_goal', {});
+  assert.deepEqual(goal, { objective: request.prompt, status: 'active' });
+  goal.objective = 'Not the original';
+  assert.equal(flow.state.goal.objective, request.prompt);
+  assert.equal(flow.state.number, number);
+  await assert.rejects(flow.action('orchestrator', 'wrong', 'g', 'get_goal', {}), /authorized/);
+  await assert.rejects(flow.action('subagent', 'wrong', 'g', 'get_goal', {}), /authorized/);
+  await assert.rejects(action(flow, 'g', 'get_goal', { status: 'complete' }), /no arguments/);
+  await assert.rejects(action(flow, 'create', 'create_goal', { objective: 'Replacement' }), /authorized/);
+  await action(flow, 'complete', 'update_goal', { status: 'complete' });
+  assert.equal((await action(flow, 'reread', 'get_goal', {})).status, 'complete');
+  assert.equal(flow.state.status, 'running');
+  await assert.rejects(action(flow, 'late', 'spawn_agent', assignment), /planning/);
+  const changed = structuredClone(flow.state); changed.number++;
+  changed.goal.objective = 'Narrower goal';
+  assert.throws(() => validateCheckpoint(changed, flow.state), /goal history/);
+});
+
+test('workers may read the goal during execution but cannot update it or the plan', async t => {
+  const { flow } = await handback(t);
+  const attempt = flow.state.tasks[0].attempts[0];
+  // A disposed worker cannot use get_goal after its execution ended.
+  await assert.rejects(flow.action('subagent', attempt.sessionId, 'stale', 'get_goal', {}), /authorized/);
+  for (const name of ['update_goal', 'update_plan', 'spawn_agent', 'finish_task']) {
+    await assert.rejects(flow.action('subagent', attempt.sessionId, name, name, {}), /authorized/);
+  }
+});
+
+test('structured plans reject malformed steps and multiple in-progress steps without saving', async t => {
+  const { flow } = await planning(t);
+  const number = flow.state.number;
+  for (const args of [{ markdown: '# Old plan' }, { plan: [null] }, { plan: [{ step: '', status: 'pending' }] },
+    { plan: [{ step: 'X', status: 'complete' }] }, { plan: [], unknown: true },
+    { plan: ['X', 'Y'].map(step => ({ step, status: 'in_progress' })) }]) {
+    await assert.rejects(action(flow, 'bad-plan', 'update_plan', args));
+  }
+  assert.equal(flow.state.number, number);
+  assert.equal(flow.state.plans.length, 0);
+  await action(flow, 'valid-plan', 'update_plan', { plan: [{ step: 'Verify builds', status: 'in_progress' }] });
+  assert.match(flow.readDocument(flow.state.plan), /in_progress.*Verify builds/);
 });
 
 test('actual identity comes only from provider data; usage/cost are allowlisted',()=>{

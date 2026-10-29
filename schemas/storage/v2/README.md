@@ -48,6 +48,36 @@ The API's `checkpoints` array contains only the current projection; `history`
 contains small checkpoint summaries. The reader rebuilds both from the journal.
 This compatibility of presentation shapes is not storage migration.
 
+## Goal protocol compatibility
+
+New runs freeze `toolCatalogVersion: refainery-tools-v7` and require a `goal`
+object in control state: `{objective, status}`. Intake copies the original
+request prompt exactly; validation forbids changing the objective or reverting
+a terminal goal status. Status begins `active` and may become `complete`,
+`blocked`, or `paused`. Request records, IDs, and workspace paths are unchanged.
+
+`update_goal` persists the status decision before the final customer response.
+The run is not completed until that summary and native session are durable.
+A later provider/publication error can therefore leave a decided goal inside an
+interrupted run; the run boundary is authoritative for successful finalization.
+Blocked/paused runs use their explicit status with phase `waiting-for-user` and
+no end timestamp; they remain unfinished and block intake until recovery/archive.
+
+Workers hand back clean nonempty final responses, not completion tool calls.
+Their stop reason is harness-owned `final-response` or `context-limit`, while
+review state remains independent. Plans use structured tool arguments rendered
+as Markdown revisions. Handover/summary capture adds no 64-KiB output ceiling.
+
+The initial orchestrator goal call/result pair is persisted native history with
+provider `refainery`, model `seeded-get-goal`, zero usage, and a provenance custom
+entry. It reads actual goal state without producing an inference or mutation
+receipt. Original history remains intact and the seed is not repeated on review.
+
+Earlier v2 catalog versions can omit `goal` and retain their original tool names,
+stop reasons, request outcomes and snapshots. The reader does not execute those
+old extensions or rewrite them into the new protocol. New execution rejects old
+tool names; no migration or automatic replay is introduced.
+
 ## Archive metadata
 
 The optional `runs/<run-id>/metadata.json` is operator-owned metadata, separate

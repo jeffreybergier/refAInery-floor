@@ -24,7 +24,7 @@ async function setup(t) {
   const workspace = store.path('workspaces', flow.state.requestId); await mkdir(workspace, { recursive: true });
   let modelCalls = 0;
   const responses = [
-    fauxAssistantMessage([fauxText('Saving the plan.'), fauxToolCall('update_plan', { markdown: '# Live plan' }, { id: 'plan-probe' })], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxText('Saving the plan.'), fauxToolCall('update_plan', { explanation: 'Live plan', plan: [] }, { id: 'plan-probe' })], { stopReason: 'toolUse' }),
     fauxAssistantMessage([fauxText('Finished the second turn.')], { stopReason: 'stop' }),
   ];
   const scripted = { bind(faux) { faux.setResponses(responses.map(message => () => { modelCalls++; return message; })); } };
@@ -58,7 +58,7 @@ test('real Pi turn publication is awaited and readable while the overall prompt 
     assert.equal(saved.state.status, 'running'); assert.equal(saved.state.orchestrator.transcript.state, 'not-due');
     const transcript = await readSession(store, flow.prefix, saved.sessions[0]);
     assert(transcript.entries.some(e => e.message?.role === 'toolResult' && e.message.toolName === 'update_plan'));
-    assert.equal(saved.documents[0].text, '# Live plan');
+    assert.equal(saved.documents[0].text, '# Plan\n\nLive plan');
     assert.equal(saved.inferences[0].revision, 2);
     assert(!transcript.entries.some(e => e.message?.content?.some?.(b => b.text === 'Finished the second turn.')));
   } finally { gate.resolve(); await prompt; }
@@ -87,8 +87,8 @@ test('inference result persistence failure prevents the requested workflow tool 
 test('checkpoint Git publication failure poisons the workflow before a subsequent dispatch', async t => {
   const { flow } = await setup(t);
   flow.publishCheckpoint = async () => { throw new Error('injected Git failure'); };
-  await assert.rejects(flow.action('orchestrator', flow.state.orchestrator.sessionId, 'plan', 'update_plan', { markdown: '# Plan' }), /Git failure/);
-  await assert.rejects(flow.action('orchestrator', flow.state.orchestrator.sessionId, 'assign', 'spawn_subagent', {
+  await assert.rejects(flow.action('orchestrator', flow.state.orchestrator.sessionId, 'plan', 'update_plan', { explanation: 'Plan', plan: [] }), /Git failure/);
+  await assert.rejects(flow.action('orchestrator', flow.state.orchestrator.sessionId, 'assign', 'spawn_agent', {
     personality: 'worker', model: 'default', title: 'Task', assignment: 'Task', rationale: 'Proceed',
   }), /degraded/);
 });

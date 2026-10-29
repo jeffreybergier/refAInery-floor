@@ -17,11 +17,17 @@ export interface Attempt extends Execution {
   handover: string | null; transcript: TranscriptState; stopReason: string | null;
   review: string; reviewedAt: string | null; retryReason: null; planRevision: string | null;
 }
+export interface Goal {
+  objective: string;
+  status: "active" | "complete" | "blocked" | "paused";
+}
 /** Materialized control state, not a file. Configuration is frozen only once. */
 export interface Checkpoint {
   schemaVersion: 2; runId: string; requestId: string; number: number; savedAt: string;
   status: string; phase: string; startedAt: string; endedAt: string | null;
   configuration: Configuration & { id: string; models: { id: string; provider: string; modelId: string; contextWindow: number; compactionReserveTokens?: number }[]; orchestratorModel: string };
+  /** Absent only in historical runs predating the goal protocol. */
+  goal?: Goal;
   plan: string | null; plans: { path: string; turnId: string; at: string }[];
   orchestrator: { sessionId: string; sessionPath: string; transcript: TranscriptState; turns: Execution[] };
   tasks: { id: string; title: string; model: string; personality?: string; assignment: string; attempts: Attempt[] }[];
@@ -50,6 +56,7 @@ export class Workflow {
     const at = now();
     this.state = { schemaVersion: 2, runId, requestId: request.id, number: 0, savedAt: at,
       status: "running", phase: "created", startedAt: at, endedAt: null, configuration,
+      goal: { objective: request.prompt, status: "active" },
       plan: null, plans: [], orchestrator: { sessionId: "", sessionPath: "", transcript: notDue(), turns: [] },
       tasks: [], decisions: [], receipts: {}, pendingAction: null, failure: null, resultSummary: null };
     this.journal = new Journal(store, this.prefix);
@@ -84,7 +91,7 @@ export class Workflow {
   async recordInference(record: Inference) { await this.journal.append("inference", record); }
   async document(path: string, text: string) {
     if (!markdownPath(path) || this.documents.has(path)) throw new Error("Invalid or duplicate document");
-    const content = requireText(text);
+    const content = requireText(text, Number.MAX_SAFE_INTEGER);
     try { await this.journal.append("document", { path, text: content }); }
     catch (error) { this.poisoned = true; throw error; }
     this.documents.set(path, text);
@@ -98,7 +105,7 @@ export class Workflow {
     if (this.state.status !== "running") throw new Error("Run is not active");
     if (this.state.pendingAction) throw new Error("Unconsumed action");
     this.state.phase = "planning";
-    this.state.orchestrator.turns.push({ id: identity("turn"), title: this.state.tasks.length ? "Review handover" : "Plan request",
+    this.state.orchestrator.turns.push({ id: identity("turn"), title: this.state.tasks.length ? "Review handover" : "Plan goal",
       status: "running", startedAt: now(), endedAt: null });
     await this.save();
   }
@@ -107,24 +114,47 @@ export class Workflow {
     turn.endedAt = now(); turn.status = "completed";
     await this.save();
   }
-  async finishRequest() {
+  async finishGoal(summary: string) {
     const decision = this.state.pendingAction;
     if (this.state.status !== "running" || decision?.kind !== "finish" ||
         this.state.orchestrator.turns.at(-1)?.endedAt == null || this.state.orchestrator.transcript.state !== "saved") {
-      throw new Error("Request outcome is not durable");
+      throw new Error("Goal outcome is not durable");
     }
-    const statuses: Record<string, string> = { success: "completed", failure: "failed", question: "waiting-for-user" };
+    const statuses: Record<string, string> = { complete: "completed", blocked: "blocked", paused: "paused" };
     const status = statuses[decision.outcome ?? ""];
     if (!status) throw new Error("Invalid outcome");
+    this.state.resultSummary = requireText(summary, Number.MAX_SAFE_INTEGER);
     this.state.status = status;
-    this.state.resultSummary = decision.summary!;
-    this.state.phase = status === "waiting-for-user" ? "waiting-for-user" : "ended";
-    this.state.endedAt = status === "waiting-for-user" ? null : now();
+    this.state.phase = status === "completed" ? "ended" : "waiting-for-user";
+    this.state.endedAt = status === "completed" ? now() : null;
     this.state.pendingAction = null;
+    await this.save();
+  }
+  /** Capture a settled worker response; never exposed as a model-callable tool. */
+  async handback(sessionId: string, markdown: string, reason: "final-response" | "context-limit") {
+    if (this.poisoned) throw new Error("Storage degraded");
+    const attempt = this.state.tasks.at(-1)?.attempts.at(-1);
+    if (this.state.status !== "running" || this.state.phase !== "executing" ||
+        !attempt || attempt.sessionId !== sessionId || attempt.handover ||
+        !["final-response", "context-limit"].includes(reason)) throw new Error("Invalid worker handback");
+    const path = `handovers/${attempt.id}.md`;
+    await this.document(path, requireText(markdown, Number.MAX_SAFE_INTEGER));
+    attempt.handover = path;
+    attempt.stopReason = reason;
+    this.state.phase = "stopping-worker";
     await this.save();
   }
   async action(role: "orchestrator" | "subagent", sessionId: string, callId: string, name: string, args: Record<string, unknown>) {
     if (this.poisoned) throw new Error("Storage degraded");
+    if (name === "get_goal") {
+      const attempt = this.state.tasks.at(-1)?.attempts.at(-1);
+      const authorized = role === "orchestrator"
+        ? !!sessionId && sessionId === this.state.orchestrator.sessionId
+        : this.state.phase === "executing" && attempt?.sessionId === sessionId && attempt.status === "running" && !attempt.handover;
+      if (!authorized || !this.state.goal) throw new Error("Goal read not authorized");
+      if (Object.keys(args).length) throw new Error("get_goal takes no arguments");
+      return structuredClone(this.state.goal);
+    }
     const key = `${sessionId}:${callId}`;
     const argsHash = createHash("sha256").update(JSON.stringify(args)).digest("hex");
     const previous = this.state.receipts[key];
@@ -140,39 +170,46 @@ export class Workflow {
           !turn || turn.endedAt || this.state.pendingAction) throw new Error("Not an active planning turn");
       if (name === "update_plan") {
         const path = `plans/${numbered(this.state.plans.length + 1)}.md`;
-        await this.document(path, requireText(args.markdown));
+        if (Object.keys(args).some(key => !["plan", "explanation"].includes(key)) || !Array.isArray(args.plan)) {
+          throw new Error("Expected a plan array and optional explanation");
+        }
+        let inProgress = 0;
+        const steps = args.plan.map((item: unknown) => {
+          if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("Invalid plan step");
+          const step = item as Record<string, unknown>;
+          if (Object.keys(step).some(key => !["step", "status"].includes(key)) ||
+              !["pending", "in_progress", "completed"].includes(String(step.status))) throw new Error("Invalid plan status");
+          if (step.status === "in_progress") inProgress++;
+          return `- [${step.status}] ${requireText(step.step)}`;
+        });
+        if (inProgress > 1) throw new Error("At most one plan step may be in_progress");
+        const explanation = args.explanation === undefined ? "" : requireText(args.explanation);
+        await this.document(path, ["# Plan", explanation, ...steps].filter(Boolean).join("\n\n"));
         this.state.plan = path;
         this.state.plans.push({ path, turnId: turn.id, at: now() });
         result = { saved: true, planRevision: path };
-      } else if (name === "spawn_subagent" || name === "finish_request") {
-        const summary = requireText(args.rationale);
+      } else if (name === "spawn_agent" || name === "update_goal") {
+        if (this.state.goal?.status !== "active") throw new Error("Goal is not active");
+        const summary = name === "spawn_agent" ? requireText(args.rationale) : `Goal marked ${String(args.status)}`;
         const last = this.state.tasks.at(-1)?.attempts.at(-1);
         if (last && (last.transcript.state !== "saved" || !last.endedAt)) throw new Error("Handback is not durable");
-        if (name === "spawn_subagent") {
+        if (name === "spawn_agent") {
           const allowed = this.state.configuration.subagentIds ?? ["worker"];
           if (typeof args.personality !== "string" || !allowed.includes(args.personality) || args.model !== "default") throw new Error("Selection outside frozen allowlist");
           const title = requireText(args.title, 512), assignment = requireText(args.assignment);
           this.state.tasks.push({ id: localIdentity("task", this.state.tasks.length + 1), title, model: "default", personality: args.personality, assignment, attempts: [] });
           this.state.pendingAction = { kind: "assign" };
         } else {
-          if (!["success", "failure", "question"].includes(String(args.outcome))) throw new Error("Invalid outcome");
-          this.state.pendingAction = { kind: "finish", outcome: String(args.outcome), summary: requireText(args.summary) };
+          if (Object.keys(args).length !== 1 || !["complete", "blocked", "paused"].includes(String(args.status))) throw new Error("Invalid goal status");
+          this.state.goal.status = args.status as Goal["status"];
+          this.state.pendingAction = { kind: "finish", outcome: String(args.status) };
         }
         if (last) { last.review = "decided"; last.reviewedAt = now(); }
         this.state.decisions.push({ attemptId: last?.id ?? null, at: now(), action: name, summary, plan: this.state.plan });
-        result = { saved: true, action: name, planRevision: this.state.plan, yield: true };
+        result = { saved: true, action: name, planRevision: this.state.plan,
+          ...(name === "update_goal" ? { goal: structuredClone(this.state.goal), next: "Return your final customer-facing summary." } : { yield: true }) };
       } else throw new Error("Tool not authorized for orchestrator");
-    } else {
-      const attempt = this.state.tasks.at(-1)?.attempts.at(-1);
-      if (name !== "finish_task" || !attempt || attempt.sessionId !== sessionId ||
-          this.state.phase !== "executing" || attempt.handover) throw new Error("Tool not authorized for this attempt");
-      if (!["success", "failure", "context-limit"].includes(String(args.stopReason))) throw new Error("Invalid stop reason");
-      const path = `handovers/${attempt.id}.md`;
-      await this.document(path, requireText(args.markdown));
-      attempt.handover = path; attempt.stopReason = String(args.stopReason);
-      this.state.phase = "stopping-worker";
-      result = { saved: true, handover: path, yield: true };
-    }
+    } else throw new Error("Tool not authorized for this attempt");
     this.state.receipts[key] = { action: name, argsHash, result };
     await this.save();
     return result;
@@ -224,7 +261,7 @@ export async function loadRun(store: Store, id: string) {
     } else if (!state) throw new Error("Journal must start with a checkpoint");
     else if (entry.type === "document") {
       if (typeof data.path !== "string" || !markdownPath(data.path) || documents.has(data.path)) throw new Error("Invalid journal document");
-      documents.set(data.path, requireText(data.text));
+      documents.set(data.path, requireText(data.text, Number.MAX_SAFE_INTEGER));
     } else if (entry.type === "session") {
       validatePublication(data);
       const previous = sessions.get(data.path);
@@ -288,7 +325,9 @@ export async function loadProduction(store: Store) {
     // Finder metadata is not a run. Other unexpected entries still fail closed.
     if (id === ".DS_Store") continue;
     const run = await loadRun(store, id);
-    if (!requests.some(r => r.id === run.state.requestId)) throw new Error("Missing run request");
+    const request = requests.find(r => r.id === run.state.requestId);
+    if (!request) throw new Error("Missing run request");
+    if (run.state.goal && run.state.goal.objective !== request.prompt) throw new Error("Goal differs from original request");
     documents.push(...run.documents); inferences.push(...run.inferences);
     runs.push({ id, requestId: run.state.requestId, title: `Request ${run.state.requestId}`,
       checkpoints: [run.state], metadata: run.metadata, history: run.history, journal: run.journal,

@@ -127,7 +127,8 @@ function runDetails(run) {
   section.append(element("h4", "h6", "Saved run state"),
     element("p", "", `${run.requestId} · ${run.id} · ${checkpoint.status} / ${checkpoint.phase}`),
     element("p", "", `Latest checkpoint ${String(checkpoint.number).padStart(6, "0")} saved ${utc(checkpoint.savedAt)}. This is not an execution timestamp.`),
-    disclosure("Original request", run.request.prompt));
+    disclosure(checkpoint.goal ? "Original goal" : "Original request", checkpoint.goal?.objective ?? run.request.prompt));
+  if (checkpoint.goal) section.append(element("p", "", `Goal status: ${checkpoint.goal.status}`));
   if (run.plan) section.append(disclosure(`Current Markdown plan · ${run.plan.path}`, run.plan.text));
   const decisions = element("details", "my-3");
   decisions.append(element("summary", "", `Applied orchestrator decisions (${checkpoint.decisions.length})`));
@@ -145,7 +146,8 @@ function runDetails(run) {
   if (run.production) {
     if (checkpoint.failure) section.append(element("p", "text-warning", checkpoint.failure));
     if (checkpoint.resultSummary) section.append(disclosure(
-      checkpoint.status === "waiting-for-user" ? "Question for user" : "Final outcome summary",
+      checkpoint.status === "waiting-for-user" ? "Question for user"
+        : ["blocked", "paused"].includes(checkpoint.status) ? "Unfinished goal summary" : "Final outcome summary",
       checkpoint.resultSummary));
     const plans = element("details", "my-3");
     plans.append(element("summary", "", `Plan history (${run.plans.length})`));

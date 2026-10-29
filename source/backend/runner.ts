@@ -96,7 +96,7 @@ export async function runOnce(options: RunOptions) {
     await engine.save();
     stage("orchestrator-planning");
     await engine.beginTurn();
-    await orchestrator.prompt(orchestratorFirstPrompt(request.prompt,
+    let orchestratorReply = await orchestrator.prompt(orchestratorFirstPrompt(request.prompt,
       config.agentText.orchestrator.firstPrompt, config.agentText.orchestrator.planTemplate));
     await engine.endTurn();
     while (engine.state.pendingAction?.kind === "assign") {
@@ -121,9 +121,11 @@ export async function runOnce(options: RunOptions) {
       await engine.save(); // Dispatch intent saved before calling Pi.
       stage("worker-executing");
       const plan = engine.state.plan === null ? "" : engine.readDocument(engine.state.plan);
-      await worker.prompt(subagentFirstPrompt(assignment, workerText.firstPrompt, {
+      const handoverReply = await worker.prompt(subagentFirstPrompt(assignment, workerText.firstPrompt, {
         request: request.prompt, plan, handoverTemplate: workerText.handover,
       }));
+      if (!handoverReply.text?.trim()) throw new Error("Worker stopped without a final handover");
+      await engine.handback(worker.sessionId, handoverReply.text, handoverReply.stopReason);
       let attempt = engine.state.tasks.at(-1)!.attempts.at(-1)!;
       attempt.endedAt = now();
       if (!attempt.handover) throw new Error("Worker stopped without a handover");
@@ -142,11 +144,12 @@ export async function runOnce(options: RunOptions) {
       const handover = engine.readDocument(attempt.handover!);
       stage("orchestrator-reviewing");
       await engine.beginTurn();
-      await orchestrator.prompt(subagentReview(attempt, handover, config.agentText.orchestrator.subagentReview));
+      orchestratorReply = await orchestrator.prompt(subagentReview(attempt, handover, config.agentText.orchestrator.subagentReview));
       await engine.endTurn();
     }
     const decision = engine.state.pendingAction as Checkpoint["pendingAction"];
-    if (decision?.kind !== "finish") throw new Error("Orchestrator did not finish the run");
+    if (decision?.kind !== "finish") throw new Error("Orchestrator did not update the goal");
+    if (!orchestratorReply.text?.trim()) throw new Error("Orchestrator stopped without a final summary");
     scripted?.assertComplete();
     stage("saving-final-session");
     engine.state.phase = "finalizing";
@@ -154,8 +157,8 @@ export async function runOnce(options: RunOptions) {
     await engine.save();
     if (!await adapter.persist(orchestrator.session)) throw new Error("Orchestrator session missing");
     engine.state.orchestrator.transcript = { state: "saved", path: orchestrator.path, error: null };
-    await engine.finishRequest();
-    stage(engine.state.status === "waiting-for-user" ? "waiting-for-user" : "complete");
+    await engine.finishGoal(orchestratorReply.text);
+    stage(engine.state.phase === "waiting-for-user" ? engine.state.status : "complete");
     return { runId: engine.state.runId, requestId: request.id, outcome: engine.state.status, storage: store.root };
   } catch (cause) {
     abort();

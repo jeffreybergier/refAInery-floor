@@ -36,6 +36,7 @@ function resolveTools(
  */
 export function createWebSearchExtension(
   availableTools: readonly string[], model: ModelTransport,
+  enabled: () => boolean = () => true,
 ): (pi: ExtensionAPI) => void {
   if (new Set(availableTools).size !== availableTools.length) {
     throw new Error("Duplicate availableTools entries");
@@ -53,7 +54,7 @@ export function createWebSearchExtension(
       if (payload.tools !== undefined && !Array.isArray(payload.tools)) return;
       const existing = (payload.tools ?? []) as unknown[];
       // Unexpected model changes never gain this extension's web capabilities.
-      const additions = ctx.model?.provider === provider && ctx.model.api === api
+      const additions = enabled() && ctx.model?.provider === provider && ctx.model.api === api
         ? approved : [];
       const allowedTypes = new Set(additions.map((tool) => tool.type));
       const seen = new Set<string>();

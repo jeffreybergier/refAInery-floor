@@ -12,7 +12,15 @@
     "savedAt": { "$ref": "#/$defs/time" },
     "startedAt": { "$ref": "#/$defs/time" },
     "endedAt": { "anyOf": [{ "$ref": "#/$defs/time" }, { "type": "null" }] },
-    "status": { "enum": ["running", "completed", "failed", "interrupted", "waiting-for-user"] },
+    "status": { "enum": ["running", "completed", "failed", "interrupted", "waiting-for-user", "blocked", "paused"] },
+    "goal": {
+      "description": "Original objective and goal status; absent only in historical runs.",
+      "type": "object", "additionalProperties": false, "required": ["objective", "status"],
+      "properties": {
+        "objective": { "$ref": "#/$defs/text" },
+        "status": { "enum": ["active", "complete", "blocked", "paused"] }
+      }
+    },
     "phase": { "enum": ["created", "planning", "dispatching", "executing", "stopping-worker", "saving-session", "awaiting-review", "finalizing", "ended", "recovery-required", "waiting-for-user"] },
     "configuration": {
       "type": "object", "additionalProperties": false,
@@ -62,7 +70,7 @@
           "type": "object", "additionalProperties": false, "required": ["name", "code", "sha256"],
           "properties": { "name": { "enum": ["workflow", "web-search", "skills"] }, "code": { "$ref": "#/$defs/text" }, "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
         } },
-        "sdkVersion": { "const": "1.4.0" }, "toolCatalogVersion": { "enum": ["refainery-tools-v1", "refainery-tools-v2", "refainery-tools-v3", "refainery-tools-v4", "refainery-tools-v5", "refainery-tools-v6"] }
+        "sdkVersion": { "const": "1.4.0" }, "toolCatalogVersion": { "enum": ["refainery-tools-v1", "refainery-tools-v2", "refainery-tools-v3", "refainery-tools-v4", "refainery-tools-v5", "refainery-tools-v6", "refainery-tools-v7"] }
       }
     },
     "plan": { "anyOf": [{ "$ref": "#/$defs/markdown" }, { "type": "null" }] },
@@ -90,17 +98,17 @@
       "type": "object", "additionalProperties": false, "required": ["attemptId", "at", "action", "summary", "plan"],
       "properties": {
         "attemptId": { "anyOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
-        "at": { "$ref": "#/$defs/time" }, "action": { "enum": ["assign_subagent", "finish_run", "spawn_subagent", "finish_request"] },
+        "at": { "$ref": "#/$defs/time" }, "action": { "enum": ["assign_subagent", "finish_run", "spawn_subagent", "finish_request", "spawn_agent", "update_goal"] },
         "summary": { "$ref": "#/$defs/text" }, "plan": { "anyOf": [{ "$ref": "#/$defs/markdown" }, { "type": "null" }] }
       }
     } },
     "receipts": { "type": "object", "additionalProperties": {
       "type": "object", "additionalProperties": false, "required": ["action", "argsHash", "result"],
-      "properties": { "action": { "enum": ["update_plan", "assign_subagent", "submit_handover", "finish_run", "spawn_subagent", "finish_task", "finish_request"] }, "argsHash": { "type": "string", "pattern": "^[a-f0-9]{64}$" }, "result": {} }
+      "properties": { "action": { "enum": ["update_plan", "assign_subagent", "submit_handover", "finish_run", "spawn_subagent", "finish_task", "finish_request", "spawn_agent", "update_goal"] }, "argsHash": { "type": "string", "pattern": "^[a-f0-9]{64}$" }, "result": {} }
     } },
     "pendingAction": { "anyOf": [{ "type": "null" }, {
       "type": "object", "additionalProperties": false, "required": ["kind"],
-      "properties": { "kind": { "enum": ["assign", "finish"] }, "outcome": { "enum": ["completed", "failed", "success", "failure", "question"] }, "summary": { "$ref": "#/$defs/text" } }
+      "properties": { "kind": { "enum": ["assign", "finish"] }, "outcome": { "enum": ["completed", "failed", "success", "failure", "question", "complete", "blocked", "paused"] }, "summary": { "$ref": "#/$defs/text" } }
     }] },
     "failure": { "type": ["string", "null"] },
     "resultSummary": { "type": ["string", "null"] }
@@ -144,7 +152,7 @@
         "number": { "const": 1 }, "model": { "const": "default" }, "personality": { "$ref": "#/$defs/id" },
         "sessionId": { "$ref": "#/$defs/id" }, "sessionPath": { "type": "string", "pattern": "^sessions/[a-zA-Z0-9_.-]+\\.jsonl$" },
         "handover": { "anyOf": [{ "$ref": "#/$defs/markdown" }, { "type": "null" }] },
-        "transcript": { "$ref": "#/$defs/transcript" }, "stopReason": { "enum": [null, "completed", "context-limit", "success", "failure"] },
+        "transcript": { "$ref": "#/$defs/transcript" }, "stopReason": { "enum": [null, "completed", "context-limit", "success", "failure", "final-response"] },
         "review": { "enum": ["not-submitted", "pending", "decided"] },
         "reviewedAt": { "anyOf": [{ "$ref": "#/$defs/time" }, { "type": "null" }] },
         "retryReason": { "type": "null" }, "planRevision": { "anyOf": [{ "$ref": "#/$defs/markdown" }, { "type": "null" }] }

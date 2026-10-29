@@ -18,7 +18,7 @@ const selection = { schemaVersion: 1, allowed: ids };
 const overlay = id => ({ schemaVersion: 1, id, name: id, role: 'subagent',
   prompts: { instructions: `${id} instructions`, firstPrompt: `${id} task guidance`,
     firstReply: `${id} seed`, finalAnswer: `${id} reminder` },
-  availableTools: id === 'tester' ? ['read', 'bash', 'finish_task'] : ['read', 'write', 'edit', 'bash', 'finish_task'],
+  availableTools: id === 'tester' ? ['get_goal', 'read', 'bash'] : ['get_goal', 'read', 'write', 'edit', 'bash'],
 });
 const json = (path, value) => writeFile(path, JSON.stringify(value));
 async function setup(t) {
@@ -86,7 +86,7 @@ test('invalid manifests and missing or mismatched selected personalities fail cl
   await assert.rejects(loadConfiguration(root), SyntaxError);
   await json(path, selection);
   for (const invalid of [{ ...overlay('tester'), id: 'other' }, { ...overlay('tester'), role: 'orchestrator' },
-    { ...overlay('tester'), availableTools: ['spawn_subagent', 'finish_task'] }]) {
+    { ...overlay('tester'), availableTools: ['spawn_agent', 'get_goal'] }]) {
     await json(join(root, 'agents/tester.json'), invalid);
     await assert.rejects(loadConfiguration(root), /Invalid personality|Unauthorized tool/);
   }
@@ -103,12 +103,12 @@ test('invalid manifests and missing or mismatched selected personalities fail cl
 
 test('real tool schema and backend both reject every choice outside the frozen selection', async t => {
   const root = await setup(t), flow = await workflow(root), tools = [];
-  createWorkflowExtension(Type, ['spawn_subagent'], async () => ({}), flow.state.configuration.subagentIds)({ registerTool: tool => tools.push(tool) });
+  createWorkflowExtension(Type, ['spawn_agent'], async () => ({}), flow.state.configuration.subagentIds)({ registerTool: tool => tools.push(tool) });
   const validate = new Ajv2020({ strict: true }).compile(tools[0].parameters);
   for (const id of ids) assert.equal(validate(assignment(id)), true);
   for (const id of ['worker', 'orchestrator', 'extra', 'Tester', '', '../tester', null]) {
     assert.equal(validate(assignment(id)), false);
-    await assert.rejects(flow.action('orchestrator', 'session-orchestrator', `bad-${id}`, 'spawn_subagent', assignment(id)), /outside frozen allowlist/);
+    await assert.rejects(flow.action('orchestrator', 'session-orchestrator', `bad-${id}`, 'spawn_agent', assignment(id)), /outside frozen allowlist/);
   }
   assert.equal(flow.state.tasks.length, 0);
   // Disk edits affect future runs, never choices in an active run.
@@ -120,14 +120,14 @@ test('real tool schema and backend both reject every choice outside the frozen s
   assert.ok(!nextConfig.personalities[0].instructions.includes('- "implementer"'));
   assert.ok(flow.state.configuration.personalities[0].instructions.includes('- "implementer"\n- "tester"'));
   assert.ok(!flow.state.configuration.personalities[0].instructions.includes('- "extra"'));
-  await assert.rejects(flow.action('orchestrator', 'session-orchestrator', 'extra-again', 'spawn_subagent', assignment('extra')), /outside frozen allowlist/);
-  await flow.action('orchestrator', 'session-orchestrator', 'valid', 'spawn_subagent', assignment('tester'));
+  await assert.rejects(flow.action('orchestrator', 'session-orchestrator', 'extra-again', 'spawn_agent', assignment('extra')), /outside frozen allowlist/);
+  await flow.action('orchestrator', 'session-orchestrator', 'valid', 'spawn_agent', assignment('tester'));
   assert.equal(flow.state.tasks[0].personality, 'tester');
 });
 
 test('checkpoints enforce selected task and attempt identity and immutable selections', async t => {
   const flow = await workflow(await setup(t));
-  await flow.action('orchestrator', 'session-orchestrator', 'valid', 'spawn_subagent', assignment('tester'));
+  await flow.action('orchestrator', 'session-orchestrator', 'valid', 'spawn_agent', assignment('tester'));
   const state = structuredClone(flow.state);
   for (const mutate of [
     s => { s.tasks[0].personality = 'worker'; },

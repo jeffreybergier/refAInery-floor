@@ -70,7 +70,7 @@ try {
   const dashboard = await browser.newPage(); dashboard.on('pageerror', error => errors.push(error.message));
   await dashboard.goto(origin + '/v1'); await dashboard.waitForSelector('.floor-job-button');
   await dashboard.locator('.floor-job-button').last().click();
-  await flow.action('orchestrator', session.sessionId, 'live-plan', 'update_plan', { markdown: '# New live plan' });
+  await flow.action('orchestrator', session.sessionId, 'live-plan', 'update_plan', { explanation: 'New live plan', plan: [] });
   await dashboard.waitForFunction(() => document.querySelector('.floor-inspector')?.textContent.includes('New live plan'));
   assert.equal(await dashboard.locator('.floor-job-button[aria-pressed="true"]').count(), 1);
 

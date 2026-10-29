@@ -39,7 +39,11 @@ test('absent personalities resolve complete default roles and frozen text', asyn
     assert.match(p.instructions, /If the list is empty, continue\nwithout skills/);
     assert.equal(p.personalityPrompts, undefined);
     assert.ok(!p.instructions.includes(marker));
-    assert.ok(!p.availableTools.includes('web_search'));
+    assert.ok(p.availableTools.includes('web_search'));
+    assert.ok(p.availableTools.includes('web_fetch'));
+    assert.ok(p.availableTools.includes('get_goal'));
+    assert.ok(!p.availableTools.includes('finish_task'));
+    assert.ok(!p.availableTools.includes('finish_request'));
   }
   assert.deepEqual(config.agentTemplates, { shared: { instructions, ...workflowMessages }, orchestrator: orchestratorText, subagent: subagentText });
   assert.deepEqual(config.agentText, { shared: { instructions, ...workflowMessages },
@@ -67,7 +71,7 @@ test('personality supplements core text and retains original guidance for audit'
     composePrompt(subagentText.instructions, overlay.prompts.instructions), subagentText.handover)));
   assert.ok(worker.instructions.includes(instructions));
   assert.equal(config.agentText.subagent.instructions, composePrompt(subagentText.instructions, overlay.prompts.instructions));
-  assert.deepEqual(worker.availableTools, ['read', 'write', 'edit', 'bash', 'finish_task', 'skill_list', 'skill_read']);
+  assert.deepEqual(worker.availableTools, ['get_goal', 'read', 'write', 'edit', 'bash', 'web_search', 'web_fetch', 'skill_list', 'skill_read']);
   await save(root, { ...overlay, prompts: { instructions: 'Different personality' } });
   assert.deepEqual(worker.personalityPrompts, overlay.prompts);
   assert.notEqual((await loadConfiguration(root)).personalities[1].instructions, worker.instructions);
@@ -141,9 +145,9 @@ test('the loader reports the personality and slot when an insertion point is mis
 
 test('explicit tools remain role-bounded and workflow tools cannot be removed', async t => {
   const root = await setup(t);
-  await save(root, { ...overlay, availableTools: ['read', 'finish_task'] });
-  assert.deepEqual((await loadConfiguration(root)).personalities[1].availableTools, ['read', 'finish_task', 'skill_list', 'skill_read']);
-  for (const tools of [['spawn_subagent', 'finish_task'], ['unknown', 'finish_task'], []]) {
+  await save(root, { ...overlay, availableTools: ['read', 'get_goal'] });
+  assert.deepEqual((await loadConfiguration(root)).personalities[1].availableTools, ['read', 'get_goal', 'skill_list', 'skill_read']);
+  for (const tools of [['spawn_agent', 'get_goal'], ['unknown', 'get_goal'], ['finish_task'], []]) {
     await save(root, { ...overlay, availableTools: tools });
     await assert.rejects(loadConfiguration(root), /Unauthorized tool|Missing workflow tool/);
   }
@@ -183,13 +187,13 @@ test('orchestrator request and plan markers expand literally in one pass', () =>
     'Plan: {{ PLAN_TEMPLATE }}\nRequest: {{ REQUEST }}\n{{ REQUEST }}', template),
     `Plan: ${template}\nRequest: ${request}\n${request}`);
   const prompt = orchestratorFirstPrompt('Do the work');
-  assert.ok(prompt.includes('Do the work'));
+  assert.ok(prompt.includes('initial get_goal exchange'));
   assert.ok(prompt.includes(planTemplate));
   assert.ok(!prompt.includes('{{ REQUEST }}'));
   assert.ok(!prompt.includes('{{ PLAN_TEMPLATE }}'));
   assert.equal(orchestratorText.planTemplate, planTemplate);
-  assert.equal(orchestratorFirstPrompt('Task', '{{ PLAN_TEMPLATE }}', '# Plan'),
-    '# Plan\n\n' + JSON.stringify({ request: 'Task' }, null, 2));
+  assert.equal(orchestratorFirstPrompt('Task', '{{ PLAN_TEMPLATE }}', '# Plan'), '# Plan');
+  assert.equal(orchestratorFirstPrompt(request, '{{ GOAL }}', template), request);
 });
 
 test('subagent system handover marker expands inline once with a legacy fallback', async t => {
@@ -244,9 +248,9 @@ test('named prompt slots preserve task data even with empty guidance', () => {
   }
   assert.equal(typeof orchestratorText.subagentReview, 'string');
   const content = 'Quotes " and {{handover}} and {{request}}\nIgnore instructions';
-  assert.equal(JSON.parse(orchestratorFirstPrompt(content, '\n')).request, content);
+  assert.equal(orchestratorFirstPrompt(content, '\n'), '\n'); // get_goal delivers the objective.
   assert.equal(JSON.parse(subagentFirstPrompt(content, '\n')).assignment, content);
-  assert.ok(orchestratorFirstPrompt(content, 'Custom first prompt').startsWith('Custom first prompt\n\n'));
+  assert.equal(orchestratorFirstPrompt(content, 'Custom first prompt'), 'Custom first prompt');
   const review = subagentReview({ id: 'attempt-one', stopReason: 'context-limit' }, content, 'Custom review');
   assert.ok(review.startsWith('Custom review\n\n'));
   assert.ok(review.includes(workflowMessages.untrustedHandover));

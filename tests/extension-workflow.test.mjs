@@ -1,51 +1,59 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Type } from '@earendil-works/pi-ai';
+import { Ajv2020 } from 'ajv/dist/2020.js';
 import { loadConfiguration } from '../source/backend/config.ts';
 import disabled, { createWorkflowExtension } from '../source/extensions/workflow.ts';
 
-// Registration/host-boundary tests. Real TypeBox validation is exercised by
-// the pinned Pi SDK integration.
-const Type = {
-  String: (options) => ({type:'string',...options}),
-  Literal: (value) => ({const:value}),
-  Union: (values) => ({anyOf:values}),
-  Object: (properties,options) => ({type:'object',properties,...options}),
-};
+const names = ['get_goal', 'update_goal', 'update_plan', 'spawn_agent'];
+function register(allowed = names, host = async () => ({ saved: true }), ids = ['worker']) {
+  const tools = [];
+  createWorkflowExtension(Type, allowed, host, ids)({ registerTool: tool => tools.push(tool) });
+  return tools;
+}
 
-test('personalities expose only their workflow tools',async()=>{
+test('personalities expose only their goal and delegation tools', async () => {
   const config = await loadConfiguration('/config-repo/test');
-  for(const agent of config.personalities) {
-    const tools=[];
-    createWorkflowExtension(Type,agent.availableTools,async()=>({saved:true}),config.subagentIds)({registerTool:(tool)=>tools.push(tool)});
-    assert.deepEqual(tools.map(t=>t.name),agent.role==='subagent' ? ['finish_task'] : ['update_plan','spawn_subagent','finish_request']);
+  for (const agent of config.personalities) {
+    const tools = register(agent.availableTools, undefined, config.subagentIds);
+    assert.deepEqual(tools.map(t => t.name), agent.role === 'subagent' ? ['get_goal'] : names);
     if (agent.role === 'orchestrator') {
-      const selection = tools.find(t => t.name === 'spawn_subagent').parameters.properties.personality;
+      const selection = tools.find(t => t.name === 'spawn_agent').parameters.properties.personality;
       assert.deepEqual(selection.anyOf.map(item => item.const), ['implementer', 'tester']);
     }
-    assert.ok(tools.every(t=>t.executionMode==='sequential'));
+    assert.ok(tools.every(t => t.executionMode === 'sequential'));
   }
 });
 
-test('tools await bound host persistence; only handoff/assignment/finalization terminate',async()=>{
-  const names=['update_plan','spawn_subagent','finish_task','finish_request'];const tools=[];const calls=[];
-  createWorkflowExtension(Type,names,async(...args)=>{calls.push(args);return {saved:true}})({registerTool:t=>tools.push(t)});
-  for(const tool of tools) {
-    const result=await tool.execute('call-1',{markdown:'plan'});
-    assert.equal(result.terminate,tool.name!=='update_plan');
-    assert.deepEqual(result.details,{saved:true});
-    assert.equal(calls.at(-1)[1],tool.name);
+test('only delegation terminates; goal updates allow the final customer response', async () => {
+  const calls = [];
+  const tools = register(names, async (...args) => { calls.push(args); return { saved: true }; });
+  for (const tool of tools) {
+    const result = await tool.execute('call-1', {});
+    assert.equal(result.terminate, tool.name === 'spawn_agent');
+    assert.deepEqual(result.details, { saved: true });
+    assert.equal(calls.at(-1)[1], tool.name);
   }
 });
 
-test('finish schemas expose the new outcome contracts', () => {
-  const tools = [];
-  createWorkflowExtension(Type, ['finish_task', 'finish_request'], async () => ({}))({registerTool: tool => tools.push(tool)});
-  assert.deepEqual(tools[0].parameters.properties.stopReason.anyOf.map(item => item.const), ['success', 'failure', 'context-limit']);
-  assert.deepEqual(tools[1].parameters.properties.outcome.anyOf.map(item => item.const), ['success', 'failure', 'question']);
+test('goal and plan schemas reject old completion arguments and unknown fields', () => {
+  const tools = register();
+  const validate = name => new Ajv2020({ strict: true }).compile(tools.find(t => t.name === name).parameters);
+  const get = validate('get_goal'), update = validate('update_goal'), plan = validate('update_plan');
+  assert(get({}));
+  assert(!get({ objective: 'Replacement' }));
+  for (const status of ['complete', 'blocked', 'paused']) assert(update({ status }));
+  for (const status of ['completed', 'success', 'failure', 'active', 'context-limit']) assert(!update({ status }));
+  assert(!update({ status: 'complete', summary: 'Not part of the API' }));
+  assert(plan({ plan: [{ step: 'Verify', status: 'pending' }], explanation: 'Next step' }));
+  assert(!plan({ markdown: '# Old format' }));
+  assert(!plan({ plan: [{ step: 'Verify', status: 'complete' }] }));
+  assert.equal(register(['finish_task', 'finish_request', 'create_goal', 'spawn_subagent']).length, 0);
 });
 
-test('host failure is not acknowledged; default load registers nothing',async()=>{
-  const tools=[];const pi={registerTool:t=>tools.push(t)};disabled(pi);assert.equal(tools.length,0);
-  createWorkflowExtension(Type,['finish_task'],async()=>{throw Error('disk failure')})(pi);
-  await assert.rejects(tools[0].execute('call',{}),/disk failure/);
+test('host failure is not acknowledged; default load registers nothing', async () => {
+  const tools = []; disabled({ registerTool: tool => tools.push(tool) });
+  assert.equal(tools.length, 0);
+  const [tool] = register(['update_goal'], async () => { throw Error('disk failure'); });
+  await assert.rejects(tool.execute('call', { status: 'complete' }), /disk failure/);
 });

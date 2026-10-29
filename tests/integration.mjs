@@ -21,7 +21,7 @@ const scenario = await loadScenario(config, 'happy-path');
 // Historical configs without a selection manifest still have a worker role.
 const legacyScenario = { ...scenario, responses: scenario.responses.map(step => ({
   ...step, agent: step.agent === 'implementer' ? 'worker' : step.agent,
-  ...(step.tool === 'spawn_subagent' ? { arguments: { ...step.arguments, personality: 'worker' } } : {}),
+  ...(step.tool === 'spawn_agent' ? { arguments: { ...step.arguments, personality: 'worker' } } : {}),
 })) };
 const options = { storage, config, prompt: scenario.prompt, scenario,
   selectedModel: model.model, contextWindow: model.contextWindow,
@@ -41,6 +41,7 @@ assert.equal(data.registry.provider, 'faux');
 assert.equal(data.registry.nextAttemptAt, null);
 const run = data.runs[0];
 assert.equal(run.checkpoints.at(-1).status, 'completed');
+assert.deepEqual(run.checkpoints.at(-1).goal, { objective: scenario.prompt, status: 'complete' });
 assert.match(result.requestId, /^request-[0-9a-f]{8}-[0-9a-f]{4}$/);
 const workspace = store.path('workspaces', result.requestId);
 assert.equal(await readFile(join(workspace, 'hello.txt'), 'utf8'), 'Hello from refAInery.\n');
@@ -59,14 +60,17 @@ const sessionHeaders = entries.filter(e => e.type === 'session');
 assert.equal(sessionHeaders.length, 2);
 assert.ok(sessionHeaders.every(e => e.cwd === workspace));
 const orchestratorSystem = entries.find(e => e.type === 'message' && e.message.role === 'system' &&
-  e.message.toolsAdded?.some(tool => tool.name === 'spawn_subagent')).message;
+  e.message.toolsAdded?.some(tool => tool.name === 'spawn_agent')).message;
 const orchestratorSystemText = [orchestratorSystem.content, ...Object.values(orchestratorSystem.sections ?? {})].join('\n');
 assert.ok(!orchestratorSystemText.includes('{{ AVAILABLE_SUBAGENTS }}'));
 for (const id of ['implementer', 'tester']) {
   assert.ok(orchestratorSystemText.includes(`- "${id}"`));
 }
 const tools = entries.filter(e => e.type === 'message' && e.message.role === 'toolResult');
-for (const name of ['update_plan', 'spawn_subagent', 'write', 'read', 'edit', 'bash', 'finish_task', 'finish_request']) {
+assert.equal(entries.filter(e => e.customType === 'refainery-seeded-get-goal').length, 1);
+assert.equal(tools.filter(e => e.message.toolName === 'get_goal').length, 1);
+assert(!tools.some(e => ['finish_task', 'finish_request', 'spawn_subagent'].includes(e.message.toolName)));
+for (const name of ['get_goal', 'update_plan', 'spawn_agent', 'write', 'read', 'edit', 'bash', 'update_goal']) {
   assert.ok(tools.some(e => e.message.toolName === name && !e.message.isError), name);
 }
 for (const mode of ['test', 'prod']) {
@@ -102,7 +106,7 @@ for (const mode of ['test', 'prod']) {
   process.env.GH_TOKEN = 'dummy-local-test-token';
   try {
     const responses = [
-      { agent: 'orchestrator', tool: 'spawn_subagent', arguments: {
+      { agent: 'orchestrator', tool: 'spawn_agent', arguments: {
         personality: 'implementer', model: 'default', title: 'Native tools', assignment: 'Test native tools', rationale: 'Regression test',
       } },
       { agent: 'implementer', tool: 'write', arguments: { path: outside, content: 'Before\n' } },
@@ -116,8 +120,8 @@ for (const mode of ['test', 'prod']) {
       { agent: 'implementer', tool: 'bash', arguments: {
         command: 'node -e \'process.stdout.write("x".repeat(3 * 1024 * 1024))\'', timeout: 120,
       } },
-      { agent: 'implementer', tool: 'finish_task', arguments: { markdown: 'Native tools verified.', stopReason: 'success' } },
-      scenario.responses.at(-1),
+      { agent: 'implementer', text: 'Native tools verified.' },
+      ...scenario.responses.slice(-2),
     ];
     const result = await runOnce({ ...options, storage: root, scenario: { ...scenario, responses } });
     assert.equal(result.outcome, 'completed');
@@ -165,31 +169,31 @@ assert.ok(defaults.agentText.subagent.contextHandback);
 assert.ok(defaults.personalities.every(p => !p.personalityPrompts));
 assert.ok(defaults.personalities[1].instructions.includes('## Critical Context'));
 
-// Exercise every new outcome through the real Pi schemas and runner, including
-// questions before dispatch. Keep these separate from the browser dataset.
-for (const [name, outcome, stopReason, beforeDispatch] of [
-  ['worker-failure', 'failure', 'failure', false],
-  ['context-handback', 'failure', 'context-limit', false],
-  ['question-after-review', 'question', 'success', false],
-  ['question-before-dispatch', 'question', null, true],
-  ['failure-before-dispatch', 'failure', null, true],
-  ['success-before-dispatch', 'success', null, true],
+// Goal state and a final summary are separate, durable boundaries. Workers
+// report blockers in text; the orchestrator decides the overall goal status.
+for (const [name, status, beforeDispatch] of [
+  ['blocked-after-review', 'blocked', false],
+  ['paused-after-review', 'paused', false],
+  ['blocked-before-dispatch', 'blocked', true],
+  ['paused-before-dispatch', 'paused', true],
+  ['complete-before-dispatch', 'complete', true],
 ]) {
   const root = join(storage, name);
   await mkdir(root);
-  const finish = { ...scenario.responses.at(-1), arguments: {
-    outcome, summary: 'Which target should be used?', rationale: 'Essential target missing.',
-  } };
-  const responses = beforeDispatch ? [finish]
-    : scenario.responses.map(step => step.tool === 'finish_request' ? finish
-      : step.tool === 'finish_task' ? { ...step, arguments: { ...step.arguments, stopReason } } : step);
-  const result = await runOnce({ ...options, storage: root, scenario: { ...scenario, responses } });
-  assert.equal(result.outcome, { success: 'completed', failure: 'failed', question: 'waiting-for-user' }[outcome]);
+  const finish = { agent: 'orchestrator', tool: 'update_goal', arguments: { status } };
+  const summary = { agent: 'orchestrator', text: 'Which target should be used?' };
+  const responses = beforeDispatch ? [finish, summary]
+    : [...scenario.responses.slice(0, -2), finish, summary];
+  const result = await runOnce({ ...options, storage: root,
+    prompt: status === 'paused' ? 'Please pause this goal.' : options.prompt,
+    scenario: { ...scenario, responses } });
+  assert.equal(result.outcome, status === 'complete' ? 'completed' : status);
   const data = await loadProduction(new Store(root));
   const state = data.runs[0].checkpoints.at(-1);
-  assert.equal(state.phase, outcome === 'question' ? 'waiting-for-user' : 'ended');
-  assert.equal(state.endedAt === null, outcome === 'question');
-  assert.equal(state.resultSummary, finish.arguments.summary);
+  assert.equal(state.goal.status, status);
+  assert.equal(state.phase, status === 'complete' ? 'ended' : 'waiting-for-user');
+  assert.equal(state.endedAt === null, status !== 'complete');
+  assert.equal(state.resultSummary, summary.text);
   assert.equal(state.orchestrator.transcript.state, 'saved');
   assert.equal(state.tasks.length, beforeDispatch ? 0 : 1);
   if (beforeDispatch) {
@@ -198,23 +202,24 @@ for (const [name, outcome, stopReason, beforeDispatch] of [
     assert.equal(state.decisions[0].plan, null);
   }
   assert.equal(data.inferences.length, responses.length);
-  if (!beforeDispatch) assert.equal(state.tasks[0].attempts[0].stopReason, stopReason);
+  if (!beforeDispatch) assert.equal(state.tasks[0].attempts[0].stopReason, 'final-response');
 }
 // Let Pi itself cross the configured context threshold, hand off, and return
 // control to the orchestrator for a fresh worker. No model service is involved.
 {
   const root = join(storage, 'pi-triggered-context-handoff');
   await mkdir(root);
-  const assign = personality => ({ agent: 'orchestrator', tool: 'spawn_subagent', arguments: {
+  const assign = personality => ({ agent: 'orchestrator', tool: 'spawn_agent', arguments: {
     personality, model: 'default', title: 'Context handoff', assignment: 'Continue useful work', rationale: 'Check continuity',
   } });
   const responses = [
     assign('implementer'),
     { agent: 'implementer', text: 'Preserved implementation progress. '.repeat(5000), tool: 'skill_list', arguments: {} },
-    { agent: 'implementer', tool: 'finish_task', arguments: { markdown: 'Context handoff: preserve this progress.', stopReason: 'context-limit' } },
+    { agent: 'implementer', text: 'Context handoff: preserve this progress.' },
     assign('tester'),
-    { agent: 'tester', tool: 'finish_task', arguments: { markdown: 'Verified the handoff.', stopReason: 'success' } },
-    { agent: 'orchestrator', tool: 'finish_request', arguments: { outcome: 'success', summary: 'Handoff reviewed and verified.', rationale: 'Fresh worker completed verification.' } },
+    { agent: 'tester', text: 'Verified the handoff.' },
+    { agent: 'orchestrator', tool: 'update_goal', arguments: { status: 'complete' } },
+    { agent: 'orchestrator', text: 'Handoff reviewed and verified.' },
   ];
   const result = await runOnce({ ...options, storage: root, contextWindow: 60000, compactionReserveTokens: 20000,
     prompt: 'Test Pi-driven handoff', scenario: { prompt: 'Test Pi-driven handoff', responses } });
@@ -223,7 +228,7 @@ for (const [name, outcome, stopReason, beforeDispatch] of [
   const state = data.runs[0].checkpoints[0];
   assert.equal(state.configuration.models[0].contextWindow, 60000);
   assert.equal(state.configuration.models[0].compactionReserveTokens, 20000);
-  assert.deepEqual(state.tasks.map(task => task.attempts[0].stopReason), ['context-limit', 'success']);
+  assert.deepEqual(state.tasks.map(task => task.attempts[0].stopReason), ['context-limit', 'final-response']);
   assert(state.tasks.every(task => task.attempts[0].transcript.state === 'saved'));
   assert.equal(data.inferences.length, responses.length);
   const native = (await Promise.all(data.runs[0].sessions.map(session =>
@@ -239,12 +244,10 @@ for (const [name, outcome, stopReason, beforeDispatch] of [
 for (const withPlan of [false, true]) {
   const root = join(storage, withPlan ? 'reused-plan-workers' : 'no-plan-workers');
   await mkdir(root);
-  const assign = (personality, title) => ({ agent: 'orchestrator', tool: 'spawn_subagent', arguments: {
+  const assign = (personality, title) => ({ agent: 'orchestrator', tool: 'spawn_agent', arguments: {
     personality, model: 'default', title, assignment: title, rationale: 'Continue the work',
   } });
-  const handback = (agent, summary) => ({ agent, tool: 'finish_task', arguments: {
-    markdown: summary, stopReason: 'success',
-  } });
+  const handback = (agent, text) => ({ agent, text });
   const workerSteps = [
     assign('implementer', 'Create the artifact'),
     { agent: 'implementer', tool: 'write', arguments: { path: 'shared.txt', content: 'Verified artifact\n' } },
@@ -260,9 +263,8 @@ for (const withPlan of [false, true]) {
     handback('tester', 'Verified shared container state in a fresh Pi session.'),
     assign('implementer', 'Review the verification findings'),
     handback('implementer', 'Reviewed the supplied findings.'),
-    { agent: 'orchestrator', tool: 'finish_request', arguments: {
-      outcome: 'success', summary: 'Artifact created and verified.', rationale: 'Reviewed the worker results.',
-    } },
+    { agent: 'orchestrator', tool: 'update_goal', arguments: { status: 'complete' } },
+    { agent: 'orchestrator', text: 'Artifact created and verified.' },
   ];
   const responses = withPlan ? [scenario.responses[0], ...workerSteps] : workerSteps;
   const result = await runOnce({ ...options, storage: root, scenario: { ...scenario, responses } });
@@ -299,7 +301,7 @@ for (const withPlan of [false, true]) {
     assert.equal(text, subagentFirstPrompt(state.tasks[index].assignment,
       personality.resolvedPrompts.firstPrompt, {
         request: scenario.prompt,
-        plan: withPlan ? scenario.responses[0].arguments.markdown : '',
+        plan: withPlan ? saved.documents.find(d => d.path === state.plan).text : '',
         handoverTemplate: personality.resolvedPrompts.handover,
       }));
   }
@@ -343,7 +345,7 @@ for (const withPlan of [false, true]) {
     const root = join(storage, repair ? 'text-only-repair' : 'no-spurious-reminder');
     await mkdir(root);
     const responses = legacyScenario.responses.flatMap(step => repair &&
-      ['spawn_subagent', 'finish_task', 'finish_request'].includes(step.tool)
+      ['spawn_agent', 'update_goal'].includes(step.tool)
       ? [{ agent: step.agent, text: 'A text-only final answer without the required tool.' }, step] : [step]);
     const result = await runOnce({ ...options, config: promptConfig, storage: root, scenario: { ...scenario, responses } });
     assert.equal(result.outcome, 'completed');
@@ -355,13 +357,13 @@ for (const withPlan of [false, true]) {
     assert.deepEqual(state.configuration.personalities.map(p => p.personalityPrompts), resolved.personalities.map(p => p.personalityPrompts));
     for (const [sessionPath, text, reminderCount] of [
       [state.orchestrator.sessionPath, orchestratorText, repair ? 2 : 0],
-      [state.tasks[0].attempts[0].sessionPath, subagentText, repair ? 1 : 0],
+      [state.tasks[0].attempts[0].sessionPath, subagentText, 0],
     ]) {
       const messages = (await readFile(store.path('runs', result.runId, sessionPath), 'utf8'))
         .trim().split('\n').map(line => JSON.parse(line)).filter(entry => entry.type === 'message').map(entry => entry.message);
       const content = message => typeof message.content === 'string' ? message.content
         : message.content.filter(part => part.type === 'text').map(part => part.text).join('');
-      const seeds = messages.filter(message => message.role === 'assistant' && message.provider === 'refainery');
+      const seeds = messages.filter(message => message.role === 'assistant' && message.model === 'firstReply');
       assert.equal(seeds.length, 1);
       assert.equal(content(seeds[0]), text.firstReply);
       assert.ok(messages.some(message => message.role === 'system' &&
@@ -385,11 +387,13 @@ for (const withPlan of [false, true]) {
         content(message).startsWith(orchestratorText.subagentReview)));
     }
   }
-  // Two text-only stops exhaust the single reminder; no implicit completion.
+  // Continued active goals never become implicit success. Empty worker
+  // responses receive one reminder and are never fabricated into handovers.
   for (const [name, responses] of [
-    ['orchestrator-ignores-reminder', [{ agent: 'orchestrator', text: 'Done' }, { agent: 'orchestrator', text: 'Still done' }]],
+    ['orchestrator-ignores-reminder', [{ agent: 'orchestrator', text: 'Done' }, { agent: 'orchestrator', text: 'Still done' },
+      { agent: 'orchestrator', error: 'Stop the offline script' }]],
     ['worker-ignores-reminder', [...legacyScenario.responses.slice(0, 2),
-      { agent: 'worker', text: 'Done' }, { agent: 'worker', text: 'Still done' }]],
+      { agent: 'worker', text: '' }, { agent: 'worker', text: '' }]],
   ]) {
     const root = join(storage, name);
     await mkdir(root);
@@ -410,10 +414,9 @@ for (const limit of [0, 15]) {
   await writeFile(join(runtimeConfig, 'runtime.json'), JSON.stringify({ schemaVersion: 1, maxInferenceCalls: limit }));
   const responses = [
     ...Array.from({ length: 16 }, (_, i) => ({ agent: 'orchestrator',
-      tool: 'update_plan', arguments: { markdown: `# Revision ${i}` } })),
-    { agent: 'orchestrator', tool: 'finish_request',
-      arguments: { outcome: 'success', summary: 'Completed beyond the old cap.',
-        rationale: 'All scripted plan revisions completed.' } },
+      tool: 'update_plan', arguments: { explanation: `Revision ${i}`, plan: [] } })),
+    { agent: 'orchestrator', tool: 'update_goal', arguments: { status: 'complete' } },
+    { agent: 'orchestrator', text: 'Completed beyond the old cap.' },
   ];
   const execution = runOnce({ ...options, config: runtimeConfig, storage: runtimeStorage,
     scenario: { ...scenario, responses } });
@@ -422,16 +425,33 @@ for (const limit of [0, 15]) {
   const saved = await loadProduction(new Store(runtimeStorage));
   const checkpoint = saved.runs[0].checkpoints.at(-1);
   assert.equal(checkpoint.configuration.runtime.maxInferenceCalls, limit);
-  assert.equal(saved.inferences.length, limit || 17);
+  assert.equal(saved.inferences.length, limit || 18);
   const frozen = JSON.parse(await readFile(join(runtimeStorage, 'runs', checkpoint.runId, 'config', 'frozen.json'), 'utf8'));
   assert.deepEqual(frozen.runtime, { schemaVersion: 1, maxInferenceCalls: limit, promptTimeoutMs: 0 });
+}
+
+// A status decision alone cannot manufacture a successful run. Missing or
+// failed summaries and invalid worker endings remain explicit interruptions.
+for (const [name, responses, goalStatus] of [
+  ['summary-provider-error', [scenario.responses.at(-2), { agent: 'orchestrator', error: 'Summary failed' }], 'complete'],
+  ['summary-empty', [scenario.responses.at(-2), { agent: 'orchestrator', text: '' }], 'complete'],
+  ['worker-provider-error', [scenario.responses[1], { agent: 'implementer', error: 'Worker failed' }], 'active'],
+]) {
+  const root = join(storage, name);
+  await mkdir(root);
+  await assert.rejects(runOnce({ ...options, storage: root, scenario: { ...scenario, responses } }), /Milestone incomplete/);
+  const saved = (await loadProduction(new Store(root))).runs[0].checkpoints.at(-1);
+  assert.equal(saved.status, 'interrupted');
+  assert.equal(saved.goal.status, goalStatus);
+  assert.equal(saved.resultSummary, null);
+  assert.ok(saved.tasks.every(task => task.attempts.every(attempt => attempt.handover === null)));
 }
 
 // Scripted errors use the real interruption path too; keep them out of the
 // completed dataset used by the browser checks.
 for (const [name, responses] of [
   ['provider-error', [{agent:'orchestrator', error:'Scripted inference failure'}]],
-  ['exhausted', [{agent:'orchestrator', tool:'update_plan', arguments:{markdown:'# Plan'}}]],
+  ['exhausted', [{agent:'orchestrator', tool:'update_plan', arguments:{plan:[]}}]],
   ['tool-error', scenario.responses.map((step, index) => index === 5
     ? {...step, arguments:{command:'exit 7'}} : step)],
 ]) {

@@ -61,10 +61,10 @@ test('journal write failure poisons all later writes instead of continuing with 
 test('runtime v2 freezes config once and reconstructs plans without checkpoint/document files', async t => {
   const { flow, store } = await jsonlFixture(await directory(t));
   await flow.beginTurn();
-  for (let i = 0; i < 5; i++) await flow.action('orchestrator', flow.state.orchestrator.sessionId, `plan-${i}`, 'update_plan', { markdown: `# Plan ${i}` });
+  for (let i = 0; i < 5; i++) await flow.action('orchestrator', flow.state.orchestrator.sessionId, `plan-${i}`, 'update_plan', { explanation: `Plan ${i}`, plan: [] });
   const saved = await loadRun(store, flow.state.runId);
   assert.deepEqual(saved.state, flow.state); assert.equal(saved.history.length, 7);
-  assert.equal(saved.documents.length, 5); assert.equal(saved.documents.find(document => document.path === saved.state.plan).text, '# Plan 4');
+  assert.equal(saved.documents.length, 5); assert.equal(saved.documents.find(document => document.path === saved.state.plan).text, '# Plan\n\nPlan 4');
   for (const path of ['checkpoints', 'plans', 'handovers', 'inferences', 'exports']) assert.deepEqual(await names(store.path(flow.prefix, path)), []);
   const log = await readFile(store.path(flow.prefix, 'workflow.jsonl'), 'utf8');
   assert(!log.includes('"personalities"')); assert(!log.includes('"sdkVersion"'));
@@ -90,7 +90,7 @@ test('execution provenance supports native containers and historical sandbox rec
 test('control projections preserve session, assignment, receipt and decision identities', async t => {
   const { flow } = await jsonlFixture(await directory(t));
   await flow.beginTurn();
-  await flow.action('orchestrator', flow.state.orchestrator.sessionId, 'assign', 'spawn_subagent', {
+  await flow.action('orchestrator', flow.state.orchestrator.sessionId, 'assign', 'spawn_agent', {
     personality: 'worker', model: 'default', title: 'Task', assignment: 'Original assignment', rationale: 'Proceed',
   });
   const previous = structuredClone(flow.state);
@@ -124,10 +124,10 @@ test('unpublished partial native writes are invisible; published corruption is f
 test('incomplete journal tail is explicit and blocks dispatch; complete invalid records fail closed', async t => {
   const { flow, store } = await jsonlFixture(await directory(t));
   await flow.beginTurn();
-  await flow.action('orchestrator', flow.state.orchestrator.sessionId, 'finish', 'finish_request', { outcome: 'success', summary: 'Done', rationale: 'Verified' });
+  await flow.action('orchestrator', flow.state.orchestrator.sessionId, 'finish', 'update_goal', { status: 'complete' });
   await flow.endTurn();
   flow.state.orchestrator.transcript = { state: 'saved', path: 'sessions/orchestrator.jsonl', error: null };
-  await flow.finishRequest();
+  await flow.finishGoal('Done');
   assert.deepEqual(await queuedRequests(store), []);
   const path = store.path(flow.prefix, 'workflow.jsonl');
   await appendFile(path, '{"sequence":');

@@ -6,16 +6,15 @@ import type { Type as SchemaType, TSchema } from "@earendil-works/pi-ai";
 // cleanups, renames, or prompt "improvements". Do not change them without approval.
 
 // ── Tool text: review model-facing descriptions here ─────────────
-// Wording is intentionally preserved; moving text is not a prompt revision.
 export const workflowText = {
-  update_plan: "Updates your plan for completing the REQUEST.",
-  spawn_subagent: "Spawn a subagent to execute a TASK from your PLAN.",
-  finish_task: "Finish your task with a stop reason and submit your work to the Orchestrator.",
-  finish_request: "Finish the REQUEST to submit your work to the customer.",
+  get_goal: "Read the original objective and current goal status. This does not change the goal.",
+  update_goal: "Update the goal status. Use complete only when the original objective is achieved and all required work is verified. Use blocked when progress requires user input or an external change, not merely because work is difficult or unfinished. Use paused only at the user's explicit request. After updating, stop goal work and give the user a final summary of results, evidence, and anything incomplete.",
+  update_plan: "Update the plan with an optional explanation and a list of steps. Each step has status pending, in_progress, or completed. At most one step may be in_progress. Completing a plan does not complete the goal.",
+  spawn_agent: "Delegate a bounded TASK to a subagent. Execution is sequential: this call yields to the harness, which returns the worker's final response for your review. A handover is not proof of success.",
 };
 
 // ── Tool schemas and implementation ──────────────────────────────
-type Action = "update_plan" | "spawn_subagent" | "finish_task" | "finish_request";
+type Action = "get_goal" | "update_goal" | "update_plan" | "spawn_agent";
 type Host = (callId: string, name: Action, args: Record<string, unknown>) => Promise<unknown>;
 
 /** Thin Pi-facing definitions. The backend binds caller identity and owns every
@@ -27,18 +26,19 @@ export function createWorkflowExtension(
 ): (pi: ExtensionAPI) => void {
   const text = () => Type.String({ minLength: 1, maxLength: 65536 });
   const definitions = [
+    { name: "get_goal", description: workflowText.get_goal,
+      parameters: Type.Object({}, { additionalProperties: false }) },
+    { name: "update_goal", description: workflowText.update_goal,
+      parameters: Type.Object({ status: Type.Union([
+        Type.Literal("complete"), Type.Literal("blocked"), Type.Literal("paused"),
+      ]) }, { additionalProperties: false }) },
     { name: "update_plan", description: workflowText.update_plan,
-      parameters: Type.Object({ markdown: text() }, { additionalProperties: false }) },
-    { name: "spawn_subagent", description: workflowText.spawn_subagent,
+      parameters: Type.Object({ explanation: Type.Optional(text()), plan: Type.Array(Type.Object({
+        step: text(), status: Type.Union([Type.Literal("pending"), Type.Literal("in_progress"), Type.Literal("completed")]),
+      }, { additionalProperties: false })) }, { additionalProperties: false }) },
+    { name: "spawn_agent", description: workflowText.spawn_agent,
       parameters: Type.Object({ personality: Type.Union(subagentIds.map((id) => Type.Literal(id))), model: Type.Literal("default"),
         title: text(), assignment: text(), rationale: text() }, { additionalProperties: false }) },
-    { name: "finish_task", description: workflowText.finish_task,
-      parameters: Type.Object({ markdown: text(), stopReason: Type.Union([
-        Type.Literal("success"), Type.Literal("failure"), Type.Literal("context-limit"),
-      ]) }, { additionalProperties: false }) },
-    { name: "finish_request", description: workflowText.finish_request,
-      parameters: Type.Object({ outcome: Type.Union([Type.Literal("success"), Type.Literal("failure"), Type.Literal("question")]),
-        summary: text(), rationale: text() }, { additionalProperties: false }) },
   ] as const;
   return (pi) => {
     for (const tool of definitions) {
@@ -48,7 +48,7 @@ export function createWorkflowExtension(
           // Every schema above is a closed object; Pi validates it before execute.
           const saved = await host(callId, tool.name, args as Record<string, unknown>);
           return { content: [{ type: "text", text: JSON.stringify(saved) }],
-            details: saved, terminate: tool.name !== "update_plan" };
+            details: saved, terminate: tool.name === "spawn_agent" };
         },
       });
     }

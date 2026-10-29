@@ -67,9 +67,9 @@ try {
     await page.setViewportSize({width,height:1000});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   }
-  // A paused run shows its question, not a final-completion summary.
+  // A blocked goal shows unfinished work, not a final-completion summary.
   const pausedServer = createAppServer(undefined,
-    new Store(process.env.REFAINERY_CHECK_STORAGE + '/question-before-dispatch'), 'test');
+    new Store(process.env.REFAINERY_CHECK_STORAGE + '/blocked-before-dispatch'), 'test');
   await new Promise(resolve => pausedServer.listen(0, '127.0.0.1', resolve));
   try {
     const pausedPage = await browser.newPage();
@@ -79,7 +79,7 @@ try {
     await pausedPage.locator('.floor-job-button').last().click();
     const pausedInspector = pausedPage.locator('.floor-inspector');
     assert.match(await pausedInspector.textContent(), /waiting-for-user/);
-    await pausedInspector.getByText('Question for user', { exact: true }).click();
+    await pausedInspector.getByText('Unfinished goal summary', { exact: true }).click();
     assert.ok(await pausedInspector.getByText('Which target should be used?', { exact: true }).isVisible());
     assert.equal(await pausedInspector.getByText('Final outcome summary', { exact: true }).count(), 0);
     await pausedPage.close();

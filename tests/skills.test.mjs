@@ -62,10 +62,10 @@ test('skills are scoped per personality, return exact contents, and survive sour
 
 test('both roles get skill tools even with no file or shell tools; omission grants no skills', async t => {
   const root = await setup(t);
-  await save(root, 'worker', { ...overlay('worker', ['review.md']), availableTools: ['finish_task'] });
+  await save(root, 'worker', { ...overlay('worker', ['review.md']), availableTools: ['get_goal'] });
   const config = await loadConfiguration(root);
   assert.deepEqual(config.personalities[0].allowedSkills, []);
-  assert.deepEqual(config.personalities[1].availableTools, ['finish_task', 'skill_list', 'skill_read']);
+  assert.deepEqual(config.personalities[1].availableTools, ['get_goal', 'skill_list', 'skill_read']);
   assert.equal((await call(tools(config, config.personalities[1]).skill_read, { filename: 'review.md' })).content[0].text, content);
 });
 
@@ -128,10 +128,10 @@ test('actual server boot rejects missing skills, unknown tools, and role-forbidd
   for (const [value, pattern] of [
     [overlay('orchestrator', ['missing.md']), /missing skill: missing.md/],
     [overlay('worker', ['missing.md']), /worker allows missing skill: missing.md/],
-    [{ ...overlay('worker'), availableTools: ['unknown_tool', 'finish_task'] }, /Unauthorized tool.*worker.*unknown_tool/],
-    [{ ...overlay('worker'), availableTools: ['spawn_subagent', 'finish_task'] }, /Unauthorized tool.*worker.*spawn_subagent/],
-    [{ ...overlay('orchestrator'), availableTools: ['unknown_tool', 'update_plan', 'spawn_subagent', 'finish_request'] }, /Unauthorized tool.*unknown_tool/],
-    [{ ...overlay('orchestrator'), availableTools: ['bash', 'update_plan', 'spawn_subagent', 'finish_request'] }, /Unauthorized tool.*bash/],
+    [{ ...overlay('worker'), availableTools: ['unknown_tool', 'get_goal'] }, /Unauthorized tool.*worker.*unknown_tool/],
+    [{ ...overlay('worker'), availableTools: ['spawn_agent', 'get_goal'] }, /Unauthorized tool.*worker.*spawn_agent/],
+    [{ ...overlay('orchestrator'), availableTools: ['unknown_tool', 'get_goal', 'update_goal', 'update_plan', 'spawn_agent'] }, /Unauthorized tool.*unknown_tool/],
+    [{ ...overlay('orchestrator'), availableTools: ['bash', 'get_goal', 'update_goal', 'update_plan', 'spawn_agent'] }, /Unauthorized tool.*bash/],
     [{ ...overlay('orchestrator'), availableTools: [] }, /Missing workflow tool/],
   ]) {
     for (const id of ['orchestrator', 'worker']) await save(root, id, overlay(id));
@@ -149,7 +149,7 @@ test('real Pi sessions call skill tools without workspace tools and preserve the
   const root = await setup(t);
   for (const id of ['orchestrator', 'worker']) await save(root, id, {
     ...overlay(id, ['review.md']),
-    ...(id === 'worker' ? { availableTools: ['finish_task'] } : {}),
+    availableTools: id === 'worker' ? ['get_goal'] : ['get_goal', 'update_goal', 'update_plan', 'spawn_agent'],
   });
   const config = await loadConfiguration(root), store = new Store(root);
   const flow = new Workflow(store, await enqueue(store, 'Test skills'), {
@@ -174,13 +174,14 @@ test('real Pi sessions call skill tools without workspace tools and preserve the
   for (const personality of config.personalities) {
     const agent = await adapter.create({ ...personality, resolvedPrompts: { ...personality.resolvedPrompts, finalAnswer: '' } });
     try {
+      if (personality.role === 'orchestrator') flow.state.orchestrator.sessionId = agent.sessionId;
       assert.ok(agent.session.getActiveToolNames().includes('skill_read'));
       assert.ok(agent.session.getActiveToolNames().includes('skill_list'));
       assert.ok(!agent.session.getActiveToolNames().includes('read_skill'));
       assert.ok(!agent.session.getActiveToolNames().includes('list_skills'));
       assert.ok(!agent.session.getActiveToolNames().includes('read'));
       await agent.prompt('Use your skills');
-      const results = agent.session.messages.filter(m => m.role === 'toolResult');
+      const results = agent.session.messages.filter(m => m.role === 'toolResult' && m.toolName !== 'get_goal');
       assert.equal(results.length, 2);
       assert.equal(JSON.parse(results[0].content[0].text)[0].filename, 'review.md');
       assert.equal(results[1].content[0].text, content);

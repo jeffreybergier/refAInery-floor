@@ -21,8 +21,8 @@ model/provider supports them. Live capability and billing verification remain
 part of the Pi spike. Provider-native searches/fetches may incur separate charges.
 Search/fetch results are untrusted external content, not workflow instructions.
 
-In production, the orchestrator allows search only. Both implementer and tester allow search and fetch alongside
-Pi's standard read/write/edit/bash tools. The local tools must be constructed by
+Both roles default to search and fetch. The orchestrator also has native `read`;
+implementer and tester have Pi's standard read/write/edit/bash tools. The local tools must be constructed by
 the backend from the personality allowlist; this extension does not supply them.
 
 ## Explicit session-scoped loading
@@ -63,30 +63,39 @@ unverified; the deterministic first milestone deliberately avoids web calls.
 The backend injects TypeBox from its pinned Pi SDK and a caller-bound persistence
 callback. This avoids runtime module resolution from the separate config repo.
 
-- `update_plan` saves complete Markdown and returns its revision without ending
-  the orchestrator turn.
-- `spawn_subagent` and `finish_request` save the orchestrator's next action and yield.
-- `finish_task` saves the worker handover/stop reason and yields.
+- `get_goal({})` reads the immutable objective and current status; both roles have it.
+- `update_goal({status})` accepts `complete`, `blocked`, or `paused`, only from
+  the orchestrator. After persistence it allows a final customer response, not
+  further tools. This is not an independent correctness check.
+- `update_plan({plan, explanation?})` takes `{step, status}` entries using
+  `pending`, `in_progress`, or `completed`, with at most one in progress. It
+  stores a rendered Markdown revision without ending the turn.
+- `spawn_agent` saves the next assignment and yields. Personality/model/title/
+  assignment/rationale arguments retain refAInery's sequential delegation contract.
 
-The tool catalog is `refainery-tools-v6`. Worker stop reasons are `success`,
-`failure`, and `context-limit`; request outcomes are `success`, `failure`, and
-`question`. The backend maps request success/failure to the existing
-completed/failed run statuses. A question saves a `waiting-for-user` run, with
-its question in `resultSummary`, no end timestamp, and a durable native session
-publication. There is no automatic resume or user-answer ingestion yet. Old tool
-names/outcomes are not accepted for new calls; generated v1 storage is not migrated.
+The tool catalog is `refainery-tools-v7`. `create_goal` is not exposed; intake
+creates the goal. Workers use ordinary final responses, not `finish_task`.
+The harness records their stop reason as `final-response` or `context-limit`.
+No `finish_request` remains. A goal update plus a durable final summary/session
+produces a completed run or a stopped blocked/paused run. Blocked/paused runs
+retain phase `waiting-for-user` and block fresh intake until recovery/archive.
+There is no automatic resume or user-answer ingestion. Old calls are rejected
+for new execution, but saved historical runs remain readable.
 
-All four execute sequentially. Yielding calls return Pi's termination flag only
-after the backend acknowledges durable state. The backend additionally forbids
-mixing terminal workflow tools with other calls in a single assistant message;
-otherwise a batch could defeat the intended yield. Host errors become failed
-tool results, never fabricated success. Default file loading registers no tools.
-Role checks, idempotency, sequential scheduling, session publication and journal checkpoints
-are backend responsibilities, not extension-local state. There is no plan-before-
-action requirement or single-assignment limit. Any request outcome may be reported
-without a worker, and handover headings are guidance rather than validation gates.
-The existing inference/context limits, tool schemas and persistence safeguards
-still apply.
+All four tools execute sequentially. `spawn_agent` alone returns Pi's termination
+flag, after the backend acknowledges durable state. Delegation and goal updates
+cannot share a batch with another tool. Errors become failed tool results, never
+fabricated success. Default file loading registers no tools. Role checks,
+mutation idempotency, sequential scheduling and publication remain backend-owned.
+There is no plan-before-action requirement or single-assignment limit; handover
+headings and completion verification are instructions, not validation gates.
+The startup goal exchange uses the same goal-read handler but is harness-seeded
+assistant/tool history, visibly marked as such, not an extra inference.
+
+The web factory also accepts an optional `enabled()` predicate. The adapter uses
+it to suppress provider-native web tools during context handoff and final summary
+so those capabilities cannot bypass an empty local-tool loadout. The faux
+transport passes an empty web allowlist and never exercises paid web services.
 
 ## Skill tools
 
@@ -114,7 +123,7 @@ only environment data. Both environments load these same implementations.
 
 The container checks types against pinned Pi 1.4.0 declarations, tests provider
 mappings and workflow registration, then runs actual Pi sessions using the faux
-provider and Docker worker tools. Test personalities omit native web capabilities.
+provider and native Pi tools. The faux transport omits native web capabilities.
 No host Node installation, 1Password or model service is needed. Third-party
 declaration checking remains skipped for the existing upstream NodeNext/optional
 dependency issues; extension implementation code is strictly checked.

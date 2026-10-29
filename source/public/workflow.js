@@ -55,7 +55,7 @@ export function workflowPresentation(data) {
     }
     return { ...run, title: `${run.title}${run.metadata?.isArchived ? " (archived)" : ""}`,
       checkpoint, status: checkpoint.phase === "awaiting-review" ? "awaiting-review" : checkpoint.status,
-      summary: `Request ${run.requestId} · Phase: ${checkpoint.phase} · Latest checkpoint ${String(checkpoint.number).padStart(6, "0")}`,
+      summary: `${checkpoint.goal ? "Goal" : "Request"} ${run.requestId} · Phase: ${checkpoint.phase} · Latest checkpoint ${String(checkpoint.number).padStart(6, "0")}`,
       tasks, plan: document(run.id, checkpoint.plan),
       plans: (checkpoint.plans ?? []).map((entry) => ({ ...entry, document: document(run.id, entry.path) })),
       inferences: (data.inferences ?? []).filter((call) => call.runId === run.id),

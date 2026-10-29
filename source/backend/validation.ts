@@ -18,7 +18,7 @@ export function validateCheckpoint(value: unknown, previous?: Checkpoint): asser
   if (state.configuration.models.some(model => model.compactionReserveTokens !== undefined &&
       model.compactionReserveTokens >= model.contextWindow)) throw new Error("Invalid model context reserve");
   const allowed = state.configuration.subagentIds;
-  if (["refainery-tools-v4", "refainery-tools-v5", "refainery-tools-v6"].includes(state.configuration.toolCatalogVersion) && !allowed) {
+  if (["refainery-tools-v4", "refainery-tools-v5", "refainery-tools-v6", "refainery-tools-v7"].includes(state.configuration.toolCatalogVersion) && !allowed) {
     throw new Error("Missing frozen subagent allowlist");
   }
   if (allowed) {
@@ -42,13 +42,35 @@ export function validateCheckpoint(value: unknown, previous?: Checkpoint): asser
       }
     }
   }
+  if (state.configuration.toolCatalogVersion === "refainery-tools-v7") {
+    if (!state.goal) throw new Error("Missing goal");
+    if (["failed", "waiting-for-user"].includes(state.status) ||
+        (["completed", "blocked", "paused"].includes(state.status) &&
+         (!state.resultSummary?.trim() || state.pendingAction !== null || state.failure !== null))) {
+      throw new Error("Invalid goal run boundary");
+    }
+  }
+  if (state.goal) {
+    const expected = { completed: "complete", blocked: "blocked", paused: "paused" }[state.status];
+    if ((expected && state.goal.status !== expected) ||
+        (state.pendingAction?.kind === "finish" && state.pendingAction.outcome !== state.goal.status) ||
+        (state.status === "running" && state.goal.status !== "active" && state.pendingAction?.kind !== "finish")) {
+      throw new Error("Invalid goal boundary");
+    }
+    if (state.configuration.toolCatalogVersion === "refainery-tools-v7" &&
+        (state.decisions.some(d => !["spawn_agent", "update_goal"].includes(d.action)) ||
+         Object.values(state.receipts).some(r => !["spawn_agent", "update_goal", "update_plan"].includes(r.action)) ||
+         state.tasks.some(t => t.attempts.some(a => a.stopReason !== null &&
+           !["final-response", "context-limit"].includes(a.stopReason))))) throw new Error("Legacy action in goal protocol");
+  }
+  const waiting = ["waiting-for-user", "blocked", "paused"].includes(state.status);
   const before = (a: string, b: string) => Date.parse(a) <= Date.parse(b);
   if (!before(state.startedAt, state.savedAt) ||
       (state.endedAt && !before(state.endedAt, state.savedAt)) ||
       ((state.phase === "ended") !== ["completed", "failed"].includes(state.status)) ||
       (state.phase === "ended" && (!state.endedAt || state.orchestrator.transcript.state !== "saved")) ||
-      ((state.phase === "waiting-for-user") !== (state.status === "waiting-for-user")) ||
-      (state.status === "waiting-for-user" && (state.endedAt !== null ||
+      ((state.phase === "waiting-for-user") !== waiting) ||
+      (waiting && (state.endedAt !== null ||
         state.orchestrator.transcript.state !== "saved" || !state.resultSummary?.trim() ||
         state.pendingAction !== null || state.failure !== null ||
         state.orchestrator.turns.some((turn) => !turn.endedAt) ||
@@ -91,6 +113,9 @@ export function validateCheckpoint(value: unknown, previous?: Checkpoint): asser
         state.startedAt !== previous.startedAt || !before(previous.savedAt, state.savedAt) ||
         JSON.stringify(state.configuration) !== JSON.stringify(previous.configuration) ||
         (previous.phase === "ended" && (state.status !== previous.status || state.endedAt !== previous.endedAt))) throw new Error("Invalid checkpoint chain");
+    if (JSON.stringify(previous.goal) !== JSON.stringify(state.goal) &&
+        (!previous.goal || !state.goal || previous.goal.objective !== state.goal.objective ||
+         previous.goal.status !== "active")) throw new Error("Changed goal history");
     if (previous.orchestrator.sessionId && (state.orchestrator.sessionId !== previous.orchestrator.sessionId ||
         state.orchestrator.sessionPath !== previous.orchestrator.sessionPath)) throw new Error("Changed orchestrator identity");
     for (const old of previous.tasks) {

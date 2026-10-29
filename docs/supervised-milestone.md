@@ -42,8 +42,8 @@ Their reviewed contents, hashes, SDK version and tool catalog version are frozen
 before each execution. `subagents.json` selects exactly `implementer` and `tester`
 in both environments. The tool schema and backend enforce these choices; dispatch
 uses the selected personality's prompts and tools. Task/attempt records retain
-that selection. Test personalities omit native web capabilities; their scripts
-only call local/workflow tools. Old configurations without a selection manifest
+that selection. Both roles default to search and fetch, but the faux transport
+omits provider-native web capabilities; offline scripts only call local/workflow tools. Old configurations without a selection manifest
 retain the legacy worker. See `schemas/config/v1/README.md` for the full contract.
 
 `runtime.json` configures `maxInferenceCalls` across all sessions in a run.
@@ -57,45 +57,67 @@ context estimator or hard-coded context cutoff. `model.json` optionally supplies
 `contextWindow` and `compactionReserveTokens`, frozen per run; omission uses the
 provider catalog capacity and Pi's reserve. Pi's threshold detection is enabled,
 but every compaction is cancelled. Its threshold hook steers a worker with the
-unchanged `contextHandback` application instruction and enables only `finish_task`
-with `stopReason: "context-limit"`, once per session. This uses Pi's persisted
-system-role steering (system/developer on the wire), not user-role custom text.
+`contextHandback` application instruction and disables all tools, including
+provider-native web capabilities, once per session. The worker returns a final
+handover; the harness records `context-limit`, without a model-supplied enum.
+This uses Pi's persisted system-role steering (system/developer on the wire),
+not user-role custom text. An already finished nonempty response needs no handoff.
 Actual compaction, manual compaction, and overflow-recovery omission/replay are
-not used. The orchestrator's threshold is an explicit interruption because it
-has no worker finish tool.
+not used. The orchestrator's threshold is an explicit interruption.
 Model/provider defaults and capacities, transport/tool timeouts, cancellation and
 fatal-error stops still apply. The former 90-second provider-timeout override is
 removed; no provider/agent retries or automatic replay are enabled.
 
 ## Ownership and sequencing
 
-The application binds caller role/session identity to these tools:
+Intake creates a goal with the exact original objective and status `active`.
+The objective cannot be rewritten by agents. The application binds role/session
+identity to these tools:
 
-- Orchestrator: `update_plan`, `spawn_subagent`, `finish_request`.
-- Worker: `finish_task`, plus its configured file/shell/web capabilities.
+- Orchestrator: `get_goal`, `update_goal`, `update_plan`, `spawn_agent`, `read`,
+  `skill_list`, `skill_read`, `web_search`, `web_fetch`.
+- Workers: `get_goal`, `read`, `write`, `edit`, `bash`, `skill_list`, `skill_read`,
+  `web_search`, `web_fetch`.
 
-Worker stop reasons are `success`, `failure`, and `context-limit`. These report
-why the attempt stopped, not independent verification of the request. Request
-outcomes are `success`, `failure`, and `question`; the first two produce
-`completed` and `failed` run statuses. Any outcome may be reported before worker
-dispatch; success does not require a worker handover. A nonempty Markdown handover
-is required by `finish_task`, but its headings are not enforced by the backend.
+The orchestrator's first inference sees a seeded assistant `get_goal({})` call
+and matching real result. Optional `firstReply` text precedes the pair. Native
+history identifies the seed with provider `refainery`, model `seeded-get-goal`,
+zero usage and a provenance custom entry; it is not a model call. The seed occurs
+once per new orchestrator session, never at worker-review boundaries. Both roles
+may subsequently read the goal; workers cannot change it or delegate further.
 
-A question retains any saved plan, the question (`resultSummary`), and orchestrator
-session publication, then saves status/phase `waiting-for-user` without an end
-timestamp. It stops execution and blocks new dispatch just like other unfinished
-runs. It is not completion or an interruption. Answer ingestion and resuming a
-paused run are not implemented yet; operator intervention is required. No
-process or inference remains running while waiting.
+Workers return nonempty final responses as handovers. The harness records
+`final-response` or `context-limit`, not model-claimed success/failure. Handover
+headings are guidance, not a gate. Errors, cancellation and truncation do not
+become handovers. An empty response gets one reminder before interruption.
+
+The orchestrator uses `update_goal` with `complete`, `blocked`, or `paused`, then
+returns a final customer-facing summary. The tool disables further tools but
+allows Pi's follow-up response. Only after the summary and session are durable
+can the run finalize. A status update alone is not successful completion.
+An active goal continues after clean text-only stops using the `finalAnswer`
+prompt within existing inference/timeout limits. Completion checking compares
+requirements and evidence through prompt guidance; there is no audit tool or
+mandatory evidence document. Pausing only at an explicit user request is also
+prompt guidance, not a semantic authorization validator.
+
+`complete` becomes a `completed` run. `blocked` and `paused` retain those run
+statuses, use phase `waiting-for-user`, and have no end timestamp. They stop
+execution without success and block new intake until explicit recovery or
+archive. Answer ingestion and resume are not implemented. Historical
+`finish_task`/`finish_request` records remain readable without reinterpretation.
 
 The application owns dispatch and persistence. Plans are optional; neither
 assignment nor finalization requires a plan or a revision in the current turn.
 Actions reference the latest plan when present, otherwise `null`. A worker's
-`{{ PLAN }}` placeholder receives an empty string when there is no plan. A yielding
-workflow tool must be the only tool call in its
-assistant message. The tool termination result stops Pi's automatic follow-up.
-Receipts make repeat call IDs idempotent; changed arguments with an existing ID
-remain an error.
+`{{ PLAN }}` placeholder receives an empty string when there is no plan.
+`update_plan` takes `{plan: [{step, status}], explanation?}` and renders each
+revision as Markdown. Steps use `pending`, `in_progress`, or `completed`; only
+one may be in progress. Plan completion is not goal completion.
+`spawn_agent` and `update_goal` must each be the only call in their assistant
+message. Only delegation terminates Pi's follow-up; goal updates need a final
+summary. Mutation receipts make repeat call IDs idempotent; changed arguments
+with an existing ID remain an error. `get_goal` is a read, not a checkpoint.
 
 After a worker handover, the application publishes its synced native Pi session,
 disposes that session, and saves the review checkpoint. Production also commits
@@ -103,8 +125,8 @@ each control checkpoint locally in Git. Only then does the orchestrator resume.
 It may assign another worker without updating the plan. Each worker has its own
 session and accepted journal handover, but shares the container and workspace.
 Temporary files and background services are not erased at assignment boundaries.
-The final decision precedes the orchestrator's final session publication and
-terminal checkpoint.
+The goal status decision precedes the final customer response, orchestrator
+session publication, and terminal/waiting checkpoint.
 
 ## Docker workspace
 

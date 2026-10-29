@@ -63,7 +63,8 @@ GitPublisher.prototype.publish = async function(files, message) {
 const finalOptions = { storage: join(root, 'test'), config, prompt: 'Final publication failure',
   selectedModel: model.model, registryURL: join(config, model.registry), apiKey: '',
   git: { root, environment: 'test' }, scenario: { prompt: 'Final publication failure', responses: [
-    { agent: 'orchestrator', tool: 'finish_request', arguments: { outcome: 'success', summary: 'Done', rationale: 'Done' } },
+    { agent: 'orchestrator', tool: 'update_goal', arguments: { status: 'complete' } },
+    { agent: 'orchestrator', text: 'Done' },
   ] } };
 try {
   await assert.rejects(runOnce(finalOptions), error => {

@@ -15,18 +15,23 @@ function hook(factory) {
 }
 const types = (payload) => (payload.tools ?? []).map((tool) => tool.type);
 
-test('production-style tool lists permit search; only worker has local tools/fetch', () => {
-  for (const id of ['worker', 'orchestrator']) {
-    const agent = { availableTools: id === 'worker'
-      ? ['read', 'write', 'edit', 'bash', 'web_search', 'web_fetch'] : ['web_search'] };
-    assert.ok(agent.availableTools.includes('web_search'));
-    const result = hook(createWebSearchExtension(agent.availableTools, openrouter))({});
-    assert.deepEqual(types(result), id === 'worker'
-      ? ['openrouter:web_search', 'openrouter:web_fetch'] : ['openrouter:web_search']);
-    for (const tool of ['read', 'write', 'edit', 'bash']) {
-      assert.equal(agent.availableTools.includes(tool), id === 'worker');
-    }
+test('both roles support search and fetch without replacing native file tools', () => {
+  for (const available of [['read', 'web_search', 'web_fetch'], ['read', 'write', 'edit', 'bash', 'web_search', 'web_fetch']]) {
+    const result = hook(createWebSearchExtension(available, openrouter))({});
+    assert.deepEqual(types(result), ['openrouter:web_search', 'openrouter:web_fetch']);
   }
+});
+
+test('handoff/final-summary mode disables provider-native tools too', () => {
+  let enabled = true;
+  const run = hook(createWebSearchExtension(['web_search', 'web_fetch'], openrouter, () => enabled));
+  const active = run({});
+  assert.equal(active.tools.length, 2);
+  enabled = false;
+  assert.deepEqual(types(run(active)), []);
+  assert.deepEqual(types(run({})), []);
+  enabled = true;
+  assert.equal(run({}).tools.length, 2);
 });
 
 test('search and fetch permissions are independent', () => {
