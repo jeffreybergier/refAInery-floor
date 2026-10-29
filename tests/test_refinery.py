@@ -1,4 +1,5 @@
 """Launcher construction tests. No real Docker or 1Password calls here."""
+import json
 import tempfile
 from pathlib import Path
 import unittest
@@ -6,15 +7,33 @@ from unittest.mock import patch
 import refinery
 
 
+class CredentialTests(unittest.TestCase):
+    def test_extracts_only_required_fields_and_rejects_missing_credentials(self):
+        fields = [{"label": name, "value": value} for name, value in [
+            ("OPENROUTER_API_KEY", "model-secret"),
+            ("GITHUB_TOKEN", "github-secret"), ("password", "unrelated")]]
+        with patch.object(refinery.subprocess, "run") as run:
+            run.return_value.stdout = json.dumps({"fields": fields})
+            self.assertEqual(refinery.production_credentials(), {
+                "OPENROUTER_API_KEY": "model-secret", "GITHUB_TOKEN": "github-secret"})
+            for missing in ("OPENROUTER_API_KEY", "GITHUB_TOKEN"):
+                run.return_value.stdout = json.dumps({"fields": [
+                    field for field in fields if field["label"] != missing]})
+                with self.assertRaisesRegex(RuntimeError, missing):
+                    refinery.production_credentials()
+
+
 class LauncherTests(unittest.TestCase):
     def setUp(self):
         self.call = self.enterContext(patch.object(refinery.subprocess, "call", return_value=0))
-        self.key = self.enterContext(patch.object(refinery, "production_key", return_value="test-secret"))
+        self.key = self.enterContext(patch.object(refinery, "production_credentials", return_value={
+            "OPENROUTER_API_KEY": "test-secret", "GITHUB_TOKEN": "test-github-secret"}))
 
     def launch(self, *args):
         self.assertEqual(refinery.main(list(args)), 0)
         return self.call.call_args.args[0], self.call.call_args.kwargs["env"]
 
+    @patch.dict("os.environ", {"GITHUB_TOKEN": "ambient-secret", "GH_TOKEN": "ambient-secret"})
     def test_test_actions_only_use_docker_and_test_mounts(self):
         for action in ["build", "serve", "run", "check", "reset"]:
             with self.subTest(action=action):
@@ -23,6 +42,8 @@ class LauncherTests(unittest.TestCase):
                 self.assertEqual(env["REFAINERY_ENV"], "test")
                 self.assertTrue(env["REFAINERY_HOST_STORAGE"].endswith("refAInery-storage/test"))
                 self.assertEqual(env["OPENROUTER_API_KEY"], "")
+                self.assertEqual(env["GITHUB_TOKEN"], "")
+                self.assertEqual(env["GH_TOKEN"], "")
                 self.assertEqual(env["REFAINERY_GIT_ROOT"], "")
                 self.assertFalse(any(":/storage-repo" in part for part in command))
         self.key.assert_not_called()
@@ -43,6 +64,8 @@ class LauncherTests(unittest.TestCase):
             command, env = self.launch("prod", "run", "--prompt-file", str(prompt))
             self.assertIn(f"{prompt}:/app/request.md:ro", command)
             self.assertEqual(env["OPENROUTER_API_KEY"], "test-secret")
+            self.assertEqual(env["GITHUB_TOKEN"], "test-github-secret")
+            self.assertNotIn("test-github-secret", " ".join(command))
             self.assertEqual(env["REFAINERY_GIT_ROOT"], "/storage-repo")
             self.assertIn(f"{refinery.ROOT.parent / 'refAInery-storage'}:/storage-repo", command)
             self.assertNotIn("test-secret", " ".join(command))
@@ -53,6 +76,7 @@ class LauncherTests(unittest.TestCase):
         command, env = self.launch("prod", "archive", "--run-id", "run-example")
         self.assertEqual(command[-4:], ["node", "source/archive-run.ts", "--run-id", "run-example"])
         self.assertEqual(env["OPENROUTER_API_KEY"], "")
+        self.assertEqual(env["GITHUB_TOKEN"], "")
         self.assertEqual(env["REFAINERY_GIT_ROOT"], "/storage-repo")
         self.assertIn(f"{refinery.ROOT.parent / 'refAInery-storage'}:/storage-repo", command)
         command, env = self.launch("test", "archive", "--run-id", "run-example")

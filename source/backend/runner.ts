@@ -14,7 +14,7 @@ import { resolveModelLimits, ModelConfigurationError, type ModelLimits } from ".
 
 export interface RunOptions extends ModelLimits {
   storage: string; config: string; prompt: string; selectedModel: string;
-  registryURL: string; apiKey: string; signal?: AbortSignal;
+  registryURL: string; apiKey: string; githubToken?: string; signal?: AbortSignal;
   scenario?: Scenario;
   git?: { root: string; environment: "test" | "prod" };
   onProgress?: (stage: string) => void;
@@ -84,10 +84,12 @@ export async function runOnce(options: RunOptions) {
       };
       await workflow.publishCheckpoint();
     }
-    sandbox = new Sandbox(`refainery-${engine.state.runId}`, workspace);
+    sandbox = new Sandbox(`refainery-${engine.state.runId}`, workspace,
+      undefined, scripted ? undefined : options.githubToken);
+    options.githubToken = undefined;
     stage("starting-isolated-workspace");
     const sandboxImage = await sandbox.start();
-    await engine.journal.append("sandbox", { image: sandboxImage, name: sandbox.name, network: "none", hostMount: "workspace-only", workspace: sandbox.workspace, workerWorkspace: sandbox.workerWorkspace });
+    await engine.journal.append("sandbox", { image: sandboxImage, name: sandbox.name, network: sandbox.network, hostMount: "workspace-only", workspace: sandbox.workspace, workerWorkspace: sandbox.workerWorkspace });
     const adapter = new PiAdapter(store, engine, registry, options.selectedModel, options.apiKey, sandbox,
       config.runtime.maxInferenceCalls, scripted, config.runtime.promptTimeoutMs);
     await adapter.initialize();

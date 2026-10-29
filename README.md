@@ -33,7 +33,7 @@ Pi sessions, workflow journal and dashboard reader**. Only model responses and c
 differ. Test runs execute actual tools, not fabricated tool results.
 
 The host needs Python 3 and Docker Compose. Production execution additionally
-needs the 1Password CLI. No host Node, npm, Playwright or Apple SDK installation
+needs the 1Password CLI and both model and GitHub credentials. No host Node, npm, Playwright or Apple SDK installation
 is needed. Image building downloads dependencies; subsequent runs use the image.
 Source is mounted for development, but `node_modules` stays inside the image.
 Rebuild after changing dependency manifests or the Dockerfile.
@@ -197,8 +197,16 @@ sequential subagent assignments, not concurrent execution.
 Review `refAInery-config/prod/model.json` and `prod/agents/*.json`. The model file
 contains the selection previously recorded by the verified milestone; it is
 ordinary configuration, not a secret. `MODEL_SELECTED` and `MODEL_REGISTRY` in
-1Password are no longer read. Keep the API key in the existing **Dev Key -
-refAInery** item as `OPENROUTER_API_KEY`.
+1Password are no longer read. Keep both required credentials in the existing
+**Dev Key - refAInery** item: `OPENROUTER_API_KEY` and `GITHUB_TOKEN`.
+The launcher reads them only for `prod run` and fails if either is absent.
+The model key stays in the controller; the GitHub token is passed to production
+workers as `GH_TOKEN` and `GITHUB_TOKEN`, with a GitHub HTTPS credential helper
+using `gh auth git-credential`. No token is placed in command arguments, remote
+URLs, run snapshots, or workspace credential files by the harness. Worker
+processes and Docker administrators can access the worker environment; agents
+must not print credentials. GitHub authentication does not provide Actions
+repository secrets or override the token's repository permissions.
 
 ```sh
 python3 refinery.py prod serve
@@ -206,7 +214,7 @@ python3 refinery.py prod run --prompt-file examples/milestone/request.md
 ```
 
 **Production run makes paid model calls.** Only that action invokes 1Password.
-The viewer can refresh the public catalog without credentials. There is no
+The viewer can refresh the public catalog without credentials. There is no interactive
 GitHub login, storage clone, SDK installation, or arbitrary config/storage-root
 option in normal startup. Both directories are the sibling `prod/` directories.
 
@@ -219,8 +227,12 @@ publication in disposable repositories. The viewer does not get this Git mount.
 The existing worker sandbox is retained: Pi and orchestration run in the app
 container; file/shell tools execute in a separate Altivec worker with only its
 scratch workspace. The trusted controller has Docker socket access to manage
-workers. This implementation adds no network-egress policy or additional
-credential/mount enforcement. It does not grant agents access to app checkouts.
+workers. Credential-enabled production workers use Docker bridge networking
+for GitHub access; this is outbound network access, not a GitHub-only egress
+allowlist. Test workers remain offline (`--network none`) and receive no GitHub
+or model credentials, including credentials inherited by the host launcher.
+Workers retain the read-only root filesystem, unprivileged user, resource limits,
+and workspace-only mount. They do not gain access to app checkouts.
 
 The workflow is still supervised and single-request, with no automatic queue
 draining or replay. Multiple worker assignments are supported sequentially;

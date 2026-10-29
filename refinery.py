@@ -10,15 +10,19 @@ import sys
 ROOT = Path(__file__).resolve().parent
 
 
-def production_key():
+def production_credentials():
     result = subprocess.run(
         ["op", "item", "get", "Dev Key - refAInery", "--format", "json"],
         capture_output=True, text=True, check=True,
     )
-    for field in json.loads(result.stdout).get("fields", []):
-        if field.get("label") == "OPENROUTER_API_KEY" and field.get("value"):
-            return field["value"]
-    raise RuntimeError("1Password item has no OPENROUTER_API_KEY")
+    fields = {field.get("label"): field.get("value")
+              for field in json.loads(result.stdout).get("fields", [])}
+    credentials = {}
+    for name in ("OPENROUTER_API_KEY", "GITHUB_TOKEN"):
+        if not fields.get(name):
+            raise RuntimeError(f"1Password item has no {name}")
+        credentials[name] = fields[name]
+    return credentials
 
 
 def container_name(args):
@@ -75,10 +79,10 @@ def main(argv=None):
     env.update(REFAINERY_ENV=args.environment,
                REFAINERY_HOST_STORAGE=str(ROOT.parent / "refAInery-storage" / args.environment),
                REFAINERY_PORT=str(getattr(args, "port", 8080)),
-               OPENROUTER_API_KEY="",
+               OPENROUTER_API_KEY="", GITHUB_TOKEN="", GH_TOKEN="",
                REFAINERY_GIT_ROOT="/storage-repo" if args.environment == "prod" and args.action in ("run", "archive") else "")
     if args.environment == "prod" and args.action == "run":
-        env["OPENROUTER_API_KEY"] = production_key()
+        env.update(production_credentials())
     try:
         return subprocess.call(command(args), cwd=ROOT, env=env)
     except KeyboardInterrupt:

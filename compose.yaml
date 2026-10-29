@@ -9,6 +9,7 @@ services:
       REFAINERY_MODE: ${REFAINERY_ENV:-test}
       REFAINERY_HOST_STORAGE: ${REFAINERY_HOST_STORAGE}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       REFAINERY_GIT_ROOT: ${REFAINERY_GIT_ROOT:-}
     volumes:
       - ./source:/app/source:ro

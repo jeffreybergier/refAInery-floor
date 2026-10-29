@@ -9,12 +9,13 @@ export async function createWorkspace(workspace: string) {
   await mkdir(workspace, { mode: 0o777 });
 }
 
-/** No shell on the host, credentials in the child environment, or agent-chosen Docker flags. */
-async function docker(args: string[], input = "", timeout = 45000): Promise<{ text: string; code: number }> {
+/** No host shell or agent-chosen Docker flags. Secrets are explicitly scoped to worker creation. */
+async function docker(args: string[], input = "", timeout = 45000,
+  credentials: Record<string, string> = {}): Promise<{ text: string; code: number }> {
   return new Promise((resolve, reject) => {
     const env = Object.fromEntries(["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "TMPDIR"]
       .flatMap((key) => process.env[key] ? [[key, process.env[key]!]] : []));
-    const child = spawn("docker", args, { env, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn("docker", args, { env: { ...env, ...credentials }, stdio: ["pipe", "pipe", "pipe"] });
     const chunks: Buffer[] = []; let size = 0; let failed = false;
     const timer = setTimeout(() => { failed = true; child.kill("SIGKILL"); }, timeout);
     const collect = (data: Buffer) => {
@@ -61,8 +62,13 @@ export class Sandbox {
   readonly workspace: string;
   readonly workerWorkspace: string;
   readonly image: string;
+  readonly network: "bridge" | "none";
+  private readonly githubToken?: string;
   constructor(name: string, workspace: string,
-    image = "ghcr.io/jeffreybergier/altivec-intelligence:latest") {
+    image = "ghcr.io/jeffreybergier/altivec-intelligence:latest",
+    githubToken?: string) {
+    this.githubToken = githubToken;
+    this.network = githubToken ? "bridge" : "none";
     this.name = name; this.workspace = workspace; this.image = image;
     this.workerWorkspace = `/workspace/${basename(workspace)}`;
   }
@@ -80,11 +86,22 @@ export class Sandbox {
     const hostWorkspace = process.env.REFAINERY_HOST_STORAGE
       ? join(process.env.REFAINERY_HOST_STORAGE, relative("/app/storage", this.workspace))
       : this.workspace;
-    const result = await docker(["run", "-d", "--name", this.name, "--network", "none", "--read-only",
+    // Pass values via the Docker client's environment, never command arguments.
+    // Configure HTTPS git authentication without writing credentials to the workspace.
+    const credentials: Record<string, string> = this.githubToken
+      ? { GH_TOKEN: this.githubToken, GITHUB_TOKEN: this.githubToken } : {};
+    const githubArgs = this.githubToken ? [
+      "--env", "GH_TOKEN", "--env", "GITHUB_TOKEN",
+      "--env", "GIT_CONFIG_COUNT=1",
+      "--env", "GIT_CONFIG_KEY_0=credential.https://github.com.helper",
+      "--env", "GIT_CONFIG_VALUE_0=!gh auth git-credential",
+    ] : [];
+    const result = await docker(["run", "-d", "--name", this.name, "--network", this.network, "--read-only",
+      ...githubArgs,
       "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "64",
       "--memory", "512m", "--cpus", "1", "--user", "65534:65534", "--tmpfs", "/tmp:rw,size=64m",
       "--mount", `type=bind,source=${hostWorkspace},target=${this.workerWorkspace}`, "-w", this.workerWorkspace,
-      "--entrypoint", "node", imageId, "-e", "setInterval(() => {}, 1000)"]);
+      "--entrypoint", "node", imageId, "-e", "setInterval(() => {}, 1000)"], "", 45000, credentials);
     if (result.code) throw new Error("Could not start isolated sandbox");
     this.started = true;
     return imageId;
