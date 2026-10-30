@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { mkdtemp, rm, appendFile, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { loadTimeline, nativeItems, timelinePage } from '../source/backend/timeline.ts';
+import { loadTimeline, nativeItem, timelinePage } from '../source/backend/timeline.ts';
 import { timelineFixture } from './helpers/timeline-fixture.mjs';
 import { jsonlFixture, assistant } from './helpers/jsonl.mjs';
 import { createAppServer } from '../source/server.ts';
@@ -15,9 +15,11 @@ async function fixture(t, options) {
   return timelineFixture(root, options);
 }
 const flat = data => data.groups.flatMap(group => group.items);
-test('timeline interleaves a serial tree by publication, including parent returns and rollover', async t => {
+const blocks = data => flat(data).flatMap(item => item.blocks);
+test('timeline preserves each native record, exact payload and causal order across parent returns and rollover', async t => {
   const { store, flow } = await fixture(t);
   const data = await loadTimeline(store, flow.state.runId), items = flat(data);
+  assert.equal(data.schemaVersion, 2);
   assert.equal(data.legacy, false);
   assert.equal(data.agents.length, 7);
   assert.equal(data.agents.at(-2).depth, 5);
@@ -27,59 +29,95 @@ test('timeline interleaves a serial tree by publication, including parent return
   ]);
   const root = data.groups.filter(g => g.agentId === 'agent-001');
   assert.deepEqual(root.map(g => g.resumed), [false, true, true]);
-  assert.equal(new Set(root.map(g => g.sessionId)).size, 1, 'one parent session split across child activity');
+  assert.equal(new Set(root.map(g => g.sessionId)).size, 1);
   assert.equal(items.filter(i => i.kind === 'handoff').length, 6);
   assert.equal(items.filter(i => i.kind === 'return').length, 6);
   assert.equal(items.filter(i => i.kind === 'rollover').length, 1);
   assert(items.every((item, i) => !i || item.source.sequence >= items[i - 1].source.sequence));
   assert.equal(new Set(items.map(i => i.id)).size, items.length);
-  const kinds = new Set(items.map(i => i.kind));
+  const seen = new Set();
+  const files = new Map();
+  for (const item of items) {
+    if (!files.has(item.source.path)) files.set(item.source.path,
+      (await readFile(store.path(flow.prefix, item.source.path), 'utf8')).trimEnd().split('\n').map(JSON.parse));
+    assert.deepEqual(item.payload, files.get(item.source.path)[item.source.line - 1], 'JSON payload is the complete source line');
+    if (item.source.annotation) {
+      assert.equal(item.source.path, 'workflow.jsonl');
+      assert.equal(item.payload.type, 'checkpoint');
+    } else {
+      const key = `${item.source.path}:${item.source.line}`;
+      assert(!seen.has(key), 'native source line appears exactly once'); seen.add(key);
+      if (Array.isArray(item.payload.message?.content)) {
+        assert.deepEqual(item.blocks.filter(block => block.contentIndex !== undefined).map(block => block.contentIndex),
+          item.payload.message.content.map((_, index) => index));
+      }
+    }
+  }
+  assert.equal(seen.size, [...files.entries()].filter(([path]) => path.startsWith('sessions/')).reduce((count, [, lines]) => count + lines.length, 0));
+  const kinds = new Set([...items.map(i => i.kind), ...blocks(data).map(b => b.kind)]);
   for (const kind of ['user', 'system', 'developer', 'agent', 'reasoning', 'tool-call', 'tool-result', 'nested-tool',
-    'image', 'shell', 'extension', 'notice', 'unknown', 'usage', 'context', 'session', 'handoff', 'return', 'rollover', 'lifecycle']) {
-    assert(kinds.has(kind), kind);
-  }
+    'image', 'shell', 'extension', 'notice', 'unknown', 'usage', 'context', 'session', 'handoff', 'return', 'rollover', 'lifecycle']) assert(kinds.has(kind), kind);
   assert(items.some(i => i.source.activeBranch === false));
-  assert(items.some(i => i.kind === 'context' && i.title.startsWith('Context edited')));
-  assert(items.some(i => i.kind === 'user' && i.text.includes('<script>')));
-  assert(!JSON.stringify(data).includes('DO NOT DISPLAY REDACTED FIXTURE TEXT'));
-  assert(!JSON.stringify(data).includes('encrypted-fixture-payload'));
-  assert(!JSON.stringify(data).includes('opaque-fixture-signature'));
-  assert.equal(items.filter(i => i.image).length, 2);
-  assert(items.filter(i => i.image).every(i => i.image.mimeType === 'image/png'));
+  assert(!JSON.stringify(blocks(data)).includes('DO NOT DISPLAY REDACTED FIXTURE TEXT'));
+  assert(!JSON.stringify(blocks(data)).includes('encrypted-fixture-payload'));
+  assert(JSON.stringify(items.map(i => i.payload)).includes('encrypted-fixture-payload'), 'raw JSON is not a filtered inspector');
+  assert.equal(blocks(data).filter(b => b.image).length, 2);
+  assert(blocks(data).filter(b => b.image).every(b => b.image.mimeType === 'image/png'));
+  const callTargets = new Map(items.flatMap(item => item.blocks.map((block, index) => [`${item.id}-block-${index}`, { item, block }])));
   for (const result of items.filter(i => i.callId === 'session-local-call' && i.kind === 'tool-result')) {
-    const call = items.find(i => i.id === result.relatedItemId);
-    assert.equal(call.sessionId, result.sessionId);
-    assert.equal(call.agentId, result.agentId);
-    assert.equal(call.relatedItemId, result.id);
+    const call = callTargets.get(result.relatedItemId);
+    assert.equal(call.item.sessionId, result.sessionId);
+    assert.equal(call.item.agentId, result.agentId);
+    assert.equal(call.block.relatedItemId, result.id);
   }
-  assert.equal(items.find(i => i.text.startsWith('A reused call ID')).relatedItemId, undefined);
+  const mixed = items.find(i => i.blocks.some(b => b.callId === 'fixture-command'));
+  assert.equal(mixed.kind, 'agent');
+  assert.deepEqual(mixed.blocks.map(b => b.kind), ['reasoning', 'text', 'reasoning', 'tool-call', 'text', 'tool-call']);
+  for (const call of mixed.blocks.filter(b => b.callId)) {
+    const result = items.find(i => i.id === call.relatedItemId);
+    assert.equal(result.kind, 'tool-result');
+    assert.notEqual(result.id, mixed.id);
+    assert.equal(result.callId, call.callId);
+  }
+  assert.equal(items.find(i => i.blocks.some(b => b.text.startsWith('A reused call ID'))).relatedItemId, undefined);
   const pages = [];
   for (let offset = 0; offset !== null;) {
-    const page = timelinePage(data, offset, 7);
-    pages.push(...flat(page)); offset = page.nextOffset;
+    const page = timelinePage(data, offset, 7); pages.push(...flat(page)); offset = page.nextOffset;
   }
-  assert.deepEqual(pages, items, 'paging neither loses nor duplicates split groups');
+  assert.deepEqual(pages, items, 'paging never splits a native record or drops blocks');
 });
-test('all Pi entry families and future values have explicit inspectable representations', () => {
+test('all Pi entry families and future values retain their full original JSON', () => {
   const timestamp = '2026-10-30T12:00:00.000Z';
   for (const type of ['model_change', 'thinking_level_change', 'usage', 'compaction', 'context_edit',
     'branch_summary', 'custom', 'custom_message', 'label', 'session_info', 'future_entry']) {
-    const result = nativeItems({ type, id: 'entry', parentId: null, timestamp,
-      summary: 'Example', customType: 'example', content: 'Saved content', replacement: null });
-    assert(result.length > 0, type);
-    assert(result.every(item => typeof item.text === 'string'), type);
+    const entry = { type, id: 'entry', parentId: null, timestamp, future: { keep: true },
+      summary: 'Example', customType: 'example', content: 'Saved content', replacement: null };
+    const result = nativeItem(entry);
+    assert(result.blocks.length > 0, type);
+    assert(result.blocks.every(block => typeof block.text === 'string'), type);
+    assert.deepEqual(result.payload, entry);
   }
   for (const role of ['system', 'user', 'developer', 'assistant', 'toolResult', 'bashExecution', 'custom',
     'branchSummary', 'compactionSummary', 'future_role']) {
-    const result = nativeItems({ type: 'message', timestamp, message: { role, content: 'Example', summary: 'Example' } });
-    assert(result.length > 0, role);
+    const entry = { type: 'message', timestamp, message: { role, content: 'Example', summary: 'Example' } };
+    const result = nativeItem(entry);
+    assert(result.blocks.length > 0, role);
+    assert.deepEqual(result.payload, entry);
   }
-  const result = nativeItems({ type: 'message', timestamp, message: assistant([
-    { type: 'text', text: 'Before' }, { type: 'thinking', thinking: 'Recorded thought' },
+  const entry = { type: 'message', timestamp, message: assistant([
+    { type: 'text', text: 'Before', textSignature: 'opaque' }, { type: 'thinking', thinking: 'Recorded thought' },
     { type: 'toolCall', id: 'one', name: 'read', arguments: {} }, { type: 'text', text: 'After' },
-  ]) });
-  assert.deepEqual(result.map(i => i.kind), ['agent', 'reasoning', 'tool-call', 'agent']);
-  assert.equal(nativeItems({ type: 'message', timestamp, message: assistant('plain') }).some(i => i.kind === 'developer'), false);
+  ]) };
+  const original = structuredClone(entry), result = nativeItem(entry);
+  assert.equal(result.kind, 'agent');
+  assert.deepEqual(result.blocks.map(b => b.kind), ['text', 'reasoning', 'tool-call', 'text']);
+  assert.deepEqual(result.blocks.map(b => b.contentIndex), [0, 1, 2, 3]);
+  assert.deepEqual(result.payload, original); assert.deepEqual(entry, original);
+  assert.equal(nativeItem({ type: 'message', timestamp, message: assistant('plain') }).kind, 'agent');
+  for (const name of ['__proto__', 'constructor', 'toString']) {
+    assert.equal(nativeItem({ type: name, timestamp }).kind, 'unknown');
+    assert.equal(nativeItem({ type: 'message', timestamp, message: { role: name, content: 'Opaque custom role' } }).kind, 'unknown');
+  }
 });
 test('only durable native prefixes and committed journal entries are visible; corruption fails closed', async t => {
   const { store, flow } = await fixture(t);
@@ -89,8 +127,7 @@ test('only durable native prefixes and committed journal entries are visible; co
   await appendFile(path, '\n{"unpublished":"tail"');
   await appendFile(store.path(flow.prefix, 'workflow.jsonl'), '{"uncommitted":');
   const after = await loadTimeline(store, flow.state.runId);
-  assert.equal(after.incomplete, true);
-  assert.equal(after.revision, before.revision);
+  assert.equal(after.incomplete, true); assert.equal(after.revision, before.revision);
   assert.deepEqual(after.groups, before.groups);
   const changed = Buffer.from(original); changed[10] = changed[10] === 65 ? 66 : 65;
   await writeFile(path, changed);
@@ -102,40 +139,32 @@ test('legacy native sessions remain readable without inventing a v3 tree', async
   const fixture = await jsonlFixture(root);
   fixture.manager.appendMessage(assistant('Legacy reply')); await fixture.publish();
   const data = await loadTimeline(fixture.store, fixture.flow.state.runId);
-  assert.equal(data.legacy, true);
-  assert.equal(data.agents[0].id, 'orchestrator');
-  assert(flat(data).some(item => item.text === 'Legacy reply'));
+  assert.equal(data.legacy, true); assert.equal(data.agents[0].id, 'orchestrator');
+  assert(blocks(data).some(block => block.text === 'Legacy reply'));
 });
-test('archived interrupted jobs show partial responses and unpaired tool calls', async t => {
+test('archived interrupted jobs keep errors inside their assistant record and unpaired calls inside content', async t => {
   const { store, flow } = await fixture(t, { interrupted: true });
   const data = await loadTimeline(store, flow.state.runId);
-  assert.equal(data.archived, true);
-  assert.equal(data.status, 'interrupted');
-  assert(flat(data).some(i => i.kind === 'notice' && i.isError));
-  assert(flat(data).some(i => i.callId === 'unfinished-call' && !i.relatedItemId));
+  assert.equal(data.archived, true); assert.equal(data.status, 'interrupted');
+  assert(flat(data).some(i => i.kind === 'agent' && i.isError && i.blocks.some(b => b.kind === 'notice')));
+  assert(blocks(data).some(b => b.callId === 'unfinished-call' && !b.relatedItemId));
 });
-test('job HTTP routes enforce bounded revision-pinned pages and never execute work', async t => {
+test('job HTTP routes enforce bounded revision-pinned record pages and never execute work', async t => {
   const { store, flow } = await fixture(t);
   let calls = 0;
   const server = createAppServer(undefined, store, 'test', { enabled: () => true, busy: () => false, submit: () => { calls++; } });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
-  const origin = `http://127.0.0.1:${server.address().port}`;
-  const api = `${origin}/api/jobs/${flow.state.runId}`;
+  const origin = `http://127.0.0.1:${server.address().port}`, api = `${origin}/api/jobs/${flow.state.runId}`;
   const first = await (await fetch(api + '?limit=3')).json();
   assert.equal(flat(first).length, 3);
   assert.equal((await fetch(api + `?offset=3&limit=3&revision=${first.revision}`)).status, 200);
-  for (const query of ['?offset=-1', '?offset=1', '?limit=201', '?limit=0', '?offset=NaN']) {
-    assert.equal((await fetch(api + query)).status, 400, query);
-  }
+  for (const query of ['?offset=-1', '?offset=1', '?limit=201', '?limit=0', '?offset=NaN']) assert.equal((await fetch(api + query)).status, 400, query);
   assert.equal((await fetch(api + '?revision=stale')).status, 409);
   assert.equal((await fetch(api, { method: 'POST' })).status, 405);
   assert.equal((await fetch(api, { method: 'HEAD' })).status, 200);
   const page = await fetch(`${origin}/jobs/${flow.state.runId}`);
-  assert.equal(page.status, 200);
-  assert.match(await page.text(), /job\.js/);
-  for (const path of ['/jobs/%2e%2e%2f', '/api/jobs/run-../config', '/assets/../config/frozen.json']) {
-    assert.equal((await fetch(origin + path)).status, 404);
-  }
+  assert.equal(page.status, 200); assert.match(await page.text(), /job\.js/);
+  for (const path of ['/jobs/%2e%2e%2f', '/api/jobs/run-../config', '/assets/../config/frozen.json']) assert.equal((await fetch(origin + path)).status, 404);
   assert.equal(calls, 0);
 });

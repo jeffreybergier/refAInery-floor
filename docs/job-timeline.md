@@ -17,13 +17,36 @@ starts a new conversation group on the same instance. Agent identity never depen
 on a finite palette of colors. Error/attention and job-status colors retain their
 normal meaning.
 
-Messages are escaped plain text, not executable HTML or extension-rendered UI.
-Long messages get a short preview and expandable full text. Tool payloads,
-reasoning, instructions and administrative entries start collapsed. Each item
-has journal/session provenance and an inspector for stored metadata. Tool calls
-and results have session-scoped cross-links when their matching item is saved;
-links to a page not yet loaded are explicitly unavailable. No missing result or
-unrecorded reasoning is invented.
+Each native JSONL record is one outer card. An assistant message containing text,
+reasoning and several tool calls remains one card, with labeled sub-blocks in the
+original `content[0]`, `content[1]`, … order. Tool-result records are separate
+cards; they are never merged into calls. Record fields such as prompt sections,
+diagnostics and nested-call metadata are labeled separately from content-array
+blocks. An assistant message is not necessarily an entire agent turn.
+
+There are three information levels:
+
+1. **Preview:** every sub-block shows useful readable content immediately,
+   including tool arguments and result output. Text is limited to five visible
+   lines or 1,600 Unicode characters, whichever comes first. Safe raster images
+   appear as thumbnails. All sub-blocks remain visible so long reasoning cannot
+   hide a subsequent tool call.
+2. **Show more / Show less:** appears only when the readable text is truncated.
+   The limit accounts for wrapped lines and is remeasured locally on resize;
+   this is layout observation, not a live data refresh.
+3. **JSON payload:** one disclosure per outer card, containing the complete,
+   unfiltered parsed source record, pretty-printed as text only when opened.
+   It includes content, IDs, usage, signatures, image data and unknown fields.
+   It is not the previous filtered metadata inspector. Source downloads retain
+   original byte formatting.
+
+Every card has a source JSONL path/line and publication sequence. Workflow-derived
+handoff/return/lifecycle annotations use dashed cards explicitly marked as not
+being Pi messages; their JSON payload is the source journal checkpoint. Session
+headers are native records too. Tool results link to the exact content block of
+their call, scoped to the same session and branch. Cross-links to pages not yet
+loaded are explicitly unavailable. No missing result or reasoning is invented.
+All displayed content is escaped text, not executable HTML or extension-rendered UI.
 
 ## Data and ordering
 
@@ -65,27 +88,28 @@ installed Pi 1.4.0 session/message declarations.
 | User-role text / image blocks | User-role input; controller origin caveat |
 | System text, prompt-section patches, tool additions/removals | System instructions / prompt-loadout change |
 | Explicit developer role from an augmented/imported session | Developer instructions (recorded role) |
-| Assistant text | Agent message, preserving block order |
-| Thinking blocks | Recorded reasoning, expandable |
-| Redacted thinking | Explicit unavailable notice; encrypted signatures omitted |
-| Tool calls | Name, namespace, arguments, call ID, result link |
-| Tool results | Text/images, error state, structured details, usage metadata |
-| Nested tool-call records | Separate recorded-metadata item; not fabricated full transcripts |
+| Assistant text | Text sub-block inside the assistant-message card |
+| Thinking blocks | Reasoning sub-block inside that same card, visible preview |
+| Redacted thinking | Unavailable notice in preview; source fields retained in JSON |
+| Tool calls | Ordered sub-blocks with name, namespace, arguments, call ID and result link |
+| Tool results | Separate cards with text/images and error state; full details in JSON |
+| Nested tool-call metadata | Labeled record-field block inside the result card, not fabricated transcripts |
 | Direct bash execution | Command/output with exit/cancellation/truncation metadata |
 | Custom messages, including `display: false` | Extension messages, with terminal-hidden notice |
 | Custom extension state | Inspectable data; extension renderers are never executed |
 | Model/thinking-level changes, session info, labels | Session events |
 | Usage (including unknown operation kinds) | Recorded usage event |
 | Compaction, branch summaries, context edits | Context events preserving original history |
-| Error, abort, length and deferred stop reasons | Explicit notices; diagnostic/deferred metadata retained |
+| Error, abort, length and deferred stop reasons | Record-field notices within the owning card; full metadata retained |
 | Unknown roles, blocks or entry types | Labeled fallback and escaped stored data |
 
-Assistant usage/model/stop reason and tool-result details are in their metadata
-inspectors. Reasoning tokens are not added to output tokens again; the viewer
-currently displays stored usage rather than computing a new bill or token total.
-Opaque provider signatures are omitted from inspectors. Inline raster image
-previews allow PNG/JPEG/GIF/WebP only, never remote URLs or SVG. Source JSONL
-downloads preserve the original bytes, including opaque metadata.
+Assistant usage/model/stop reason and tool-result details remain in the complete
+JSON payload. Reasoning tokens are not added to output tokens again; the viewer
+displays stored usage rather than computing a new bill or token total. Human-readable
+previews omit opaque signatures and suppress redacted thinking; JSON payloads are
+unfiltered and no provider replay data is decoded. Inline raster previews allow
+PNG/JPEG/GIF/WebP only, never remote URLs or SVG. Unknown fields and unsafe image
+formats remain inspectable as JSON text.
 
 Pi normally has a **system** role, not a separate developer role. Frozen
 instructions appear in their own labeled directory and are never fabricated as
@@ -95,11 +119,13 @@ notifications absent from saved JSONL cannot be reconstructed and are not shown.
 
 ## Snapshot paging
 
-`GET /api/jobs/<run-id>?offset=0&limit=100` returns metadata and a page of grouped
-items. Limits are 1–200 items. Subsequent pages must supply the returned journal
-`revision`; a changed revision returns 409 rather than silently combining two
-snapshots. **Load more saved items** is a manual action, not polling. Groups that
-span a page boundary retain their IDs, stripe and instance identity. JSONL
+`GET /api/jobs/<run-id>?offset=0&limit=100` returns schema version 2 with metadata
+and a page of grouped records/annotations. Limits are 1–200 outer cards. A native
+record is never split across pages. Subsequent pages must supply the returned
+`revision`, which pins the journal hash and representation version; a mismatch
+returns 409 rather than combining snapshots or old block-level offsets with new
+record-level offsets. **Load more saved records** is a manual action, not polling.
+Groups spanning pages retain their IDs, stripe and instance identity. JSONL
 download links also pin the session publication hash.
 
 Corrupt records fail closed with an explicit unavailable message. A valid journal
@@ -117,10 +143,13 @@ test data or contacting any model/provider. Re-running it reuses matching demos;
 it does not replace or repair them. Nothing seeds at server startup. The normal
 writer lock excludes active execution while demo records are being created.
 
-- **Timeline showcase — synthetic offline data**: seven instances, repeated
+- **Message cards showcase — synthetic offline data**: seven instances, repeated
   definitions, depth five, parent resumption, context rollover, all item styles,
-  inline and rejected image previews, visible/redacted reasoning, successful and
-  failed tools, unpaired results, long messages, branches and context events.
+  a mixed assistant record with two tool calls and separate results, inline and
+  rejected images, visible/redacted reasoning, failed/unpaired tools, long text,
+  exact-five-line and wrapped-line previews, branches and context events. The old
+  Timeline showcase is preserved if previously seeded; this updated demo is added
+  separately rather than rewriting saved records.
 - **Timeline showcase — interrupted synthetic job**: archived interruption,
   partial response and a tool call without a recorded result. It does not block
   subsequent test intake.
@@ -135,5 +164,6 @@ credentials are copied into demo data.
 Unit tests cover causal order, all entry families, legacy records, branch history,
 rollover, page boundaries, call/result scoping, unpublished tails and corruption.
 The browser test reads the same actual fixture files through the HTTP routes and
-checks every item style, responsive indentation, keyboard interaction, escaped
-content, image restrictions, no polling and stale-page handling.
+checks every item style, atomic mixed-message cards, exact JSON equality,
+conditional preview expansion, responsive indentation, keyboard interaction,
+escaped content, image restrictions, no polling and stale-page handling.

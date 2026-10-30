@@ -55,44 +55,102 @@ function renderHeader(data) {
   }
   document.querySelector('#session-downloads').hidden = data.sessions.length === 0;
 }
+// Local layout observation only: no polling or additional storage reads.
+const previewUpdates = new Map();
+const previewObserver = new ResizeObserver(entries => {
+  for (const entry of entries) previewUpdates.get(entry.target)?.();
+});
+function preview(text, id, formatted) {
+  const wrapper = node('div', 'block-preview');
+  const clipped = Array.from(text).slice(0, 1600).join('');
+  const characterLimit = clipped.length < text.length;
+  const content = node(formatted ? 'pre' : 'p', `preview-text${formatted ? ' preview-code' : ''}`, clipped || 'Empty text block.');
+  content.id = id;
+  const toggle = node('button', 'preview-toggle', 'Show more');
+  toggle.type = 'button'; toggle.hidden = true;
+  toggle.setAttribute('aria-controls', id); toggle.setAttribute('aria-expanded', 'false');
+  let expanded = false;
+  const update = () => {
+    if (expanded) return;
+    const truncated = characterLimit || content.scrollHeight > content.clientHeight + 1;
+    toggle.hidden = !truncated;
+    wrapper.classList.toggle('is-truncated', truncated);
+  };
+  toggle.addEventListener('click', () => {
+    expanded = !expanded;
+    content.textContent = (expanded ? text : clipped) || 'Empty text block.';
+    content.classList.toggle('preview-expanded', expanded);
+    toggle.textContent = expanded ? 'Show less' : 'Show more';
+    toggle.setAttribute('aria-expanded', String(expanded));
+    wrapper.classList.toggle('is-expanded', expanded);
+    if (!expanded) requestAnimationFrame(update);
+  });
+  wrapper.append(content, toggle);
+  previewUpdates.set(content, update); previewObserver.observe(content);
+  return wrapper;
+}
+function related(target, id, label) {
+  const link = node('a', 'related-item', label);
+  link.href = `#${id}`;
+  const unavailable = node('span', 'text-body-secondary small', 'Related record is on a page not yet loaded.');
+  target.append(link, unavailable);
+  pendingLinks.push({ link, unavailable, target: id });
+}
+function renderBlock(block, item, index) {
+  const section = node('li', `record-block block-${block.kind}`);
+  section.id = `${item.id}-block-${index}`;
+  section.dataset.kind = block.kind;
+  if (block.contentIndex !== undefined) section.dataset.contentIndex = String(block.contentIndex);
+  const heading = node('div', 'block-heading');
+  const location = block.contentIndex !== undefined ? `content[${block.contentIndex}]` : block.field;
+  if (location) heading.append(node('span', 'block-location', location));
+  heading.append(node('h5', 'block-title', block.title));
+  section.append(heading);
+  const formatted = item.kind === 'tool-result' || !['text', 'reasoning', 'notice', 'workflow'].includes(block.kind);
+  section.append(preview(block.text, `${section.id}-preview`, formatted));
+  if (block.image) {
+    const image = node('img', 'item-attachment');
+    image.alt = 'Image attached to the saved Pi record'; image.loading = 'lazy';
+    image.src = `data:${block.image.mimeType};base64,${block.image.data}`;
+    section.append(image);
+  }
+  if (block.callId) section.append(node('p', 'block-call-id', `Call ${block.callId}`));
+  if (block.relatedItemId) related(section, block.relatedItemId, 'View recorded result');
+  else if (block.kind === 'tool-call') section.append(node('p', 'text-body-secondary small mb-0', 'No matching result in this saved snapshot.'));
+  return section;
+}
 function renderItem(item) {
-  const article = node('article', `timeline-item item-${item.kind}${item.isError ? ' item-error' : ''}`);
-  article.id = item.id;
-  article.dataset.kind = item.kind;
+  const article = node('article', `timeline-item item-${item.kind}${item.isError ? ' item-error' : ''}${item.source.annotation ? ' workflow-annotation' : ''}`);
+  article.id = item.id; article.dataset.kind = item.kind;
+  if (item.source.entryId) article.dataset.entryId = item.source.entryId;
   const heading = node('div', 'item-heading');
   const headingText = node('h4', 'item-title', `${item.title}${item.isError ? ' · needs attention' : ''}`);
   const time = node('time', 'item-time', new Date(item.at).toLocaleTimeString());
   time.dateTime = item.at; time.title = date(item.at);
   heading.append(headingText, time); article.append(heading);
+  const count = item.blocks.filter(block => block.contentIndex !== undefined).length;
+  const description = item.source.annotation ? 'Workflow annotation · not a Pi message'
+    : `${item.payload.type} record${count ? ` · ${count} content block${count === 1 ? '' : 's'}` : ''}`;
+  article.append(node('p', 'record-description', description));
   if (item.source.activeBranch === false) article.append(node('p', 'branch-note', 'Off the current Pi branch · preserved history'));
-  const body = node('div', 'item-body');
-  const formatted = ['tool-call', 'tool-result', 'nested-tool', 'shell', 'system', 'developer', 'unknown', 'usage', 'session', 'extension', 'context'].includes(item.kind);
-  if (item.text) body.append(formatted ? code(item.text) : node('p', 'item-text', item.text));
-  if (item.image) {
-    const image = node('img', 'item-attachment');
-    image.alt = 'Image attached to the saved Pi event';
-    image.loading = 'lazy';
-    // The server only emits validated inline raster formats, never URLs or SVG.
-    image.src = `data:${item.image.mimeType};base64,${item.image.data}`;
-    body.append(image);
-  }
-  const longText = !item.collapsed && item.text.length > 1600;
-  if (longText) article.append(node('p', 'item-text item-preview', `${item.text.slice(0, 320)}…`));
-  article.append(item.collapsed || longText ? disclosure(longText ? 'Show full content' : 'Show content', body, 'item-content') : body);
-  const source = node('p', 'item-source', `Journal #${item.source.sequence}${item.source.entryId ? ` · Entry ${item.source.entryId}` : ''}${item.callId ? ` · Call ${item.callId}` : ''}`);
-  article.append(source);
-  if (item.relatedItemId) {
-    const link = node('a', 'related-item', item.kind === 'tool-call' ? 'View recorded result' : 'View tool call');
-    link.href = `#${item.relatedItemId}`;
-    const unavailable = node('span', 'text-body-secondary small', 'Related item is on a page not yet loaded.');
-    article.append(link, unavailable);
-    pendingLinks.push({ link, unavailable, target: item.relatedItemId });
-  } else if (item.kind === 'tool-call') {
-    article.append(node('p', 'text-body-secondary small', 'No matching result in this saved snapshot.'));
-  } else if (item.kind === 'tool-result') {
-    article.append(node('p', 'text-body-secondary small', 'No matching call in this saved session.'));
-  }
-  if (item.details) article.append(disclosure('Stored metadata', code(item.details), 'item-inspector'));
+  const blocks = node('ol', 'record-blocks');
+  for (const [index, block] of item.blocks.entries()) blocks.append(renderBlock(block, item, index));
+  article.append(blocks);
+  if (item.callId) article.append(node('p', 'block-call-id', `Call ${item.callId}`));
+  if (item.relatedItemId) related(article, item.relatedItemId, 'View tool call');
+  else if (item.kind === 'tool-result') article.append(node('p', 'text-body-secondary small', 'No matching call on this saved session branch.'));
+  const footer = node('footer', 'record-footer');
+  footer.append(node('p', 'item-source', `${item.source.path}${item.source.line ? `:${item.source.line}` : ''} · Journal #${item.source.sequence}${item.source.entryId ? ` · Entry ${item.source.entryId}` : ''}`));
+  const payload = node('details', 'json-payload');
+  payload.append(node('summary', '', 'JSON payload'));
+  payload.addEventListener('toggle', () => {
+    if (payload.open && !payload.querySelector('pre')) {
+      // Exact parsed source record, pretty-printed as text. No filtering, HTML,
+      // signature decoding, or duplicate per-block payloads. Build only on demand.
+      payload.append(code(item.payload));
+    }
+  });
+  footer.append(payload); article.append(footer);
   return article;
 }
 function appendGroup(group) {
@@ -122,6 +180,7 @@ async function loadPage() {
     const response = await fetch(`/api/jobs/${encodeURIComponent(runId)}?${query}`);
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || 'Saved job unavailable.');
+    if (data.schemaVersion !== 2) throw new Error('The server is using an older timeline format. Restart it before reloading.');
     if (!snapshot) { renderHeader(data); snapshot = data.revision; }
     for (const group of data.groups) appendGroup(group);
     for (const { link, unavailable, target } of pendingLinks) {
@@ -130,7 +189,8 @@ async function loadPage() {
     }
     nextOffset = data.nextOffset;
     const count = timeline.querySelectorAll('.timeline-item').length;
-    document.querySelector('#item-count').textContent = `${count} of ${data.totalItems} saved items`;
+    document.querySelector('#item-count').textContent = `${count} of ${data.totalItems} records / annotations`;
+    requestAnimationFrame(() => { for (const update of previewUpdates.values()) update(); });
     loadStatus.textContent = count ? '' : 'No published activity yet.';
     loadStatus.hidden = count > 0;
     more.hidden = nextOffset === null;

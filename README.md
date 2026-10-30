@@ -256,10 +256,13 @@ Running requests are highlighted in orange; completed requests use green, and
 blocked/paused/failed requests use an attention state. Archived records remain
 visible. Status describes the last saved checkpoint, not proof of a live worker.
 Request titles open a separate job-detail page; the list has no inline details
-expansion. The job page interleaves published native JSONL items using the workflow
-journal's causal order, with indented agent groups, alternating neutral backgrounds,
-explicit handoffs/returns and context rollover. Tools, recorded reasoning, images,
-instructions and administrative Pi entries have distinct item presentations.
+expansion. The job page interleaves published native JSONL records using the
+workflow journal's causal order, with indented agent groups, alternating neutral
+backgrounds, explicit handoffs/returns and context rollover. Each native record is
+one card: assistant text, reasoning and tool calls stay together as ordered
+sub-blocks; tool results remain separate cards. Sub-blocks show five-line/1,600-
+character previews, with Show more only when truncated. Each card has one complete,
+unfiltered JSON payload disclosure. Workflow annotations are labeled separately.
 See [saved job timelines](docs/job-timeline.md) for coverage, provenance and safety.
 
 Generate comprehensive offline visual examples without replacing existing test data:

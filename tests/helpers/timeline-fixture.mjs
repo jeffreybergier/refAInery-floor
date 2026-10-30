@@ -6,7 +6,7 @@ import { enqueue, loadRun } from '../../source/backend/workflow.ts';
 import { captureSession } from '../../source/backend/sessions.ts';
 import { assistant } from './jsonl.mjs';
 
-export const showcasePrompt = 'Timeline showcase — synthetic offline data\nNested agents, parent resumption, context rollover, Pi message roles, reasoning, tools, images and session events. No model calls or production data were used.';
+export const showcasePrompt = 'Message cards showcase — synthetic offline data\nOne JSONL record per card, ordered text/reasoning/tool blocks, separate results, five-line previews and complete JSON payloads. No model calls or production data were used.';
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
 const message = (role, content, extra = {}) => ({ role, content, timestamp: Date.now(), ...extra });
 const config = () => ({ schemaVersion: 2, id: identity('config'), rootAgent: 'orchestrator',
@@ -93,11 +93,15 @@ export async function timelineFixture(root, { interrupted = false, padding = 0 }
     { type: 'text', text: 'Agent text remains in the order recorded, including interleaved reasoning and tool calls.' },
     { type: 'thinking', thinking: 'DO NOT DISPLAY REDACTED FIXTURE TEXT', redacted: true, thinkingSignature: 'encrypted-fixture-payload' },
     { type: 'toolCall', id: 'fixture-read', name: 'read', arguments: { path: 'example.txt' } },
+    { type: 'text', text: 'This text is still in the same assistant record, between two tool calls.' },
+    { type: 'toolCall', id: 'fixture-command', name: 'bash', arguments: { command: 'printf "second tool in one message"' } },
   ], 'toolUse'));
   manager.appendMessage(message('toolResult', [{ type: 'text', text: 'Example file contents.\n<script>window.fixturePwned = true</script>' },
     { type: 'image', mimeType: 'image/png', data: png }], { toolName: 'read', toolCallId: 'fixture-read', isError: false,
     details: { description: 'Tool-specific structured data' }, usage: assistant('').usage,
     nestedCalls: { complete: true, calls: [{ id: 'nested-1', name: 'file_stat', arguments: { path: 'example.txt' }, status: 'ok', durationMs: 3 }] } }));
+  manager.appendMessage(message('toolResult', [{ type: 'text', text: 'second tool in one message' }],
+    { toolName: 'bash', toolCallId: 'fixture-command', isError: false }));
   manager.appendMessage(assistant([{ type: 'toolCall', id: 'fixture-error', name: 'bash', arguments: { command: 'synthetic failure' } }], 'toolUse'));
   manager.appendMessage(message('toolResult', [{ type: 'text', text: 'Synthetic error: file not found.' }], { toolName: 'bash', toolCallId: 'fixture-error', isError: true }));
   manager.appendMessage(message('toolResult', [{ type: 'text', text: 'Historical result with no recorded matching call.' }], { toolName: 'unknown', toolCallId: 'orphan-result', isError: false }));
@@ -130,6 +134,9 @@ export async function timelineFixture(root, { interrupted = false, padding = 0 }
     { toolName: 'read', toolCallId: 'fixture-read', isError: false }));
   manager.appendMessage(message('user', 'Long controller prompt example. '.repeat(100)));
   manager.appendMessage(assistant('Long agent response example. '.repeat(100)));
+  manager.appendMessage(assistant('Multiline preview example.\nSecond line.\nThird line.\nFourth line.\nFifth line.\nSixth line.\nSeventh line.'));
+  manager.appendMessage(assistant('Exactly five lines.\nSecond.\nThird.\nFourth.\nFifth.'));
+  manager.appendMessage(assistant('Responsive wrapping example. ' + 'This line wraps differently on a narrow screen. '.repeat(6)));
   for (let i = 0; i < padding; i++) manager.appendMessage(assistant(`Pagination item ${i + 1}.`));
   await flow.flushSessions();
   await action(rootId, 'update_plan', { plan: [{ step: 'Inspect the timeline styles', status: 'in_progress' }] });
