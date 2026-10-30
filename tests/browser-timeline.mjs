@@ -22,6 +22,11 @@ try {
   browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
   const requests = [], errors = [];
+  await page.addInitScript(() => {
+    window.cspViolations = [];
+    document.addEventListener('securitypolicyviolation', event => window.cspViolations.push(event.effectiveDirective));
+  });
+  page.on('popup', popup => { errors.push('Unexpected popup from recorded content'); void popup.close(); });
   page.on('request', request => requests.push(request));
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(origin);
@@ -77,12 +82,12 @@ try {
   assert(!(await page.locator('#timeline').textContent()).includes('encrypted-fixture-payload'));
   assert.match(await mixed.locator('.block-reasoning .preview-text').first().textContent(), /Synthetic visible reasoning/);
   const shortCall = mixed.locator('.block-tool-call').first();
-  assert.match(await shortCall.locator('.preview-text').textContent(), /example\.txt/);
-  assert(await shortCall.locator('.preview-text').isVisible());
-  assert.equal(await shortCall.locator('.hljs-attr').textContent(), '"path"');
-  assert.equal(await shortCall.locator('.hljs-string').textContent(), '"example.txt"');
-  assert.notEqual(await shortCall.locator('.hljs-attr').evaluate(e => getComputedStyle(e).color),
-    await shortCall.locator('.hljs-string').evaluate(e => getComputedStyle(e).color));
+  await shortCall.scrollIntoViewIfNeeded();
+  await shortCall.locator('.structured-preview[data-ready=true]').waitFor();
+  assert.equal(await shortCall.locator('.structured-preview').getAttribute('data-mode'), 'tree');
+  assert.match(await shortCall.locator('.structured-host').textContent(), /path.*example\.txt/);
+  assert(await shortCall.locator('.structured-host').isVisible());
+  assert.equal(await shortCall.locator('[contenteditable=true]').count(), 0);
   assert.equal(await shortCall.locator('.preview-toggle').isVisible(), false);
   await shortCall.locator('.related-item').click();
   const firstResult = page.locator(`#${expectedMixed.blocks[3].relatedItemId}`);
@@ -97,7 +102,7 @@ try {
   await mixed.locator('.json-payload pre').waitFor();
   const raw = JSON.parse(await mixed.locator('.json-payload pre').textContent());
   assert.deepEqual(raw, expectedMixed.payload);
-  assert(await mixed.locator('.json-payload .hljs-attr').count() > 0);
+  assert.equal(await mixed.locator('.json-payload .structured-preview').count(), 0, 'payload remains source text');
   assert.equal(raw.message.content[0].thinkingSignature, 'opaque-fixture-signature');
   assert.equal(raw.message.content[2].thinkingSignature, 'encrypted-fixture-payload');
   await mixed.locator('.json-payload > summary').click();
@@ -108,38 +113,61 @@ try {
   assert(await page.locator('.workflow-annotation').count() > 0);
   assert.match(await page.locator('.workflow-annotation .record-description').first().textContent(), /not a Pi message/);
 
-  // All previews share a five-visible-line / 1600-character limit.
-  const blockWith = text => page.locator('.record-block').filter({ has: page.locator('.preview-text', { hasText: text }) });
-  const jsonResult = blockWith('JSON preview fixture');
-  const jsonPreview = jsonResult.locator('.preview-text');
-  await jsonResult.locator('.preview-toggle').waitFor({ state: 'visible' });
-  const clippedJSON = await jsonPreview.textContent();
-  assert.equal(Array.from(clippedJSON).length, 1600);
-  assert.match(clippedJSON, /^\{\n  "example":/);
-  assert.equal(await jsonPreview.locator('.hljs-attr').count(), 2);
-  await jsonResult.locator('.preview-toggle').click();
-  const fullJSON = await jsonPreview.textContent();
-  assert.equal(JSON.parse(fullJSON).text, '🧪'.repeat(1700));
-  assert.equal(await jsonPreview.locator('.hljs-number').textContent(), '42');
-  assert.deepEqual(await jsonPreview.locator('.hljs-literal').allTextContents(), ['true', 'null']);
-  assert.equal(await jsonPreview.locator('img, script').count(), 0);
+  // Tables, columns, nested inspectors and long-value expansion are supplied by
+  // vanilla-jsoneditor, not an application-built JSON renderer.
+  const tools = page.locator('.record-block').filter({ has: page.getByRole('heading', { name: 'Tools Added', exact: true }) }).first();
+  await tools.scrollIntoViewIfNeeded();
+  await tools.locator('.structured-preview[data-ready=true]').waitFor();
+  assert.equal(await tools.locator('.structured-preview').getAttribute('data-mode'), 'table');
+  assert.deepEqual(await tools.locator('.jse-column-name').allTextContents(), ['name', 'description', 'parameters']);
+  const rows = tools.locator('tr.jse-table-row:not(.jse-table-row-header)');
+  assert.equal(await rows.count(), 5);
+  assert.match(await tools.locator('.structured-status').textContent(), /5 of 7 Items/);
+  await tools.locator('.preview-toggle').focus(); await page.keyboard.press('Enter');
+  await rows.nth(6).waitFor();
+  assert.equal(await rows.count(), 7);
+  assert.deepEqual(await tools.locator('.jse-column-name').allTextContents(), ['name', 'description', 'parameters', 'availability']);
+  await tools.locator('.preview-toggle').click();
+  await page.waitForFunction(() => document.querySelector('.structured-preview[data-mode=table] table').querySelectorAll('tr.jse-table-row:not(.jse-table-row-header)').length === 5);
+  await tools.locator('.jse-inline-value').first().dblclick();
+  const nested = page.locator('dialog[open]');
+  await nested.waitFor();
+  assert.match(await nested.textContent(), /properties.*path.*string/);
+  assert.equal(await nested.locator('[contenteditable=true]').count(), 0);
+  assert((await nested.locator('input').evaluateAll(inputs => inputs.map(input => input.readOnly))).every(Boolean));
+  await nested.getByRole('button', { name: 'Close', exact: true }).click();
+  await tools.getByText('https://invalid.example/fixture', { exact: true }).click({ modifiers: ['Control'] });
+  assert.equal(await tools.locator('img, script, iframe').count(), 0);
   assert.equal(await page.evaluate(() => window.fixturePwned), undefined);
+  assert.equal(await tools.locator('[contenteditable=true]').count(), 0);
+
+  const jsonResult = page.locator('.item-tool-result').filter({ has: page.locator('.block-call-id', { hasText: 'json-preview-result' }) });
+  await jsonResult.scrollIntoViewIfNeeded();
+  await jsonResult.locator('.structured-preview[data-ready=true]').waitFor();
+  assert.match(await jsonResult.locator('.structured-status').textContent(), /5 of 6 Fields/);
   await jsonResult.locator('.preview-toggle').click();
-  assert.equal(await jsonPreview.textContent(), clippedJSON);
-  assert.equal(await jsonPreview.locator('.hljs-attr').count(), 2);
-  assert.equal(await mixed.locator('.block-reasoning .json-highlight').count(), 0);
-  assert.equal(await firstResult.locator('.preview-text').first().locator('.hljs-attr').count(), 0, 'ordinary tool output stays plain');
-  // Malformed JSON falls back; formatting must not round large numbers, reorder
-  // keys, discard duplicate keys, or change escaped string representations.
+  await jsonResult.getByText('html', { exact: true }).waitFor();
+  assert.equal(await jsonResult.locator('img, script').count(), 0);
+  assert.match(await jsonResult.locator('.structured-host').textContent(), /<img src=/);
+  await jsonResult.getByText(/^Show more \(/).click();
+  assert((await jsonResult.locator('.structured-host').textContent()).includes('🧪'.repeat(1700)));
+  await jsonResult.locator('.preview-toggle').click();
+  assert.equal(await mixed.locator('.block-reasoning .structured-preview').count(), 0);
+  assert(await firstResult.locator('.preview-text').first().count() > 0, 'ordinary tool output stays plain');
   assert.deepEqual(await page.evaluate(async () => {
-    const { jsonPresentation } = await import('/assets/json-preview.js');
+    const { structuredValue } = await import('/assets/json-preview.js');
     const samples = ['{"id":9007199254740993}', '{"x":1,"x":2}', '{"2":0,"1":1}', '{"x":-0}'];
     return {
-      invalid: jsonPresentation('{broken JSON') === null,
-      prose: jsonPresentation('ordinary text') === null,
-      preserved: samples.every(text => jsonPresentation(text).text === text),
+      invalid: structuredValue('{broken JSON') === null,
+      prose: structuredValue('ordinary text') === null,
+      preserved: samples.every(text => structuredValue(text) === null),
+      empty: structuredValue('[]'),
+      mixed: structuredValue('[1,null,{"ok":true}]'),
     };
-  }), { invalid: true, prose: true, preserved: true });
+  }), { invalid: true, prose: true, preserved: true, empty: [], mixed: [1, null, { ok: true }] });
+
+  // Plain-text previews keep the five-visible-line / 1600-character limit.
+  const blockWith = text => page.locator('.record-block').filter({ has: page.locator('.preview-text', { hasText: text }) });
   const longReply = blockWith('Long agent response example.');
   await longReply.locator('.preview-toggle').waitFor({ state: 'visible' });
   assert.equal(Array.from(await longReply.locator('.preview-text').textContent()).length, 1600);
@@ -174,11 +202,28 @@ try {
   assert(await responsive.locator('.preview-text').evaluate(fiveLines));
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.equal(await deep.evaluate(e => getComputedStyle(e).marginLeft), '24px');
+  await tools.scrollIntoViewIfNeeded();
+  assert(await tools.locator('table').isVisible());
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await tools.locator('.jse-inline-value').first().dblclick();
+  await nested.waitFor();
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await nested.getByRole('button', { name: 'Close', exact: true }).click();
   await page.setViewportSize({ width: 1280, height: 1000 });
   await responsive.locator('.preview-toggle').waitFor({ state: 'hidden' });
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert(requests.every(request => request.method() === 'GET'));
   assert(requests.every(request => request.url().startsWith(origin) || request.url().startsWith('data:')));
+
+  assert.deepEqual(await page.evaluate(() => window.cspViolations), [], 'vendor UI works without unsafe-inline/eval');
+
+  // Retain live library instances for BFCache, but tear them down on final exit.
+  const mounted = await page.locator('.structured-host .jse-main').count();
+  assert(mounted > 0);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+  assert.equal(await page.locator('.structured-host .jse-main').count(), mounted);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false })));
+  await page.waitForFunction(() => document.querySelectorAll('.structured-host .jse-main').length === 0);
 
   // Refresh reads storage only; changed revisions cannot be mixed into later pages.
   await page.reload(); await page.locator('.timeline-item').first().waitFor();
@@ -198,7 +243,7 @@ try {
   assert.match(await noJS.locator('noscript').textContent(), /never executes a job/);
   await noJS.close();
   assert.deepEqual(errors, []);
-  console.log('Timeline browser passed: atomic message cards, ordered sub-blocks, visible tool previews, conditional expansion, exact JSON payloads, mobile layout, safe content and manual paging.');
+  console.log('Timeline browser passed: atomic records, package-rendered tables/trees, read-only nested views, safe content/CSP, lifecycle cleanup, exact payloads, mobile layout and manual paging.');
 } finally {
   await browser?.close();
   if (server) await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });

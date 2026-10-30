@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { Store, requireText } from "./backend/storage.ts";
 import { loadProduction, loadRun } from "./backend/workflow.ts";
@@ -7,14 +8,22 @@ import { SCRIPT_FREE_DOCUMENT_POLICY } from "./backend/pi-export.ts";
 import { SubmissionError, type WebDispatch } from "./backend/web-dispatch.ts";
 import { loadTimeline, timelinePage } from "./backend/timeline.ts";
 
+// Generated from the pinned vendor bundle when building the image. Only its
+// exact static styles are allowed; arbitrary inline styles/scripts stay blocked.
+const editorStyleHashes: string[] = JSON.parse(readFileSync(
+  new URL("../node_modules/.refainery-ui/jsoneditor-style-hashes.json", import.meta.url), "utf8"));
+if (!editorStyleHashes.length || editorStyleHashes.some(hash => !/^'sha256-[A-Za-z0-9+/]{43}='$/.test(hash))) {
+  throw new Error("Invalid JSON editor stylesheet manifest; rebuild the image");
+}
+
 // Explicit routes keep source, configuration, and credentials out of the web root.
 const assets = new Map([
   ["/", ["./public/index.html", "text/html; charset=utf-8"]],
   ["/assets/launch.js", ["./public/launch.js", "text/javascript; charset=utf-8"]],
   ["/assets/job.js", ["./public/job.js", "text/javascript; charset=utf-8"]],
   ["/assets/json-preview.js", ["./public/json-preview.js", "text/javascript; charset=utf-8"]],
-  ["/assets/highlight-core.js", ["../node_modules/@highlightjs/cdn-assets/es/core.min.js", "text/javascript; charset=utf-8"]],
-  ["/assets/highlight-json.js", ["../node_modules/@highlightjs/cdn-assets/es/languages/json.min.js", "text/javascript; charset=utf-8"]],
+  ["/assets/jsoneditor.js", ["../node_modules/vanilla-jsoneditor/standalone.js", "text/javascript; charset=utf-8"]],
+  ["/assets/jsoneditor-dark.css", ["../node_modules/vanilla-jsoneditor/themes/jse-theme-dark.css", "text/css; charset=utf-8"]],
   ["/assets/job.css", ["./public/job.css", "text/css; charset=utf-8"]],
   ["/assets/refainery.css", ["./public/refainery.css", "text/css; charset=utf-8"]],
   ["/assets/bootstrap.min.css", [
@@ -29,7 +38,7 @@ export function createAppServer(_preview?: undefined, production?: Store,
   return createServer(async (request, response) => {
     response.setHeader("X-Content-Type-Options", "nosniff");
     response.setHeader("Content-Security-Policy",
-      "default-src 'none'; style-src 'self'; script-src 'self'; " +
+      `default-src 'none'; style-src 'self' ${editorStyleHashes.join(" ")}; script-src 'self'; ` +
       "img-src 'self' data:; connect-src 'self'; base-uri 'none'; " +
       "frame-ancestors 'none'; form-action 'none'");
     response.setHeader("Referrer-Policy", "no-referrer");

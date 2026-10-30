@@ -6,7 +6,7 @@ import { enqueue, loadRun } from '../../source/backend/workflow.ts';
 import { captureSession } from '../../source/backend/sessions.ts';
 import { assistant } from './jsonl.mjs';
 
-export const showcasePrompt = 'Message cards showcase — synthetic offline data\nOne JSONL record per card, ordered text/reasoning/tool blocks, separate results, five-line previews and complete JSON payloads. No model calls or production data were used.';
+export const showcasePrompt = 'Structured JSON Showcase — Synthetic Offline Data\nRead-only tables and trees from vanilla-jsoneditor, ordered message blocks, separate results, bounded previews and complete JSON payloads. No model calls or production data were used.';
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
 const message = (role, content, extra = {}) => ({ role, content, timestamp: Date.now(), ...extra });
 const config = () => ({ schemaVersion: 2, id: identity('config'), rootAgent: 'orchestrator',
@@ -51,7 +51,12 @@ export async function timelineFixture(root, { interrupted = false, padding = 0 }
     manager.appendModelChange('faux', 'offline-ui-fixture');
     manager.appendThinkingLevelChange('medium');
     manager.appendMessage(message('system', '', { sections: { preamble: 'Synthetic saved system instructions.', tools: 'Read-only fixture tool declarations.' },
-      toolsAdded: [{ name: 'read', description: 'Read a fixture file', parameters: { type: 'object' } }] }));
+      toolsAdded: ['read', 'write', 'edit', 'bash', 'get_goal', 'update_plan', 'spawn_agent'].map((name, index) => ({
+        name, description: index === 1 ? '<img src="https://invalid.example/table" onerror="window.fixturePwned=true">'
+          : index === 2 ? 'https://invalid.example/fixture' : `Synthetic ${name} tool`,
+        parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+        ...(index === 6 ? { availability: 'Synthetic optional column' } : {}),
+      })) }));
     manager.appendMessage(message('user', `Controller-generated assignment for ${id}; not a second human request.`));
     manager.appendMessage(assistant(`Starting ${flow.instance(id).title}.`));
     manager.appendMessage(assistant([{ type: 'toolCall', id: 'session-local-call', name: 'read', arguments: { path: 'fixture.txt' } }], 'toolUse'));

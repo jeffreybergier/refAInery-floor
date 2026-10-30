@@ -1,4 +1,4 @@
-import { jsonPresentation } from './json-preview.js';
+import { structuredValue, structuredPreview } from './json-preview.js';
 
 const timeline = document.querySelector('#timeline');
 const loadStatus = document.querySelector('#load-status');
@@ -17,11 +17,8 @@ function node(tag, className, value) {
   return element;
 }
 function date(value) { return new Date(value).toLocaleString(); }
-function code(value, highlight = false) {
-  const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
-  const element = node('pre', 'item-code', text);
-  if (highlight) jsonPresentation(text, true)?.render(element);
-  return element;
+function code(value) {
+  return node('pre', 'item-code', typeof value === 'string' ? value : JSON.stringify(value, null, 2));
 }
 function disclosure(label, content, className = '') {
   const details = node('details', className);
@@ -68,14 +65,13 @@ const previewUpdates = new Map();
 const previewObserver = new ResizeObserver(entries => {
   for (const entry of entries) previewUpdates.get(entry.target)?.();
 });
-function preview(text, id, formatted, highlight = false) {
-  const json = highlight ? jsonPresentation(text, formatted) : null;
-  if (json) text = json.text;
+function preview(text, id, formatted, structured = false) {
+  const json = structured ? structuredValue(text) : null;
+  if (json) return structuredPreview(json, text, id);
   const wrapper = node('div', 'block-preview');
   const clipped = Array.from(text).slice(0, 1600).join('');
   const characterLimit = clipped.length < text.length;
-  const content = node(formatted ? 'pre' : 'p', `preview-text${formatted || json ? ' preview-code' : ''}`, clipped || 'Empty text block.');
-  if (json) json.render(content, 1600);
+  const content = node(formatted ? 'pre' : 'p', `preview-text${formatted ? ' preview-code' : ''}`, clipped || 'Empty text block.');
   content.id = id;
   const toggle = node('button', 'preview-toggle', 'Show More');
   toggle.type = 'button'; toggle.hidden = true;
@@ -89,8 +85,7 @@ function preview(text, id, formatted, highlight = false) {
   };
   toggle.addEventListener('click', () => {
     expanded = !expanded;
-    if (json) json.render(content, expanded ? Infinity : 1600);
-    else content.textContent = (expanded ? text : clipped) || 'Empty text block.';
+    content.textContent = (expanded ? text : clipped) || 'Empty text block.';
     content.classList.toggle('preview-expanded', expanded);
     toggle.textContent = expanded ? 'Show Less' : 'Show More';
     toggle.setAttribute('aria-expanded', String(expanded));
@@ -160,7 +155,7 @@ function renderItem(item) {
     if (payload.open && !payload.querySelector('pre')) {
       // Exact parsed source record, pretty-printed as text. No filtering, HTML,
       // signature decoding, or duplicate per-block payloads. Build only on demand.
-      payload.append(code(item.payload, true));
+      payload.append(code(item.payload));
     }
   });
   footer.append(payload); article.append(footer);

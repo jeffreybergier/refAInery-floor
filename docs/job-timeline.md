@@ -27,28 +27,46 @@ blocks. An assistant message is not necessarily an entire agent turn.
 There are three information levels:
 
 1. **Preview:** every sub-block shows useful readable content immediately,
-   including tool arguments and result output. Text is limited to five visible
-   lines or 1,600 Unicode characters, whichever comes first. Safe raster images
-   appear as thumbnails. All sub-blocks remain visible so long reasoning cannot
-   hide a subsequent tool call.
+   including tool arguments and result output. Plain text is limited to five
+   visible lines or 1,600 Unicode characters, whichever comes first. Structured
+   JSON shows the first five root items/fields in a read-only table or tree.
+   Safe raster images appear as thumbnails. All sub-blocks remain visible so
+   long reasoning cannot hide a subsequent tool call.
 2. **Show more / Show less:** appears only when the readable text is truncated.
-   The limit accounts for wrapped lines and is remeasured locally on resize;
-   this is layout observation, not a live data refresh.
+   Plain-text limits account for wrapped lines and are remeasured locally on
+   resize. Structured views disclose how many root items/fields are included;
+   Show More supplies the complete value to the library. Nested expansion,
+   scrolling, virtualization and long-value disclosure are library controls.
+   These are local layout/data operations, never live storage refreshes.
 3. **JSON payload:** one disclosure per outer card, containing the complete,
    unfiltered parsed source record, pretty-printed as text only when opened.
    It includes content, IDs, usage, signatures, image data and unknown fields.
    It is not the previous filtered metadata inspector. Source downloads retain
    original byte formatting.
 
-JSON previews and **JSON Payload** use the JSON-only Highlight.js grammar from
-our pinned `@highlightjs/cdn-assets` npm dependency. Despite the package name,
-its browser modules are served locally through explicit asset routes: no remote
-CDN, automatic language detection, or external requests. Valid JSON is indented
-before highlighting; previews clip the resulting text without breaking syntax
-spans. Expanded previews retain the same colors. Ordinary text, reasoning and
-shell execution output remain plain text. Invalid JSON falls back to plain text;
-formatting preserves original spellings when parsing/stringifying would change
-numbers, escapes, duplicate keys or key order. Payloads retain all source fields.
+Structured previews use the pinned **`vanilla-jsoneditor`** npm package, not an
+application-built renderer. Arrays consisting of objects use its Table View with
+one column per key; other objects/arrays use Tree View. Column names retain their
+original spelling. Nested objects are not flattened into dozens of columns:
+double-click a nested table cell to open the package's built-in inspector.
+Everything, including nested inspectors, is read-only. Editor menus, validation,
+transformation and modification controls are not enabled. Recorded URL navigation
+is intercepted; values are text, not HTML or remote content.
+
+The official standalone module and dark theme are served locally through explicit
+asset routes, never a CDN. Instances are created near the viewport and destroyed
+when leaving the page (retained for back/forward-cache restoration). Our wrapper
+only selects the mode, root preview subset and lifecycle; the package owns table
+columns, cells, nesting and value rendering. Ordinary text, reasoning, shell
+execution output and **JSON Payload** remain source text. Malformed JSON, primitive
+values, or JSON whose parse/stringify round trip would change numbers, duplicate
+keys, escapes or key order fall back to the existing plain-text preview.
+
+The standalone module injects its own CSS. `scripts/jsoneditor-csp.mjs` generates
+an exact stylesheet-hash allowlist during the image build. The viewer does not
+allow arbitrary inline styles, inline scripts or eval, and Pi export sandboxing
+is unchanged. Rebuild the image after dependency changes; upgrades must pass
+browser checks for CSP, read-only nested views and malicious saved content.
 
 Every card has a source JSONL path/line and publication sequence. Workflow-derived
 handoff/return/lifecycle annotations use dashed cards explicitly marked as not
@@ -153,12 +171,13 @@ test data or contacting any model/provider. Re-running it reuses matching demos;
 it does not replace or repair them. Nothing seeds at server startup. The normal
 writer lock excludes active execution while demo records are being created.
 
-- **Message cards showcase — synthetic offline data**: seven instances, repeated
+- **Structured JSON Showcase — Synthetic Offline Data**: seven instances, repeated
   definitions, depth five, parent resumption, context rollover, all item styles,
-  a mixed assistant record with two tool calls and separate results, inline and
-  rejected images, visible/redacted reasoning, failed/unpaired tools, long text,
-  exact-five-line and wrapped-line previews, branches and context events. The old
-  Timeline showcase is preserved if previously seeded; this updated demo is added
+  a mixed assistant record with two tool calls and separate results, a seven-row
+  tools table with nested schemas and an optional column, escaped HTML/URLs,
+  inline and rejected images, visible/redacted reasoning, failed/unpaired tools,
+  long text, exact-five-line and wrapped-line previews, branches and context
+  events. Older showcases are preserved if previously seeded; this demo is added
   separately rather than rewriting saved records.
 - **Timeline showcase — interrupted synthetic job**: archived interruption,
   partial response and a tool call without a recorded result. It does not block
