@@ -8,8 +8,6 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund \
     && npx playwright-core install --with-deps chromium
-COPY scripts ./scripts
-RUN node scripts/jsoneditor-csp.mjs
 COPY source ./source
 COPY schemas ./schemas
 COPY tests ./tests

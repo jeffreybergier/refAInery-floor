@@ -261,9 +261,9 @@ workflow journal's causal order, with indented agent groups, alternating neutral
 backgrounds, explicit handoffs/returns and context rollover. Each native record is
 one card: assistant text, reasoning and tool calls stay together as ordered
 sub-blocks; tool results remain separate cards. Plain text has five-line/1,600-
-character previews. Structured JSON uses locally served `vanilla-jsoneditor`
-read-only tables and trees, initially showing five root items/fields. Show More
-reveals the rest. Each card has one complete, unfiltered JSON Payload disclosure
+character previews. Structured JSON uses simple read-only HTML tables styled
+like the timeline, initially showing five items/fields per collection. Nested
+values appear inline; Show More reveals additional rows or long text. Each card has one complete, unfiltered JSON Payload disclosure
 as source text. Workflow annotations are labeled separately.
 See [saved job timelines](docs/job-timeline.md) for coverage, provenance and safety.
 

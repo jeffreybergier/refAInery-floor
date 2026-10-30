@@ -83,12 +83,12 @@ try {
   assert.match(await mixed.locator('.block-reasoning .preview-text').first().textContent(), /Synthetic visible reasoning/);
   const shortCall = mixed.locator('.block-tool-call').first();
   await shortCall.scrollIntoViewIfNeeded();
-  await shortCall.locator('.structured-preview[data-ready=true]').waitFor();
-  assert.equal(await shortCall.locator('.structured-preview').getAttribute('data-mode'), 'tree');
+  await shortCall.locator('.structured-table').waitFor();
+  assert.deepEqual(await shortCall.locator('thead th').allTextContents(), ['Field', 'Value']);
   assert.match(await shortCall.locator('.structured-host').textContent(), /path.*example\.txt/);
   assert(await shortCall.locator('.structured-host').isVisible());
   assert.equal(await shortCall.locator('[contenteditable=true]').count(), 0);
-  assert.equal(await shortCall.locator('.preview-toggle').isVisible(), false);
+  assert.equal(await shortCall.locator('.preview-toggle:visible').count(), 0);
   await shortCall.locator('.related-item').click();
   const firstResult = page.locator(`#${expectedMixed.blocks[3].relatedItemId}`);
   assert.equal(await firstResult.getAttribute('data-kind'), 'tool-result');
@@ -113,29 +113,27 @@ try {
   assert(await page.locator('.workflow-annotation').count() > 0);
   assert.match(await page.locator('.workflow-annotation .record-description').first().textContent(), /not a Pi message/);
 
-  // Tables, columns, nested inspectors and long-value expansion are supplied by
-  // vanilla-jsoneditor, not an application-built JSON renderer.
+  // Simple document tables, inline nested values and local expansion.
   const tools = page.locator('.record-block').filter({ has: page.getByRole('heading', { name: 'Tools Added', exact: true }) }).first();
   await tools.scrollIntoViewIfNeeded();
-  await tools.locator('.structured-preview[data-ready=true]').waitFor();
-  assert.equal(await tools.locator('.structured-preview').getAttribute('data-mode'), 'table');
-  assert.deepEqual(await tools.locator('.jse-column-name').allTextContents(), ['name', 'description', 'parameters']);
-  const rows = tools.locator('tr.jse-table-row:not(.jse-table-row-header)');
+  const rootTable = tools.locator('.structured-host > .structured-collection > .structured-table-wrap > table');
+  const rootToggle = tools.locator('.structured-host > .structured-collection > .preview-toggle');
+  assert.deepEqual(await rootTable.locator(':scope > thead > tr > th').allTextContents(), ['name', 'description', 'parameters']);
+  const rows = rootTable.locator(':scope > tbody > tr');
   assert.equal(await rows.count(), 5);
-  assert.match(await tools.locator('.structured-status').textContent(), /5 of 7 Items/);
-  await tools.locator('.preview-toggle').focus(); await page.keyboard.press('Enter');
+  assert.match(await tools.locator('.structured-host > .structured-collection > .structured-status').textContent(), /5 of 7 Items/);
+  await rootToggle.focus(); await page.keyboard.press('Enter');
   await rows.nth(6).waitFor();
   assert.equal(await rows.count(), 7);
-  assert.deepEqual(await tools.locator('.jse-column-name').allTextContents(), ['name', 'description', 'parameters', 'availability']);
-  await tools.locator('.preview-toggle').click();
-  await page.waitForFunction(() => document.querySelector('.structured-preview[data-mode=table] table').querySelectorAll('tr.jse-table-row:not(.jse-table-row-header)').length === 5);
-  await tools.locator('.jse-inline-value').first().dblclick();
-  const nested = page.locator('dialog[open]');
-  await nested.waitFor();
-  assert.match(await nested.textContent(), /properties.*path.*string/);
-  assert.equal(await nested.locator('[contenteditable=true]').count(), 0);
-  assert((await nested.locator('input').evaluateAll(inputs => inputs.map(input => input.readOnly))).every(Boolean));
-  await nested.getByRole('button', { name: 'Close', exact: true }).click();
+  assert.deepEqual(await rootTable.locator(':scope > thead > tr > th').allTextContents(), ['name', 'description', 'parameters', 'availability']);
+  await rootToggle.click();
+  assert.equal(await rows.count(), 5);
+  assert.match(await rows.first().textContent(), /properties.*path/);
+  const nested = rows.first().locator('.structured-nested').first();
+  await nested.locator('summary').click();
+  await nested.locator('table').waitFor();
+  assert.match(await nested.textContent(), /string/);
+  assert.equal(await page.locator('dialog, .jse-main, [contenteditable=true]').count(), 0);
   await tools.getByText('https://invalid.example/fixture', { exact: true }).click({ modifiers: ['Control'] });
   assert.equal(await tools.locator('img, script, iframe').count(), 0);
   assert.equal(await page.evaluate(() => window.fixturePwned), undefined);
@@ -143,15 +141,16 @@ try {
 
   const jsonResult = page.locator('.item-tool-result').filter({ has: page.locator('.block-call-id', { hasText: 'json-preview-result' }) });
   await jsonResult.scrollIntoViewIfNeeded();
-  await jsonResult.locator('.structured-preview[data-ready=true]').waitFor();
-  assert.match(await jsonResult.locator('.structured-status').textContent(), /5 of 6 Fields/);
-  await jsonResult.locator('.preview-toggle').click();
+  await jsonResult.locator('.structured-preview').waitFor();
+  const resultToggle = jsonResult.locator('.structured-host > .structured-collection > .preview-toggle');
+  assert.match(await jsonResult.locator('.structured-host > .structured-collection > .structured-status').textContent(), /5 of 6 Fields/);
+  await resultToggle.click();
   await jsonResult.getByText('html', { exact: true }).waitFor();
   assert.equal(await jsonResult.locator('img, script').count(), 0);
   assert.match(await jsonResult.locator('.structured-host').textContent(), /<img src=/);
-  await jsonResult.getByText(/^Show more \(/).click();
+  await jsonResult.locator('.structured-value > .preview-toggle').click();
   assert((await jsonResult.locator('.structured-host').textContent()).includes('🧪'.repeat(1700)));
-  await jsonResult.locator('.preview-toggle').click();
+  await resultToggle.click();
   assert.equal(await mixed.locator('.block-reasoning .structured-preview').count(), 0);
   assert(await firstResult.locator('.preview-text').first().count() > 0, 'ordinary tool output stays plain');
   assert.deepEqual(await page.evaluate(async () => {
@@ -165,6 +164,34 @@ try {
       mixed: structuredValue('[1,null,{"ok":true}]'),
     };
   }), { invalid: true, prose: true, preserved: true, empty: [], mixed: [1, null, { ok: true }] });
+
+  // Strappy-style shape handling, own-property keys, and bounded deep nesting.
+  assert.deepEqual(await page.evaluate(async () => {
+    const { structuredPreview } = await import('/assets/json-preview.js');
+    const view = value => structuredPreview(value, JSON.stringify(value), 'shape-test');
+    const headers = element => [...element.querySelector('thead').querySelectorAll('th')].map(e => e.textContent);
+    const mixed = view([1, null, { ok: true }]);
+    const matrix = view([[1, 2], [3]]);
+    const records = view(JSON.parse('[{"__proto__":"safe","x":null},{"constructor":"also safe","x":false}]'));
+    let deep = { leaf: 'deep value' };
+    for (let i = 0; i < 1000; i++) deep = { child: deep };
+    const deepView = view(deep);
+    return {
+      mixed: headers(mixed), matrix: headers(matrix),
+      missing: matrix.textContent.includes('—'),
+      records: headers(records), nullAndFalse: /null.*false/.test(records.textContent),
+      empty: [view({}).textContent, view([]).textContent],
+      emptyRows: view([{}, {}]).querySelectorAll('tbody > tr').length,
+      deepTables: deepView.querySelectorAll('table').length,
+      deepDisclosure: deepView.querySelectorAll('details').length,
+      unsafeElements: records.querySelectorAll('script, a, input, iframe').length,
+    };
+  }), {
+    mixed: ['Index', 'Value'], matrix: ['0', '1'], missing: true,
+    records: ['__proto__', 'x', 'constructor'], nullAndFalse: true,
+    empty: ['Empty object', 'Empty array'], emptyRows: 2,
+    deepTables: 3, deepDisclosure: 1, unsafeElements: 0,
+  });
 
   // Plain-text previews keep the five-visible-line / 1600-character limit.
   const blockWith = text => page.locator('.record-block').filter({ has: page.locator('.preview-text', { hasText: text }) });
@@ -203,27 +230,21 @@ try {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.equal(await deep.evaluate(e => getComputedStyle(e).marginLeft), '24px');
   await tools.scrollIntoViewIfNeeded();
-  assert(await tools.locator('table').isVisible());
+  assert(await rootTable.isVisible());
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  await tools.locator('.jse-inline-value').first().dblclick();
-  await nested.waitFor();
+  assert(await nested.isVisible());
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  await nested.getByRole('button', { name: 'Close', exact: true }).click();
   await page.setViewportSize({ width: 1280, height: 1000 });
   await responsive.locator('.preview-toggle').waitFor({ state: 'hidden' });
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert(requests.every(request => request.method() === 'GET'));
   assert(requests.every(request => request.url().startsWith(origin) || request.url().startsWith('data:')));
 
-  assert.deepEqual(await page.evaluate(() => window.cspViolations), [], 'vendor UI works without unsafe-inline/eval');
-
-  // Retain live library instances for BFCache, but tear them down on final exit.
-  const mounted = await page.locator('.structured-host .jse-main').count();
-  assert(mounted > 0);
-  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
-  assert.equal(await page.locator('.structured-host .jse-main').count(), mounted);
-  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false })));
-  await page.waitForFunction(() => document.querySelectorAll('.structured-host .jse-main').length === 0);
+  assert.deepEqual(await page.evaluate(() => window.cspViolations), [], 'plain tables work without unsafe-inline/eval');
+  assert(await rootTable.evaluate(element => {
+    const host = element.closest('.structured-host');
+    return !host.style.height && host.clientHeight >= element.clientHeight;
+  }), 'tables grow with the page instead of using fixed-height editor viewports');
 
   // Refresh reads storage only; changed revisions cannot be mixed into later pages.
   await page.reload(); await page.locator('.timeline-item').first().waitFor();
@@ -243,7 +264,7 @@ try {
   assert.match(await noJS.locator('noscript').textContent(), /never executes a job/);
   await noJS.close();
   assert.deepEqual(errors, []);
-  console.log('Timeline browser passed: atomic records, package-rendered tables/trees, read-only nested views, safe content/CSP, lifecycle cleanup, exact payloads, mobile layout and manual paging.');
+  console.log('Timeline browser passed: atomic records, hand-rendered inline tables, read-only nested views, safe content/CSP, exact payloads, mobile layout and manual paging.');
 } finally {
   await browser?.close();
   if (server) await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });

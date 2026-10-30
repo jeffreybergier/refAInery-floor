@@ -1,10 +1,8 @@
-import { createJSONEditor, ReadonlyValue } from './jsoneditor.js';
-
 const compact = text => text.replace(/"(?:\\[\s\S]|[^"\\])*"|\s+/g,
   token => token.startsWith('"') ? token : '');
 
-// Keep ambiguous/lossy input in the existing plain-text preview instead of
-// silently rounding numeric IDs, removing duplicate keys, or changing spelling.
+// Preserve ambiguous/lossy input as source text, including duplicate keys and
+// numeric IDs that cannot be represented faithfully by JavaScript numbers.
 export function structuredValue(text) {
   if (!/^\s*[\[{]/.test(text)) return null;
   try {
@@ -13,97 +11,104 @@ export function structuredValue(text) {
   } catch { return null; }
 }
 
-const mounts = new Map();
-const editors = new Set();
-const observer = new IntersectionObserver(entries => {
-  for (const entry of entries) {
-    if (!entry.isIntersecting) continue;
-    observer.unobserve(entry.target);
-    const mount = mounts.get(entry.target);
-    mounts.delete(entry.target);
-    mount?.();
-  }
-}, { rootMargin: '400px' });
-
-// The package offers Ctrl+Click/Enter URL navigation. Keep recorded values
-// inert in this viewer, including nested inspection dialogs.
-function preventNavigation(event) {
-  if ((event.ctrlKey || event.metaKey) && (event.type === 'click' || event.key === 'Enter') &&
-    event.target instanceof Element && event.target.closest('.jse-main')) {
-    event.preventDefault(); event.stopImmediatePropagation();
-  }
+function node(tag, className, text) {
+  const element = document.createElement(tag);
+  element.className = className;
+  if (text !== undefined) element.textContent = text;
+  return element;
 }
-document.addEventListener('click', preventNavigation, true);
-document.addEventListener('keydown', preventNavigation, true);
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-/** The package owns all columns, cells, nested views and value rendering.
- * Our wrapper only selects a mode and a bounded preview of root rows/fields.
- */
-export function structuredPreview(value, text, id) {
-  const array = Array.isArray(value);
-  const mode = array && value.length > 0 && value.every(row => row && typeof row === 'object' && !Array.isArray(row)) ? 'table' : 'tree';
-  const entries = array ? value : Object.entries(value);
-  const count = entries.length;
-  const limited = array ? value.slice(0, 5) : Object.fromEntries(entries.slice(0, 5));
-  const wrapper = document.createElement('div');
-  wrapper.className = 'structured-preview jse-theme-dark';
-  wrapper.dataset.mode = mode;
-  const host = document.createElement('div');
-  host.className = 'structured-host'; host.id = id;
-  const fallback = document.createElement('pre');
-  fallback.className = 'preview-text preview-code';
-  fallback.textContent = Array.from(text).slice(0, 1600).join('');
-  const status = document.createElement('p');
-  status.className = 'structured-status';
-  const toggle = document.createElement('button');
-  toggle.type = 'button'; toggle.className = 'preview-toggle';
-  toggle.setAttribute('aria-controls', id);
-  toggle.hidden = count <= 5;
-  let expanded = false, editor;
-  function updateLabel() {
-    const shown = expanded ? count : Math.min(count, 5);
-    status.textContent = `${mode === 'table' ? 'Table View' : 'Tree View'} · ${shown} of ${count} ${array ? 'Items' : 'Fields'} · Read Only`;
-    toggle.textContent = expanded ? 'Show Less' : 'Show More';
-    toggle.setAttribute('aria-expanded', String(expanded));
-    // Let the library handle scrolling/virtualization inside larger views.
-    host.style.height = `${40 + 28 * Math.max(2, Math.min(shown, 12))}px`;
+function scalar(value) {
+  const text = value === null ? 'null' : String(value);
+  const wrapper = node('span', 'structured-value');
+  const content = node('span', value === null ? 'structured-muted' : '');
+  const clipped = Array.from(text).slice(0, 1600).join('');
+  content.textContent = clipped;
+  wrapper.append(content);
+  if (clipped.length < text.length) {
+    const toggle = node('button', 'preview-toggle', 'Show More');
+    toggle.type = 'button'; toggle.setAttribute('aria-expanded', 'false');
+    let expanded = false;
+    toggle.addEventListener('click', () => {
+      expanded = !expanded;
+      content.textContent = expanded ? text : clipped;
+      toggle.textContent = expanded ? 'Show Less' : 'Show More';
+      toggle.setAttribute('aria-expanded', String(expanded));
+    });
+    wrapper.append(document.createTextNode(' '), toggle);
   }
-  updateLabel();
-  wrapper.append(host, fallback, status, toggle);
-  host.hidden = true; toggle.disabled = true;
-  mounts.set(wrapper, () => {
-    try {
-      host.hidden = false;
-      editor = createJSONEditor({ target: host, props: {
-        content: { json: limited }, mode, readOnly: true,
-        ariaLabel: `Recorded JSON ${id}`,
-        mainMenuBar: false, navigationBar: false, statusBar: false,
-        flattenColumns: false, truncateTextSize: 1600,
-        onRenderValue: props => [{ component: ReadonlyValue, props }],
-        onRenderMenu: () => [], onRenderContextMenu: () => false,
-      } });
-      editors.add(editor);
-      fallback.remove(); toggle.disabled = false;
-      wrapper.dataset.ready = 'true';
-    } catch {
-      host.hidden = true; toggle.hidden = true;
-      fallback.textContent = text;
-      fallback.classList.add('preview-expanded');
-      status.textContent = 'Structured view unavailable. Showing saved text.';
-    }
-  });
-  observer.observe(wrapper);
-  toggle.addEventListener('click', () => {
-    expanded = !expanded;
-    editor.updateProps({ content: { json: expanded ? value : limited } });
-    updateLabel();
-  });
   return wrapper;
 }
 
-window.addEventListener('pagehide', event => {
-  if (event.persisted) return; // Keep back/forward-cache snapshots usable.
-  observer.disconnect(); mounts.clear();
-  for (const editor of editors) void editor.destroy();
-  editors.clear();
-});
+// Inspired by Strappy-Cocoa's toolJSONHTML family: normal document tables,
+// not editor widgets. Recorded keys and values are always inert text nodes.
+function render(value, depth = 0) {
+  if (value === null || typeof value !== 'object') return scalar(value);
+  const array = Array.isArray(value);
+  const entries = array ? value : Object.entries(value);
+  if (!entries.length) return node('span', 'structured-muted', array ? 'Empty array' : 'Empty object');
+  // Deep structures are built only on disclosure, avoiding unbounded recursion.
+  if (depth >= 3) {
+    const details = node('details', 'structured-nested');
+    details.append(node('summary', '', `${entries.length} ${array ? 'items' : 'fields'}`));
+    details.addEventListener('toggle', () => {
+      if (details.open && details.childElementCount === 1) details.append(render(value));
+    });
+    return details;
+  }
+  const wrapper = node('div', 'structured-collection');
+  const scroll = node('div', 'structured-table-wrap');
+  const status = node('p', 'structured-status');
+  const toggle = node('button', 'preview-toggle', 'Show More');
+  toggle.type = 'button'; toggle.hidden = entries.length <= 5;
+  let expanded = false;
+  function update() {
+    const shown = expanded ? entries : entries.slice(0, 5);
+    const records = array && value.every(object);
+    const matrix = array && value.every(Array.isArray);
+    const columns = records ? [...new Set(shown.flatMap(Object.keys))]
+      : matrix ? Array.from({ length: shown.reduce((max, row) => Math.max(max, row.length), 0) }, (_, i) => String(i))
+      : [array ? 'Index' : 'Field', 'Value'];
+    const table = node('table', 'structured-table');
+    const head = node('thead', '');
+    const headers = node('tr', '');
+    for (const column of columns) {
+      const th = node('th', '', column); th.scope = 'col'; headers.append(th);
+    }
+    head.append(headers); table.append(head);
+    const body = node('tbody', '');
+    for (const [index, entry] of shown.entries()) {
+      const row = node('tr', '');
+      if (records || matrix) {
+        for (const column of columns) {
+          const cell = node('td', '');
+          cell.append(Object.hasOwn(entry, column) ? render(entry[column], depth + 1)
+            : node('span', 'structured-muted', '—'));
+          row.append(cell);
+        }
+      } else {
+        const key = node('th', '', array ? String(index) : entry[0]); key.scope = 'row';
+        const cell = node('td', ''); cell.append(render(array ? entry : entry[1], depth + 1));
+        row.append(key, cell);
+      }
+      if (!columns.length) row.append(node('td', 'structured-muted', matrix ? 'Empty array' : 'Empty object'));
+      body.append(row);
+    }
+    table.append(body); scroll.replaceChildren(table);
+    status.textContent = `${shown.length} of ${entries.length} ${array ? 'Items' : 'Fields'}`;
+    status.hidden = entries.length <= 5;
+    toggle.textContent = expanded ? 'Show Less' : 'Show More';
+    toggle.setAttribute('aria-expanded', String(expanded));
+  }
+  toggle.addEventListener('click', () => { expanded = !expanded; update(); });
+  update(); wrapper.append(scroll, status, toggle);
+  return wrapper;
+}
+
+export function structuredPreview(value, _text, id) {
+  const wrapper = node('div', 'structured-preview');
+  const host = node('div', 'structured-host'); host.id = id;
+  host.append(render(value)); wrapper.append(host);
+  return wrapper;
+}

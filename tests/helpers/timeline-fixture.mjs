@@ -6,7 +6,7 @@ import { enqueue, loadRun } from '../../source/backend/workflow.ts';
 import { captureSession } from '../../source/backend/sessions.ts';
 import { assistant } from './jsonl.mjs';
 
-export const showcasePrompt = 'Structured JSON Showcase — Synthetic Offline Data\nRead-only tables and trees from vanilla-jsoneditor, ordered message blocks, separate results, bounded previews and complete JSON payloads. No model calls or production data were used.';
+export const showcasePrompt = 'Structured JSON Showcase — Synthetic Offline Data\nSimple read-only inline HTML tables, ordered message blocks, separate results, bounded previews and complete JSON payloads. No model calls or production data were used.';
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
 const message = (role, content, extra = {}) => ({ role, content, timestamp: Date.now(), ...extra });
 const config = () => ({ schemaVersion: 2, id: identity('config'), rootAgent: 'orchestrator',

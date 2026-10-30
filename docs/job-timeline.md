@@ -35,8 +35,8 @@ There are three information levels:
 2. **Show more / Show less:** appears only when the readable text is truncated.
    Plain-text limits account for wrapped lines and are remeasured locally on
    resize. Structured views disclose how many root items/fields are included;
-   Show More supplies the complete value to the library. Nested expansion,
-   scrolling, virtualization and long-value disclosure are library controls.
+   Show More reveals additional rows in the document. Nested collections and
+   long values have their own local disclosures.
    These are local layout/data operations, never live storage refreshes.
 3. **JSON payload:** one disclosure per outer card, containing the complete,
    unfiltered parsed source record, pretty-printed as text only when opened.
@@ -44,29 +44,28 @@ There are three information levels:
    It is not the previous filtered metadata inspector. Source downloads retain
    original byte formatting.
 
-Structured previews use the pinned **`vanilla-jsoneditor`** npm package, not an
-application-built renderer. Arrays consisting of objects use its Table View with
-one column per key; other objects/arrays use Tree View. Column names retain their
-original spelling. Nested objects are not flattened into dozens of columns:
-double-click a nested table cell to open the package's built-in inspector.
-Everything, including nested inspectors, is read-only. Editor menus, validation,
-transformation and modification controls are not enabled. Recorded URL navigation
-is intercepted; values are text, not HTML or remote content.
+Structured samples and expanded samples use a small DOM renderer inspired by
+Strappy-Cocoa's generic tool tables. Objects use Field / Value tables; arrays of
+objects use the union of visible rows' keys as columns; arrays of arrays use
+numbered columns; mixed arrays use Index / Value tables. Missing cells are marked
+with an em dash, distinct from null and empty values. Keys retain their spelling.
+Nested values appear inline, with lazy disclosures after three nesting levels.
+Each collection initially shows five rows; strings initially show 1,600 Unicode
+code points. Show More / Show Less operates locally without reading storage.
 
-The official standalone module and dark theme are served locally through explicit
-asset routes, never a CDN. Instances are created near the viewport and destroyed
-when leaving the page (retained for back/forward-cache restoration). Our wrapper
-only selects the mode, root preview subset and lifecycle; the package owns table
-columns, cells, nesting and value rendering. Ordinary text, reasoning, shell
-execution output and **JSON Payload** remain source text. Malformed JSON, primitive
-values, or JSON whose parse/stringify round trip would change numbers, duplicate
-keys, escapes or key order fall back to the existing plain-text preview.
+Tables use the timeline's typography, neutral colors and borders. They grow with
+the page rather than occupying fixed-height editor viewports; wide tables can
+scroll horizontally. All values and keys are assigned as text nodes, never HTML
+or links. There are no editors, dialogs, external rendering dependencies or
+injected styles. Ordinary text, reasoning, shell output and **JSON Payload**
+remain source text. Malformed JSON, primitive values, or JSON whose parse/stringify
+round trip would change numbers, duplicate keys, escapes or key order fall back
+to the existing plain-text preview.
 
-The standalone module injects its own CSS. `scripts/jsoneditor-csp.mjs` generates
-an exact stylesheet-hash allowlist during the image build. The viewer does not
-allow arbitrary inline styles, inline scripts or eval, and Pi export sandboxing
-is unchanged. Rebuild the image after dependency changes; upgrades must pass
-browser checks for CSP, read-only nested views and malicious saved content.
+Scripts and styles are served locally through explicit asset routes. The viewer
+allows neither inline styles/scripts nor eval; Pi export sandboxing is unchanged.
+Browser checks cover nested values, malicious saved content, CSP, mobile layout,
+and complete payload preservation.
 
 Every card has a source JSONL path/line and publication sequence. Workflow-derived
 handoff/return/lifecycle annotations use dashed cards explicitly marked as not
