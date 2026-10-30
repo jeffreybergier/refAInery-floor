@@ -31,7 +31,13 @@ function renderRequest(request) {
     : request.status === 'completed' ? 'completed' : 'attention';
   const card = element('article', `request-card request-${kind}`);
   const header = element('div', 'request-card-header');
-  const title = element('h2', 'request-title', request.prompt.trim().split('\n')[0]);
+  const title = element('h2', 'request-title');
+  const heading = request.prompt.trim().split('\n')[0];
+  if (request.runId) {
+    const link = element('a', 'request-job-link', heading);
+    link.href = `/jobs/${encodeURIComponent(request.runId)}`;
+    title.append(link);
+  } else title.textContent = heading;
   const badge = element('span', `request-badge badge-${kind}`,
     request.incomplete ? 'Needs recovery' : request.archived ? 'Archived' : labels[request.status] ?? request.status);
   header.append(title, badge);

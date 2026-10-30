@@ -397,7 +397,7 @@ export async function loadRun(store: Store, id: string) {
       runExecutions(state).some(execution => !execution.endedAt))) {
     throw new Error("Archived run has active or changed history");
   }
-  return { state, metadata, history, documents: [...referenced].map(path => ({ runId: id, path, kind: "markdown", text: documents.get(path)!, url: `/production/v1/documents/${id}/${path}` })),
+  return { state, metadata, history, journalEntries: entries, documents: [...referenced].map(path => ({ runId: id, path, kind: "markdown", text: documents.get(path)!, url: `/production/v1/documents/${id}/${path}` })),
     sessions: [...sessions.values()], inferences: [...inferences.values()], sandbox, execution,
     journal: { sequence: entries.at(-1)!.sequence, hash: entries.at(-1)!.hash, incomplete } };
 }

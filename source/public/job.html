@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en" data-bs-theme="dark">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <meta name="theme-color" content="#101112">
+    <title>Job · refAInery</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="/assets/bootstrap.min.css">
+    <link rel="stylesheet" href="/assets/refainery.css">
+    <link rel="stylesheet" href="/assets/job.css">
+    <script src="/assets/job.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header">
+      <div class="navbar container-xl py-3">
+        <a class="navbar-brand d-flex align-items-center gap-3" href="/" aria-label="refAInery home">
+          <span class="brand-mark" aria-hidden="true">r/</span><span class="wordmark">ref<span>AI</span>nery</span>
+        </a>
+      </div>
+    </header>
+    <main id="main" class="container-xl job-layout py-4 py-md-5">
+      <a href="/" class="back-link">← All requests</a>
+      <header class="job-header mt-4">
+        <div class="job-heading-row"><h1 class="h4">Job activity</h1><span id="job-status" class="request-badge" hidden></span></div>
+        <p id="job-request" class="job-prompt"></p>
+        <p id="job-meta" class="text-body-secondary small"></p>
+        <p id="snapshot-note" class="text-body-secondary small">Saved history, not a live feed. Reload this page for updates.</p>
+        <p id="job-warning" class="job-warning" hidden></p>
+      </header>
+      <details id="agent-directory" class="agent-directory mb-4" hidden>
+        <summary>Agents and frozen instructions</summary>
+        <p class="text-body-secondary small mt-3">These instructions come from the run’s frozen configuration, not invented developer messages. User-role inputs below may be controller-generated prompts.</p>
+        <div id="agent-tree"></div>
+      </details>
+      <section aria-labelledby="activity-heading">
+        <div class="job-heading-row mb-3"><h2 id="activity-heading" class="h5 mb-0">Activity</h2><span id="item-count" class="text-body-secondary small"></span></div>
+        <p class="timeline-explainer">Indentation shows ancestry. Alternating backgrounds separate stretches of activity—not agent types. Order follows durable publication; timestamps are the original event times.</p>
+        <p id="load-status" role="status" class="text-body-secondary">Loading saved activity…</p>
+        <div id="timeline"></div>
+        <button id="load-more" class="btn btn-outline-secondary mt-4" type="button" hidden>Load more saved items</button>
+      </section>
+      <details class="mt-4" id="session-downloads" hidden><summary>Source JSONL downloads</summary><ul id="session-links" class="mt-3"></ul></details>
+      <noscript><p class="mt-4">Enable JavaScript to read this saved timeline. Loading this page never executes a job.</p></noscript>
+    </main>
+  </body>
+</html>

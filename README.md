@@ -255,8 +255,25 @@ original prompt, status, timestamps, model/root agent, phase and result summary.
 Running requests are highlighted in orange; completed requests use green, and
 blocked/paused/failed requests use an attention state. Archived records remain
 visible. Status describes the last saved checkpoint, not proof of a live worker.
+Request titles open a separate job-detail page; the list has no inline details
+expansion. The job page interleaves published native JSONL items using the workflow
+journal's causal order, with indented agent groups, alternating neutral backgrounds,
+explicit handoffs/returns and context rollover. Tools, recorded reasoning, images,
+instructions and administrative Pi entries have distinct item presentations.
+See [saved job timelines](docs/job-timeline.md) for coverage, provenance and safety.
 
-The page loads one storage snapshot on each visit. There is no polling, automatic
+Generate comprehensive offline visual examples without replacing existing test data:
+
+```sh
+python3 refinery.py test seed-demo
+```
+
+The two clearly labeled synthetic jobs cover nested execution and all item styles,
+plus an archived interrupted job. No production data is copied and no model calls
+are made. Seeding is explicit—never part of server startup.
+
+Each page loads a storage snapshot on each visit. Job timelines offer manual,
+revision-pinned paging for longer histories. There is no polling, automatic
 refresh or automatic navigation after submission: manually reload to see updates.
 Submission returns success only after initial request/run checkpoints are durable.
 Only one request runs at a time; the existing writer lock and recovery checks also

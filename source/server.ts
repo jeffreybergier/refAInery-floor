@@ -5,11 +5,14 @@ import { loadProduction, loadRun } from "./backend/workflow.ts";
 import { readSession } from "./backend/sessions.ts";
 import { SCRIPT_FREE_DOCUMENT_POLICY } from "./backend/pi-export.ts";
 import { SubmissionError, type WebDispatch } from "./backend/web-dispatch.ts";
+import { loadTimeline, timelinePage } from "./backend/timeline.ts";
 
 // Explicit routes keep source, configuration, and credentials out of the web root.
 const assets = new Map([
   ["/", ["./public/index.html", "text/html; charset=utf-8"]],
   ["/assets/launch.js", ["./public/launch.js", "text/javascript; charset=utf-8"]],
+  ["/assets/job.js", ["./public/job.js", "text/javascript; charset=utf-8"]],
+  ["/assets/job.css", ["./public/job.css", "text/css; charset=utf-8"]],
   ["/assets/refainery.css", ["./public/refainery.css", "text/css; charset=utf-8"]],
   ["/assets/bootstrap.min.css", [
     "../node_modules/bootstrap/dist/css/bootstrap.min.css", "text/css; charset=utf-8",
@@ -114,6 +117,26 @@ export function createAppServer(_preview?: undefined, production?: Store,
       }
       return;
     }
+    const jobAPI = /^\/api\/jobs\/(run-[a-zA-Z0-9-]+)$/.exec(pathname);
+    if (jobAPI && production) {
+      const query = new URL(request.url!, "http://localhost").searchParams;
+      const offset = Number(query.get("offset") ?? 0), limit = Number(query.get("limit") ?? 100);
+      if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 200 ||
+          (offset > 0 && !query.has("revision"))) {
+        sendJSON(400, { error: "Invalid page. Continuation pages require a snapshot revision." }); return;
+      }
+      try {
+        const timeline = await loadTimeline(production, jobAPI[1]);
+        if (query.has("revision") && query.get("revision") !== timeline.revision) {
+          sendJSON(409, { error: "Saved progress changed. Reload the page to read a new snapshot." }); return;
+        }
+        if (offset > timeline.totalItems) { sendJSON(400, { error: "Invalid offset." }); return; }
+        sendJSON(200, { ...timelinePage(timeline, offset, limit), environment });
+      } catch {
+        sendJSON(503, { error: "Job records are unavailable or invalid. Nothing was resumed or repaired." });
+      }
+      return;
+    }
     const sessionAPI = /^\/api\/v2\/sessions\/(run-[a-zA-Z0-9-]+)\/([a-zA-Z0-9-]+)(\/download)?$/.exec(pathname);
     if (production && sessionAPI) {
       try {
@@ -160,7 +183,8 @@ export function createAppServer(_preview?: undefined, production?: Store,
       }
       return;
     }
-    const asset = assets.get(pathname);
+    const asset = /^\/jobs\/run-[a-zA-Z0-9-]+$/.test(pathname)
+      ? ["./public/job.html", "text/html; charset=utf-8"] : assets.get(pathname);
     if (!asset) {
       response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
       response.end(request.method === "HEAD" ? undefined : "Not found\n");

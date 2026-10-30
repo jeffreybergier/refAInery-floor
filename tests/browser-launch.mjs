@@ -43,7 +43,9 @@ try {
   assert.notEqual(await page.locator('.request-running').evaluate(e => getComputedStyle(e).backgroundColor),
     await page.locator('.request-completed').evaluate(e => getComputedStyle(e).backgroundColor));
   assert.equal(await page.evaluate(() => window.pwned), undefined);
-  assert.equal(await page.locator('#request-list details, #request-list summary, #request-list a, #request-list button').count(), 0);
+  assert.equal(await page.locator('#request-list details, #request-list summary, #request-list button').count(), 0);
+  assert.equal(await page.locator('#request-list .request-job-link').count(), 5);
+  assert.equal(await page.locator('.request-running .request-job-link').getAttribute('href'), '/jobs/run-0');
   assert.equal(await page.getByText('Request details', { exact: true }).count(), 0);
   assert.equal(await page.locator('.request-full-text, .request-id').count(), 0);
   assert.match(await page.locator('.request-running .request-title').textContent(), /<script>/);

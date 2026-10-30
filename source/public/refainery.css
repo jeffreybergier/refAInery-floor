@@ -41,6 +41,8 @@ body {
   font-size: 1rem; line-height: 1.5; margin: 0 0 .65rem; min-width: 0;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
+.request-job-link { color: inherit; text-decoration: none; }
+.request-job-link:hover { color: var(--furnace); text-decoration: underline; }
 .request-badge { font-size: .75rem; font-weight: 650; white-space: nowrap; border: 1px solid; padding: .2rem .55rem; border-radius: 5px; }
 .badge-running { color: #ffb077; border-color: #9c633c; background: #ff9a5514; }
 .badge-completed { color: #a4c9b1; border-color: #526d5c; }

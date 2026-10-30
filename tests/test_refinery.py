@@ -124,6 +124,15 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(env["GITHUB_TOKEN"], "")
         self.key.assert_not_called()
 
+    def test_demo_seeding_is_explicit_test_only_and_has_no_credentials(self):
+        command, env = self.launch("test", "seed-demo")
+        self.assertEqual(command[-3:], ["app", "node", "tests/seed-timeline.mjs"])
+        self.assertEqual(env["OPENROUTER_API_KEY"], "")
+        self.key.assert_not_called()
+        with self.assertRaises(SystemExit):
+            refinery.main(["prod", "seed-demo"])
+        self.key.assert_not_called()
+
     def test_test_run_accepts_scenario(self):
         command, _ = self.launch("test", "run", "--scenario", "happy-path")
         self.assertEqual(command[-2:], ["--scenario", "happy-path"])

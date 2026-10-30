@@ -66,6 +66,8 @@ def command(args):
                             *(["--root-agent", args.root_agent] if args.root_agent else [])]
     if args.action == "check":
         return execution + ["app", "bash", "tests/check.sh"]
+    if args.action == "seed-demo":
+        return execution + ["app", "node", "tests/seed-timeline.mjs"]
     return execution + ["app", "node", "source/reset-test.ts"]
 
 
@@ -85,15 +87,16 @@ def main(argv=None):
     archive = sub.add_parser("archive", help="Archive a stopped run without replaying or deleting history")
     archive.add_argument("--run-id", required=True)
     check = sub.add_parser("check", help="Run type, unit, integration and browser checks in Docker")
+    demo = sub.add_parser("seed-demo", help="Add synthetic timeline showcase jobs (test only; no model calls)")
     reset = sub.add_parser("reset", help="Remove generated test records, retaining fixtures")
     sub.add_parser("stop", help="Stop the service and remove its disposable dependency volume")
-    for action in (serve, run, archive, check, reset):
+    for action in (serve, run, archive, check, reset, demo):
         action.add_argument("--port", type=int, default=8080,
                             help="Local viewer port (use the same value for this environment's commands)")
     args = parser.parse_args(argv)
     if getattr(args, "enable_submit", False) and args.environment != "prod":
         parser.error("--enable-submit is production-only; test submission uses offline scenarios")
-    if args.action in ("reset", "check") and args.environment != "test":
+    if args.action in ("reset", "check", "seed-demo") and args.environment != "test":
         parser.error(f"{args.action} is a test action")
     if args.action == "run":
         if args.environment == "prod" and (not args.prompt_file or args.scenario):

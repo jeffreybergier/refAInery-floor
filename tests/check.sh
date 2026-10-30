@@ -16,3 +16,4 @@ node tests/integration-git.mjs
 node tests/integration-agents.mjs
 node tests/browser-pi-export.mjs
 node tests/browser-launch.mjs
+node tests/browser-timeline.mjs

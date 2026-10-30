@@ -12,6 +12,7 @@ import { modelConfiguration, configRoot } from '../source/environment.ts';
 import { Store } from '../source/backend/storage.ts';
 import { loadProduction } from '../source/backend/workflow.ts';
 import { GitPublisher } from '../source/backend/git-publisher.ts';
+import { loadTimeline } from '../source/backend/timeline.ts';
 
 const base = process.env.REFAINERY_CHECK_STORAGE;
 assert.ok(base, 'check.sh supplies disposable storage');
@@ -33,6 +34,10 @@ for (const name of ['happy-path', 'nested-agents']) {
   assert.equal(state.schemaVersion, 3);
   assert.equal(state.agents.length, name === 'happy-path' ? 2 : 3);
   assert.equal(data.inferences.length, scenario.responses.length);
+  const timeline = await loadTimeline(new Store(storage), result.runId);
+  assert.equal(timeline.agents.length, state.agents.length);
+  assert.equal(timeline.groups.filter(group => group.agentId === state.rootAgentId).at(-1).resumed, true);
+  assert(timeline.groups.flatMap(group => group.items).some(item => item.kind === 'tool-result'));
   assert.equal(await readFile(join(storage, 'workspaces', result.requestId, 'hello.txt'), 'utf8'),
     name === 'happy-path' ? 'Hello from refAInery.\n' : 'Hello from nested agents.\n');
 }
