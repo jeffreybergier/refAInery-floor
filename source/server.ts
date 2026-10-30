@@ -1,8 +1,5 @@
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { loadPreview, readPreviewTranscript } from "./preview.ts";
-import { loadWorkflowPreview, readWorkflowDocument } from "./workflow-preview.ts";
-import type { PreviewDirectories } from "./preview.ts";
 import { Store } from "./backend/storage.ts";
 import { loadProduction, loadRun } from "./backend/workflow.ts";
 import { readSession } from "./backend/sessions.ts";
@@ -10,27 +7,18 @@ import { SCRIPT_FREE_DOCUMENT_POLICY } from "./backend/pi-export.ts";
 
 // Explicit routes keep source, configuration, and credentials out of the web root.
 const assets = new Map([
-  ["/v1", ["./public/intake.html", "text/html; charset=utf-8"]],
-  ["/v2", ["./public/index.html", "text/html; charset=utf-8"]],
-  ["/assets/intake.js", ["./public/intake.js", "text/javascript; charset=utf-8"]],
-  ["/assets/session.js", ["./public/session.js", "text/javascript; charset=utf-8"]],
-  ["/assets/markdown.js", ["./public/markdown.js", "text/javascript; charset=utf-8"]],
-  ["/assets/marked.min.js", ["../node_modules/@earendil-works/pi-coding-agent/dist/core/export-html/vendor/marked.min.js", "text/javascript; charset=utf-8"]],
-  ["/assets/workflow.js", ["./public/workflow.js", "text/javascript; charset=utf-8"]],
+  ["/", ["./public/index.html", "text/html; charset=utf-8"]],
+  ["/assets/launch.js", ["./public/launch.js", "text/javascript; charset=utf-8"]],
   ["/assets/refainery.css", ["./public/refainery.css", "text/css; charset=utf-8"]],
-  ["/assets/preview.js", ["./public/preview.js", "text/javascript; charset=utf-8"]],
-  ["/assets/floor.js", ["./public/floor.js", "text/javascript; charset=utf-8"]],
   ["/assets/bootstrap.min.css", [
     "../node_modules/bootstrap/dist/css/bootstrap.min.css", "text/css; charset=utf-8",
   ]],
-  ["/assets/bootstrap.bundle.min.js", [
-    "../node_modules/bootstrap/dist/js/bootstrap.bundle.min.js", "text/javascript; charset=utf-8",
-  ]],
 ]);
 
-export function createAppServer(preview?: PreviewDirectories, production?: Store,
+// Preserve the saved-record API and existing caller argument positions.
+// Historical design-fixture serving has been retired.
+export function createAppServer(_preview?: undefined, production?: Store,
   environment: "test" | "prod" = "prod") {
-  if (preview && production) throw new Error("Cannot mix preview and production");
   return createServer(async (request, response) => {
     response.setHeader("X-Content-Type-Options", "nosniff");
     response.setHeader("Content-Security-Policy",
@@ -48,38 +36,18 @@ export function createAppServer(preview?: PreviewDirectories, production?: Store
 
     // No user-supplied path is ever passed to the filesystem.
     const pathname = (request.url ?? "/").split("?")[0];
-    if (production && (pathname === "/v2" || pathname === "/v2/")) {
-      response.writeHead(302, { Location: "/v1" }); response.end(); return;
-    }
-    if (["/", "/v1/", "/v2/"].includes(pathname)) {
-      response.writeHead(302, { Location: pathname === "/v2/" ? "/v2" : "/v1" });
-      response.end();
-      return;
-    }
     if (pathname === "/api/preview" || pathname === "/api/v1/preview") {
       try {
         const data = production ? { ...await loadProduction(production), mode: environment === "test" ? "test" : "production", recordSource: "saved", environment } :
-          !preview ? { mode: "production" } :
-          pathname === "/api/v1/preview" ? await loadWorkflowPreview() : await loadPreview(preview);
+          { mode: "production" };
         response.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
         response.end(request.method === "HEAD" ? undefined : JSON.stringify(data));
       } catch {
         response.writeHead(503, { "Content-Type": "application/json; charset=utf-8" });
         response.end(request.method === "HEAD" ? undefined : JSON.stringify({
-          error: production ? "Production records unavailable or invalid. No rollback attempted." :
-            "Test fixtures unavailable or invalid. Check the test JSON files.",
+          error: "Production records unavailable or invalid. No rollback attempted.",
         }));
       }
-      return;
-    }
-    const sessionPage = /^\/sessions\/(run-[a-zA-Z0-9-]+)\/([a-zA-Z0-9-]+)$/.exec(pathname);
-    if (production && sessionPage) {
-      try {
-        const run = await loadRun(production, sessionPage[1]);
-        if (!run.sessions.some(session => session.sessionId === sessionPage[2])) { response.writeHead(404); response.end(); return; }
-        response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-        response.end(request.method === "HEAD" ? undefined : await readFile(new URL("./public/session.html", import.meta.url)));
-      } catch { response.writeHead(503); response.end(); }
       return;
     }
     const sessionAPI = /^\/api\/v2\/sessions\/(run-[a-zA-Z0-9-]+)\/([a-zA-Z0-9-]+)(\/download)?$/.exec(pathname);
@@ -125,30 +93,6 @@ export function createAppServer(preview?: PreviewDirectories, production?: Store
         response.end(request.method === "HEAD" ? undefined : document.text);
       } catch {
         response.writeHead(503); response.end(request.method === "HEAD" ? undefined : "Production document unavailable\n");
-      }
-      return;
-    }
-    const transcript = /^\/preview\/transcripts\/([a-zA-Z0-9][a-zA-Z0-9_-]{0,79})\.html$/.exec(pathname);
-    const document = /^\/preview\/v1\/documents\/([a-zA-Z0-9][a-zA-Z0-9_-]{0,127}\/(?:plans|handovers|exports)\/[a-zA-Z0-9_-]+\.(?:md|html))$/.exec(pathname);
-    if (preview && (transcript || document)) {
-      // Generated HTML is untrusted. Isolate its origin and prohibit all scripts,
-      // forms, external resources, frames, and popups, even in future Pi exports.
-      response.setHeader("Content-Security-Policy",
-        "sandbox; default-src 'none'; style-src 'unsafe-inline'; " +
-        "base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
-      try {
-        const record = document ? await readWorkflowDocument(document[1]) : null;
-        const content = document ? record?.content : await readPreviewTranscript(preview, transcript![1]);
-        if (content != null && (document || content.length > 0)) {
-          response.writeHead(200, { "Content-Type": record?.kind === "markdown" ? "text/plain; charset=utf-8" : "text/html; charset=utf-8" });
-          response.end(request.method === "HEAD" ? undefined : content);
-        } else {
-          response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
-          response.end(request.method === "HEAD" ? undefined : "Transcript not found\n");
-        }
-      } catch {
-        response.writeHead(503, { "Content-Type": "text/plain; charset=utf-8" });
-        response.end(request.method === "HEAD" ? undefined : "Test transcript unavailable\n");
       }
       return;
     }

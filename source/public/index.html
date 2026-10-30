@@ -5,117 +5,29 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="dark">
     <meta name="theme-color" content="#101112">
-    <title>refAInery — Control room</title>
+    <title>refAInery</title>
     <link rel="icon" href="data:,">
     <link rel="stylesheet" href="/assets/bootstrap.min.css">
     <link rel="stylesheet" href="/assets/refainery.css">
-    <script src="/assets/bootstrap.bundle.min.js" defer></script>
-    <script src="/assets/preview.js" type="module"></script>
+    <script src="/assets/launch.js" defer></script>
   </head>
-  <body data-dashboard="v2">
+  <body>
     <a class="skip-link" href="#main">Skip to content</a>
     <header class="site-header">
-      <nav class="navbar navbar-expand-md container-xl py-3" aria-label="Main navigation">
-        <a class="navbar-brand d-flex align-items-center gap-3" href="/v2" aria-label="refAInery V2 preview">
-          <span class="brand-mark" aria-hidden="true">r/</span>
-          <span class="wordmark">ref<span>AI</span>nery</span>
+      <div class="navbar container-xl py-3">
+        <a class="navbar-brand d-flex align-items-center gap-3" href="/" aria-label="refAInery home">
+          <span class="brand-mark" aria-hidden="true">r/</span><span class="wordmark">ref<span>AI</span>nery</span>
         </a>
-        <button class="navbar-toggler" type="button" data-bs-toggle="collapse"
-          data-bs-target="#navigation" aria-controls="navigation"
-          aria-expanded="false" aria-label="Toggle navigation">
-          <span class="navbar-toggler-icon"></span>
-        </button>
-        <div class="collapse navbar-collapse" id="navigation">
-          <ul class="navbar-nav ms-md-4 gap-md-2">
-            <li class="nav-item"><a class="nav-link" href="#operations">Operations</a></li>
-            <li class="nav-item"><a class="nav-link" href="#factory-floor">Factory floor</a></li>
-            <li class="nav-item"><a class="nav-link" href="#configuration">Specification</a></li>
-            <li class="nav-item"><a class="nav-link" href="/v1">V1 intake</a></li>
-          </ul>
-          <span class="environment-label ms-md-auto mt-3 mt-md-0">Control room</span>
-        </div>
-      </nav>
+      </div>
     </header>
-
     <main id="main" class="container-xl py-4 py-md-5">
-      <p id="test-notice" class="test-notice mb-4" hidden>
-        <strong>TEST FACTORY</strong> / Frozen, fictional data. No agents or real work are running.
-      </p>
-      <p id="preview-error" class="alert alert-danger" role="alert" hidden></p>
-      <noscript><p class="alert alert-warning">JavaScript is required to display the dashboard and execution timelines.</p></noscript>
-
-      <section id="operations" aria-labelledby="operations-title">
-        <div class="d-flex flex-wrap justify-content-between align-items-end gap-3 mb-4">
-          <div>
-            <p class="eyebrow accent mb-2">Control room / Execution telemetry</p>
-            <h1 id="operations-title" class="display-6 fw-semibold mb-0">Factory Operations</h1>
-          </div>
-          <div class="text-md-end">
-            <p id="snapshot-time" class="small text-body-secondary mb-2">Telemetry not connected</p>
-            <button id="refresh-preview" class="btn btn-outline-light btn-sm" type="button" hidden>Refresh fixtures</button>
-          </div>
-        </div>
-        <p id="operations-empty" class="panel p-4 text-body-secondary">No operational data is connected. Start the test launcher to explore fictional factory activity.</p>
-        <div id="operations-data" hidden>
-          <div id="operation-stats" class="row g-3 mb-4" aria-label="Factory statistics"></div>
-          <div class="row g-3">
-            <div class="col-lg-4">
-              <article class="panel p-4 h-100" aria-labelledby="outcome-title">
-                <p class="eyebrow mb-2">Quality control</p>
-                <h2 id="outcome-title" class="h5">Subagent outcomes</h2>
-                <p class="small text-body-secondary">Completed vs. failed executions</p>
-                <div id="outcome-chart"></div>
-                <p id="outcome-note" class="small text-body-secondary mb-0"></p>
-              </article>
-            </div>
-            <div class="col-lg-8">
-              <article class="panel p-4 h-100" aria-labelledby="token-title">
-                <div class="d-flex flex-wrap justify-content-between gap-2">
-                  <div><p class="eyebrow mb-2">Resource consumption</p><h2 id="token-title" class="h5">Tokens over time</h2></div>
-                  <p id="token-total" class="small text-body-secondary"></p>
-                </div>
-                <div class="chart-legend mb-2"><span class="input-key">Input tokens</span><span class="output-key">Output tokens</span></div>
-                <div id="token-chart"></div>
-                <details class="small text-body-secondary mt-2">
-                  <summary>View token data · per interval, UTC</summary>
-                  <div class="table-responsive mt-2">
-                    <table class="table table-sm mb-0">
-                      <caption>Fictional token counts per interval, not cumulative totals.</caption>
-                      <thead><tr><th scope="col">Interval start (UTC)</th><th scope="col">Input</th><th scope="col">Output</th></tr></thead>
-                      <tbody id="token-table"></tbody>
-                    </table>
-                  </div>
-                </details>
-              </article>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section id="factory-floor" class="pt-5" aria-labelledby="floor-title">
-        <div class="d-flex flex-wrap align-items-end justify-content-between gap-2 mb-4">
-          <div><p class="eyebrow mb-2">Execution history → In flight</p><h2 id="floor-title" class="h3 mb-0">Factory Floor</h2></div>
-          <p class="small text-body-secondary mb-0">Shared time scale · Select an execution for details</p>
-        </div>
-        <p id="floor-empty" class="panel p-4 text-body-secondary">No execution history is connected.</p>
-        <div id="floor-runs" class="d-grid gap-4"></div>
-      </section>
-
-      <section id="configuration" class="pt-5" aria-labelledby="configuration-title">
-        <div class="panel p-4">
-          <h2 id="configuration-title" class="specification-heading mb-0">Factory Specification <span class="small text-body-secondary ms-2">Agent definitions · optional reference</span></h2>
-          <div class="pt-4">
-            <p id="configuration-name" class="text-body-secondary">No configuration loaded.</p>
-            <div id="configuration-agents" class="row g-3"></div>
-            <p class="small text-body-secondary mt-3 mb-0">Definitions from the config repository, not active worker processes. Read-only reference.</p>
-          </div>
-        </div>
-      </section>
-
-      <footer class="page-footer d-flex flex-wrap justify-content-between gap-2 mt-5 pt-4">
-        <span>refAInery <span aria-hidden="true">/</span> Raw ideas. Refined output.</span>
-        <span>Design preview · No live orchestration</span>
-      </footer>
+      <form id="request-form" class="request-form">
+        <label for="request" class="form-label">Request</label>
+        <textarea id="request" class="form-control mb-3" rows="8" required placeholder="What would you like to work on?"></textarea>
+        <button id="submit-request" class="btn btn-submit" type="submit" disabled>Submit</button>
+        <p id="submit-status" class="text-body-secondary mt-3 mb-0" role="status" hidden></p>
+        <noscript><p class="text-body-secondary mt-3">Submission is not connected. Requests still run through the CLI.</p></noscript>
+      </form>
     </main>
   </body>
 </html>

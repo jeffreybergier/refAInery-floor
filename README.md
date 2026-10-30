@@ -1,8 +1,9 @@
 # refAInery
 
-A personal AI workshop with a dark Bootstrap control room and a Pi-backed,
+A personal AI workshop with a minimal dark Bootstrap request page and a Pi-backed,
 supervised workflow: one request, sequential workers, optional plan revisions,
-handover, review, checkpoint Git history, native Pi JSONL and a live session viewer.
+handover, review, checkpoint Git history and native Pi JSONL.
+Web submission is an unwired UI placeholder; execution remains through the CLI.
 
 ## Two environments, all execution in Docker
 
@@ -29,7 +30,7 @@ Vibing/
 | Application, tools and checks | Docker | Docker |
 
 Both environments use **the same runner, schemas, workflow tools, persistence,
-Pi sessions, workflow journal and dashboard reader**. Only model responses and catalog sourcing
+Pi sessions, workflow journal and saved-record API**. Only model responses and catalog sourcing
 differ. Test runs execute actual tools, not fabricated tool results.
 
 The host needs Python 3 and Docker Compose. Production execution additionally
@@ -82,10 +83,10 @@ python3 refinery.py test serve
 ```
 
 Open `http://127.0.0.1:8080`. `run` starts the app service if needed, then executes
-Pi inside that same container using Compose `exec`; it leaves the viewer running.
-`serve` attaches to the app service and never dispatches a request. Run commands
-in another terminal and watch saved progress refresh every two seconds (or click
-**Refresh saved workflow**). To view both environments, use `--port 8090` for all
+Pi inside that same container using Compose `exec`; it leaves the web service running.
+`serve` attaches to the app service and never dispatches a request. The web page
+is a minimal UI placeholder, not a progress viewer. Run commands in another
+terminal. To open both environments, use `--port 8090` for all
 commands in one environment (`serve`, `run`, `check`, etc.). Ctrl-C stops the
 shared service and its running work. `python3 refinery.py test stop` removes the
 service and disposable dependency volume; it does not delete host storage.
@@ -95,7 +96,7 @@ so it releases the viewer port; the new launcher uses a persistent Compose servi
 The default scenario is `happy-path`. It scripts the orchestrator's plan and
 assignment, then exercises the worker's `write`, `read`, `edit` and `bash` tools,
 handover, final review and completion. Pi owns the native conversation files;
-refAInery renders them directly, including while a run is in progress. Model responses are scripted; this is not a
+the saved-record API still exposes published session prefixes. Model responses are scripted; this is not a
 model-quality test or a simulation of OpenRouter's wire protocol.
 
 ```sh
@@ -298,7 +299,7 @@ python3 refinery.py prod run --prompt-file examples/milestone/request.md
 ```
 
 **Production run makes paid model calls.** Only that action invokes 1Password.
-The viewer can refresh the public catalog without credentials. There is no interactive
+The server can refresh the public catalog without credentials. There is no interactive
 GitHub login, storage clone, SDK installation, or arbitrary config/storage-root
 option in normal startup. Environment data lives under `/config-repo/prod` and
 `/storage-repo/prod`; both complete repositories are mounted. Prompt files are
@@ -361,7 +362,7 @@ untrusted notes. The original goal, workspace, plan revisions, tasks, decisions,
 receipts, frozen configuration and run-wide inference count are preserved.
 The configured prompt deadline also spans replacements within that planning
 phase. Rotation neither updates goal status nor creates a customer summary.
-All conversations and their handovers remain inspectable in the run viewer.
+All conversations and their handovers remain in saved records and the read APIs.
 Pending delegation/finalization is consumed normally, never replayed by rotation.
 
 The notification is latched for that session, preventing repeated compaction
@@ -387,7 +388,7 @@ python3 refinery.py prod run --prompt-file /path/to/request.md
 Archiving writes immutable `runs/<run-id>/metadata.json` with `isArchived: true`,
 an archive timestamp, and the inspected journal hash. Missing metadata means
 `isArchived: false`, including historical runs. The original outcome, journal,
-sessions, request and workspace remain unchanged and visible in the viewer,
+sessions, request and workspace remain unchanged and available in saved records,
 labelled **archived**. This does not resume, replay, delete or declare success.
 A fresh run uses new identifiers and the current configuration.
 
@@ -466,8 +467,8 @@ This runs inside Docker:
 - Scripted inference/tool failures, publication barriers, torn writes and corruption.
 - Scoped Git checkpoint commits, unrelated-index preservation, and independent
   reconstruction of every committed checkpoint from a real scripted run.
-- Chromium checks of the live timeline/session viewer, safe Markdown, branch
-  controls, JSONL/HTML downloads, and historical design fixtures.
+- Chromium checks of the minimal launch page, standalone V1 HTML reference,
+  and retained Pi export sandbox protections.
 
 Checks use disposable storage under `refAInery-storage/test/.checks/`; they do
 not reset or modify the interactive environment's runs. Playwright and its
@@ -476,12 +477,19 @@ or host npm commands are needed. Tests do not invoke 1Password or OpenRouter.
 
 ## UI and saved records
 
-`/` opens `/v1`. `/v2` redirects to the shared workflow view in both environments.
-The timeline/inspector shows saved executions, plans, handovers, checkpoint
-history, model identities and native session links. Both timeline and session
-viewer refresh saved progress every two seconds. This is completed-message/turn
-progress, not token streaming or a heartbeat. Tool success and acceptance of a
-result remain distinct.
+`/` serves only the branded header, request textbox and Submit button. Submit
+reports that web submission is not connected; it does not send, save or execute
+the request. Execution remains through the existing CLI. There is no dashboard
+polling or dependency on the config/storage data model in this page.
+
+The V1 and V2 dashboards, session UI, presentation adapters and their UI-specific
+tests have been removed. Their old page/asset routes return 404. The existing
+saved-record, session-pagination/download and accepted-document APIs remain;
+this UI change does not alter harness execution, persistence or guidance.
+
+Open `docs/reference/dashboard-v1.html` directly from disk for a static V1 design
+reference. It embeds the old styles and rendered fictional data in one file,
+with no scripts, external assets or working controls. It is not served by the app.
 
 New runs store one `workflow.jsonl`, one frozen configuration, and one native Pi
 JSONL per session. The journal holds control deltas, accepted Markdown and
@@ -490,23 +498,20 @@ There are no per-checkpoint/per-inference JSON files or required HTML exports.
 See [storage v2](schemas/storage/v2/README.md) for the layout, durable publication
 protocol, Git policy, API and recovery boundaries.
 
-Sessions open in a separate native viewer with active/all-branch controls,
-optional system/thinking content, safe Markdown, expandable tools, and a JSONL
-download. HTML is generated only on demand from the visible safe view. Only
-referenced durable session prefixes and accepted documents are served; arbitrary
-files, private copies and workspaces are never web routes. Review transcripts
-for sensitive prompts/file contents before sharing.
+Only referenced durable session prefixes and accepted documents are served by
+the read APIs; arbitrary files, private copies and workspaces are never web
+routes. Review transcripts for sensitive prompts/file contents before sharing.
 
-Historical design fixtures are retained for regression checks, not another
-runtime mode. V1 fixtures now live in `refAInery-storage/test/legacy/v1/`; the
-older v2 fixtures remain `test/workshop.json`, `test/transcripts/` and config
-`test/config.json`. Neither environment's normal dashboard reads these fixtures.
+V1 fictional source records remain untouched in
+`refAInery-storage/test/legacy/v1/`, alongside all real config/storage data.
+V2-only design data (`test/workshop.json`, `test/transcripts/` and config
+`test/config.json`) has been deleted. Neither environment reads design fixtures.
 
 ## Storage reset and historical notes
 
 Storage v2 intentionally has **no migration or runtime fallback** from numbered
 checkpoint storage. Existing generated test/production records were discarded
-with operator approval. Historical design fixtures remain regression inputs,
+with operator approval. Retained V1 design fixtures are historical references,
 not another live-storage mode.
 
 - `serve.py [--test]` and `run-once.py [--test]` are small compatibility aliases

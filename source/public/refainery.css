@@ -10,9 +10,6 @@
   --bs-link-hover-color-rgb: 255, 211, 175;
   --bs-body-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --furnace: #ff9a55;
-  --success: #8ad0ab;
-  --failure: #f3998d;
-  --steel-blue: #86bde2;
   color-scheme: dark;
 }
 body {
@@ -21,122 +18,30 @@ body {
     radial-gradient(ellipse at 85% 5%, #51403326, transparent 48%),
     radial-gradient(ellipse at 0% 65%, #44464b1c, transparent 50%), #101112;
 }
-.request-prompt { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .site-header { background: #141516e8; border-bottom: 1px solid var(--bs-border-color); }
+.site-header .navbar { padding-inline: .75rem; }
 .wordmark { font-size: 1.5rem; font-weight: 650; letter-spacing: -.055em; }
-.wordmark > span, .accent { color: var(--furnace); }
+.wordmark > span { color: var(--furnace); }
 .brand-mark {
   display: grid; place-items: center; width: 38px; height: 38px;
   color: #17110d; background: var(--furnace); font: 700 1.3rem monospace; border-radius: 5px;
 }
-.eyebrow, .environment-label, .test-notice, .metric-note, .execution-status,
-.execution-time, .stage-label, .page-footer, .chart-label {
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+.request-form { max-width: 800px; margin-inline: auto; }
+textarea.form-control { resize: vertical; min-height: 180px; }
+.form-control:focus { border-color: var(--furnace); box-shadow: 0 0 0 .2rem #ff9a5526; }
+.btn-submit {
+  --bs-btn-color: #17110d;
+  --bs-btn-bg: var(--furnace);
+  --bs-btn-border-color: var(--furnace);
+  --bs-btn-hover-color: #17110d;
+  --bs-btn-hover-bg: #ffb077;
+  --bs-btn-hover-border-color: #ffb077;
+  --bs-btn-active-color: #17110d;
+  --bs-btn-active-bg: #ffd3af;
+  --bs-btn-active-border-color: #ffd3af;
+  --bs-btn-disabled-bg: #65574a;
+  --bs-btn-disabled-border-color: #65574a;
 }
-.eyebrow { color: var(--bs-secondary-color); font-size: .68rem; letter-spacing: .1em; text-transform: uppercase; }
-.eyebrow.accent { color: var(--furnace); }
-.environment-label { font-size: .75rem; color: #d2bd9f; border: 1px solid #5d4838; padding: .4rem .65rem; border-radius: 4px; }
-.test-notice { font-size: .73rem; line-height: 1.8; color: #d9bd9a; border-left: 2px solid var(--furnace); padding: .5rem 1rem; background: #ff9a5508; }
-h1 { letter-spacing: -.045em; }
-.panel {
-  min-width: 0; border: 1px solid #3e3a36; border-radius: 8px;
-  background: linear-gradient(125deg, #222223, #1a1b1d);
-  box-shadow: 0 8px 30px #0002;
-}
-.state-panel {
-  border-color: #70503b;
-  background: radial-gradient(ellipse at 100% 100%, #9c4b242b, transparent 70%),
-    repeating-linear-gradient(0deg, #ffffff02 0 1px, transparent 1px 4px), #252220;
-}
-.factory-state { display: flex; align-items: center; gap: .8rem; font-size: 1.8rem; font-weight: 600; }
-.status-light { width: 9px; height: 9px; flex-shrink: 0; background: var(--furnace); border-radius: 50%; box-shadow: 0 0 12px #ff9a5560; }
-.state-idle .status-light { background: var(--steel-blue); box-shadow: none; }
-.state-stopped .status-light { background: #b4aca4; box-shadow: none; }
-.metric-card .eyebrow { min-height: 1.8rem; }
-.metric-value { font-size: 2rem; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
-.metric-active { color: var(--furnace); }
-.metric-completed, .success-text { color: var(--success); }
-.metric-failed, .failure-text { color: var(--failure); }
-.metric-note { font-size: .7rem; color: var(--bs-secondary-color); }
-.outcome-svg { display: block; width: 100%; height: 165px; }
-.ring-background { fill: none; stroke: #444345; stroke-width: 12; }
-.ring-value { font-size: 28px; font-weight: 600; fill: var(--bs-body-color); }
-.chart-label { font-size: 11px; fill: #bdb4aa; }
-.chart-grid { stroke: #424141; stroke-width: 1; }
-.token-svg { display: block; width: 100%; height: auto; min-height: 160px; }
-.token-line { fill: none; stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
-.token-input { stroke: var(--furnace); }
-.token-output { stroke: var(--steel-blue); stroke-dasharray: 7 4; }
-.dot-input { fill: var(--furnace); }
-.dot-output { fill: var(--steel-blue); }
-.chart-legend { display: flex; gap: 1.5rem; font-size: .75rem; color: #c8c0b8; }
-.chart-legend span::before { content: ""; display: inline-block; width: 18px; margin-right: .5rem; vertical-align: middle; border-top: 2px solid var(--furnace); }
-.chart-legend .output-key::before { border-color: var(--steel-blue); border-top-style: dashed; }
-.chart-empty { display: grid; place-items: center; min-height: 200px; color: var(--bs-secondary-color); font-size: .9rem; }
-.btn-outline-light { --bs-btn-color: #d4c9bc; --bs-btn-border-color: #65574a; --bs-btn-hover-bg: #d4c9bc; --bs-btn-hover-border-color: #d4c9bc; font-size: .75rem; }
-.floor-panel { overflow: hidden; }
-.floor-inspector { height: 280px; overflow: auto; border-bottom: 1px solid #514943; }
-.floor-inspector .execution-card { padding: .75rem; }
-.execution-details { display: grid; grid-template-columns: minmax(90px, 1fr) minmax(0, 3fr); gap: .25rem .75rem; }
-.execution-details dd { margin: 0; overflow-wrap: anywhere; }
-.status-interrupted { color: var(--failure); }
-.floor-inspector summary { cursor: pointer; }
-.floor-inspector .execution-card .mb-3 { margin-bottom: .5rem !important; }
-.floor-controls { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
-.floor-controls [aria-pressed="true"] { background: #523a28; color: #ffd3af; }
-.floor-legend { font-size: .7rem; color: #d2bd9f; }
-.floor-viewport { height: 380px; overflow: auto; position: relative; scrollbar-color: #74604e #242426; }
-.floor-track { padding-right: 20px; }
-.floor-ruler, .floor-lane { display: grid; grid-template-columns: 180px 1fr; }
-.floor-ruler { position: sticky; top: 0; z-index: 4; height: 38px; background: #242426; }
-.floor-job-label { position: sticky; left: 0; z-index: 2; background: #242426; padding: .6rem; border: 0; border-right: 1px solid #61584e; font-size: .75rem; text-align: left; color: #f0ebe4; }
-.floor-job-button { white-space: pre-line; overflow-wrap: anywhere; overflow: hidden; }
-.floor-job-button[aria-pressed="true"] { background: #523a28; }
-.floor-lane { height: 110px; border-bottom: 1px solid #514943; }
-.floor-time-axis, .floor-lane-time { position: relative; min-width: 0; }
-.floor-lane-time { background-image: linear-gradient(90deg, #ffffff12 1px, transparent 1px), repeating-linear-gradient(0deg, transparent 0 29px, #ffffff08 29px 30px); }
-.floor-tick { position: absolute; top: 10px; font: 11px monospace; white-space: nowrap; padding-left: 4px; border-left: 1px solid #8e8175; }
-.floor-tick:last-child { transform: translateX(-100%); padding-right: 4px; }
-.floor-snapshot-line { position: absolute; right: 0; top: 0; bottom: 0; border-right: 2px dashed var(--furnace); }
-/* Scope above the shared status badges: every unselected bar has the same
-   opaque fill and single border. Status uses text/marker color, not fill. */
-.floor-lane .floor-bar { position: absolute; display: flex; align-items: center; gap: 3px; height: 24px; min-width: 16px; padding: 0 2px; border: 1px solid currentColor; border-radius: 4px; background: #292c30; overflow: hidden; white-space: nowrap; font-size: 11px; line-height: 16px; text-align: left; }
-.floor-bar-icon { flex: 0 0 10px; text-align: center; }
-.floor-bar-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-/* Selection must survive Bootstrap's mouse-focus outline reset. Keep it
-   independent from keyboard focus, which retains its own amber outline. */
-.floor-lane .floor-bar[aria-pressed="true"] { background: #c8e5ff; color: #102332; border-color: #c8e5ff; box-shadow: 0 0 0 2px #c8e5ff; font-weight: 700; z-index: 1; }
-.floor-lane .floor-bar:focus-visible { z-index: 3; outline: 3px solid #ffb57e; outline-offset: 4px; }
-.floor-selection-key { display: inline-block; padding: 0 .3rem; background: #c8e5ff; color: #102332; border-radius: 3px; font-weight: 700; }
-.floor-no-executions { padding: 1rem; font-size: .75rem; color: #b0aaa3; }
-.floor-execution-list { display: flex; flex-wrap: wrap; gap: .5rem; list-style: none; padding: 0; }
-.floor-note { border-top: 1px solid #514943; font-size: .7rem; }
-.execution-card { padding: 1.1rem; border: 1px solid #514943; border-radius: 6px; background: #17191b; margin-bottom: .75rem; overflow-wrap: anywhere; }
-.execution-card:last-child { margin-bottom: 0; }
-.execution-card.is-running { border-color: #ce884e; box-shadow: inset 0 3px var(--furnace), 0 5px 25px #ff9a550a; background: linear-gradient(145deg, #36291f, #1c1d1e); }
-.execution-card .eyebrow { font-size: .58rem; letter-spacing: .05em; }
-.execution-status { font-size: .65rem; line-height: 1.4; border: 1px solid #61584e; border-radius: 4px; padding: .25rem .4rem; color: #d6c8b7; }
-.status-completed { color: var(--success); border-color: #466451; background: #8ad0ab08; }
-.status-failed { color: var(--failure); border-color: #79534b; background: #f3998d08; }
-.status-running, .status-awaiting-review { color: #ffc28f; border-color: #88613c; background: #ff9a5508; }
-.status-queued, .status-cancelled { color: #bfb6af; }
-.task-title { font-size: .9rem; line-height: 1.6; }
-.execution-time { font-size: .68rem; color: #bcb0a3; }
-.transcript-link { font-size: .75rem; text-underline-offset: 3px; }
-.session-text, .session-markdown pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; }
-.session-markdown blockquote { border-left: 3px solid #61584e; padding-left: 1rem; }
-.session-entry { overflow-wrap: anywhere; min-width: 0; }
-#session-title { overflow-wrap: anywhere; }
-.pending-tasks { border-top: 1px dashed #4e453e; }
-.specification-heading { font-size: 1rem; font-weight: 550; }
-.specification-heading span { font-weight: 400; }
-.config-agent { border: 1px solid #49413b; border-radius: 5px; background: #16181a; }
-.page-footer { border-top: 1px solid var(--bs-border-color); color: var(--bs-secondary-color); font-size: .7rem; line-height: 1.8; }
 .skip-link { position: absolute; top: -100px; left: 1rem; z-index: 10; padding: .75rem 1rem; background: #101112; }
 .skip-link:focus { top: .5rem; }
-:where(a, button, summary, [tabindex]):focus-visible { outline: 3px solid #ffb57e; outline-offset: 4px; }
-@media (max-width: 575.98px) {
-  .specification-heading span { display: block; margin: .5rem 0 0 !important; }
-  .token-svg .chart-label { font-size: 20px; }
-  .metric-card { padding: 1.25rem !important; }
-}
+:where(a, button, textarea):focus-visible { outline: 3px solid #ffb57e; outline-offset: 4px; }

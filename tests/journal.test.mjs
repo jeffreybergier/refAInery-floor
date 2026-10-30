@@ -9,7 +9,6 @@ import { loadRun, loadProduction, queuedRequests } from '../source/backend/workf
 import { readSession, parseSession, validatePublication } from '../source/backend/sessions.ts';
 import { createAppServer } from '../source/server.ts';
 import { validateCheckpoint } from '../source/backend/validation.ts';
-import { branchEntries, messageBlocks } from '../source/public/session.js';
 import { jsonlFixture, assistant } from './helpers/jsonl.mjs';
 async function directory(t) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-journal-'));
@@ -147,11 +146,11 @@ test('native full-tree history retains abandoned branches and opaque custom entr
   const publication = await publish();
   const native = await readSession(store, flow.prefix, publication);
   assert(native.entries.some(e => e.id === abandoned));
-  assert.deepEqual(branchEntries(native.entries, active).map(e => e.id), [userId, custom, active]);
-  assert.equal(branchEntries(native.entries, active, true).length, 4);
-  assert.throws(() => branchEntries(native.entries, 'missing'));
+  assert.equal(native.entries.length, 4);
+  assert.equal(native.entries.find(entry => entry.id === custom).parentId, userId);
+  assert.equal(native.entries.find(entry => entry.id === active).parentId, custom);
+  assert.equal(publication.leafId, active);
   assert(!manager.buildSessionProjection().messages.some(message => message.customType === 'refainery.probe'));
-  assert.deepEqual(messageBlocks({ content: [{ type: 'text', text: 'Public' }, { type: 'thinking', thinking: 'Private' }] }).map(b => b.type), ['text']);
 });
 
 test('publication validation rejects truncated files, symlinks, malformed trees and pending messages', async t => {

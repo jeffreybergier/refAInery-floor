@@ -16,46 +16,49 @@ after(() => new Promise((resolve, reject) => {
   server.closeAllConnections();
 }));
 
-test("control room uses dark Bootstrap and orders operations, floor, and configuration", async () => {
-  const response = await fetch(`${origin}/v2`);
+test("launch page contains only the branded header and request form", async () => {
+  const response = await fetch(origin);
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type"), /text\/html/);
   const page = await response.text();
   assert.match(page, /data-bs-theme="dark"/);
-  assert.match(page, /Factory Operations/);
-  assert.match(page, /Factory Floor/);
-  assert.match(page, /Factory Specification/);
-  assert.doesNotMatch(page, /Factory Configuration/);
-  assert.match(page, /No agents or real work are running/);
-  assert.ok(page.indexOf('section id="operations"') < page.indexOf('section id="factory-floor"'));
-  assert.ok(page.indexOf('section id="factory-floor"') < page.indexOf('section id="configuration"'));
-  assert.doesNotMatch(page, /Hello, world|Bring an idea|Watch the work|Review the output/);
-  assert.match(page, /Tokens over time/);
-  assert.match(page, /Subagent outcomes/);
-  const specification = page.match(/<section id="configuration"[\s\S]*?<\/section>/)?.[0];
-  assert.ok(specification);
-  assert.match(specification, /<h2[^>]*>Factory Specification/);
-  assert.doesNotMatch(specification, /<details|<summary|\bhidden\b|data-bs-toggle/);
-  assert.match(page, /href="#configuration">Specification<\/a>/);
+  assert.match(page, /brand-mark/);
+  assert.match(page, /ref<span>AI<\/span>nery/);
+  assert.match(page, /<label for="request"/);
+  assert.equal([...page.matchAll(/<textarea\b/g)].length, 1);
+  assert.equal([...page.matchAll(/<button\b/g)].length, 1);
+  assert.match(page, /type="submit" disabled>Submit/);
+  assert.doesNotMatch(page, /Factory Operations|Factory Floor|Specification|<footer|<section|\/v[12]/);
   assert.match(page, /Skip to content/);
-  assert.match(page, /aria-controls="navigation"/);
   assert.doesNotMatch(page, /(?:src|href)="https?:\/\//);
   for (const [, asset] of page.matchAll(/(?:src|href)="(\/assets\/[^"#]+)"/g)) {
     assert.equal((await fetch(`${origin}${asset}`)).status, 200, asset);
   }
 });
 
-test("serves local styles and Bootstrap JavaScript with correct types", async () => {
+test("serves only the launch assets with correct types", async () => {
   for (const [path, type, content] of [
     ["bootstrap.min.css", /text\/css/, /Bootstrap/],
-    ["bootstrap.bundle.min.js", /text\/javascript/, /Bootstrap/],
     ["refainery.css", /text\/css/, /--furnace/],
-    ["floor.js", /text\/javascript/, /export function mountFloor/],
+    ["launch.js", /text\/javascript/, /preventDefault/],
   ]) {
     const response = await fetch(`${origin}/assets/${path}?v=1`);
     assert.equal(response.status, 200);
     assert.match(response.headers.get("content-type"), type);
     assert.match(await response.text(), content);
+  }
+});
+
+test("retired dashboards, assets, fixtures and reference are not web routes", async () => {
+  for (const path of ['/v1', '/v1/', '/v2', '/v2/',
+    '/assets/intake.js', '/assets/preview.js', '/assets/floor.js',
+    '/assets/workflow.js', '/assets/session.js', '/assets/markdown.js',
+    '/assets/marked.min.js', '/assets/bootstrap.bundle.min.js',
+    '/sessions/run-example/session-example',
+    '/preview/transcripts/weather-plan.html',
+    '/preview/v1/documents/run-search/plans/search.md',
+    '/docs/reference/dashboard-v1.html']) {
+    assert.equal((await fetch(origin + path, { redirect: 'manual' })).status, 404, path);
   }
 });
 

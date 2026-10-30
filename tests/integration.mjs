@@ -7,7 +7,6 @@ import { loadScenario } from '../source/backend/scenario.ts';
 import { modelConfiguration, configRoot } from '../source/environment.ts';
 import { Store } from '../source/backend/storage.ts';
 import { loadProduction, loadRun } from '../source/backend/workflow.ts';
-import { workflowPresentation } from '../source/public/workflow.js';
 import { createAppServer } from '../source/server.ts';
 import { loadConfiguration } from '../source/backend/config.ts';
 import { firstPrompt as orchestratorFirstPrompt, instructionsPrompt as orchestratorInstructionsPrompt } from '../source/agents/orchestrator.ts';
@@ -84,8 +83,6 @@ for (const mode of ['test', 'prod']) {
     assert.equal(response.recordSource, 'saved');
     assert.equal(response.runs.length, 1);
     for (const doc of response.documents) assert.equal((await fetch(origin + doc.url)).status, 200);
-    const oldView = await fetch(origin + '/v2', { redirect: 'manual' });
-    assert.equal(oldView.headers.get('location'), '/v1');
   } finally {
     await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
   }
@@ -307,10 +304,9 @@ for (const withPlan of [false, true]) {
   }
   assert.equal(saved.documents.filter(d => d.kind === 'html').length, 0);
   assert.equal(saved.runs[0].sessions.length, 4);
-  const view = workflowPresentation(saved);
-  assert.equal(view.runs[0].tasks.length, 7);
-  assert.equal(view.operations.outcomes.decided, 3);
-  assert.equal(view.runs[0].plan === undefined, !withPlan);
+  assert.equal(state.tasks.length, 3);
+  assert.equal(state.tasks.filter(task => task.attempts.at(-1).review === 'decided').length, 3);
+  assert.equal(state.plan === null, !withPlan);
   if (!withPlan) {
     const interruptedRoot = join(storage, 'second-worker-error');
     await mkdir(interruptedRoot);

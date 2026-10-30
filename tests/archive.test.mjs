@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { Store } from '../source/backend/storage.ts';
 import { archiveRun } from '../source/backend/archive.ts';
 import { loadRun, loadProduction, queuedRequests, enqueue } from '../source/backend/workflow.ts';
-import { workflowPresentation } from '../source/public/workflow.js';
 import { jsonlFixture } from './helpers/jsonl.mjs';
 
 async function fixture(t, interrupted = true) {
@@ -36,7 +35,6 @@ test('archive preserves interrupted history and unblocks fresh intake without re
   assert.equal(saved.runs.length, 1);
   assert.equal(saved.runs[0].metadata.isArchived, true);
   assert.equal(saved.runs[0].checkpoints[0].status, 'interrupted');
-  assert.match(workflowPresentation(saved).runs[0].title, /\(archived\)$/);
   assert.deepEqual(await queuedRequests(store), []);
   assert.deepEqual(await archiveRun(store, flow.state.runId), result);
   const fresh = await enqueue(store, 'Same request again');

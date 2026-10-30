@@ -8,7 +8,6 @@ import { Registry, validateCatalog } from '../source/backend/registry.ts';
 import { Workflow, enqueue, queuedRequests, loadProduction, notDue } from '../source/backend/workflow.ts';
 import { observeProvider, PiAdapter } from '../source/backend/pi.ts';
 import { createAppServer } from '../source/server.ts';
-import { workflowPresentation } from '../source/public/workflow.js';
 import { digest } from '../source/backend/journal.ts';
 import { validateCheckpoint } from '../source/backend/validation.ts';
 
@@ -114,10 +113,10 @@ test('handover -> new plan -> decision uses real saved documents and no acceptan
   await flow.finishGoal('done');
   assert.equal(flow.state.status,'completed');
   assert.ok(flow.state.endedAt);
-  const data=await loadProduction(store), view=workflowPresentation(data);
+  const data=await loadProduction(store);
   assert.equal(data.mode,'production');assert.equal(data.documents.length,3);
-  assert.equal(view.operations.outcomes.decided,1);assert.equal(view.operations.outcomes.accepted,0);
-  assert.equal(view.runs[0].plans.length,2);assert.equal((await queuedRequests(store)).length,0);
+  assert.equal(data.runs[0].checkpoints.at(-1).plans.length,2);
+  assert.equal((await queuedRequests(store)).length,0);
 });
 
 test('workers can start without a plan and submit arbitrary nonempty handover Markdown', async t => {
@@ -129,7 +128,7 @@ test('workers can start without a plan and submit arbitrary nonempty handover Ma
   assert.equal(flow.state.decisions[0].plan, null);
   assert.equal(flow.readDocument(flow.state.tasks[0].attempts[0].handover), markdown);
   const data = await loadProduction(store);
-  assert.equal(workflowPresentation(data).runs[0].plan, undefined);
+  assert.equal(data.runs[0].checkpoints.at(-1).plan, null);
   const invalid = structuredClone(flow.state);
   invalid.tasks[0].attempts[0].planRevision = 'plans/missing.md';
   assert.throws(() => validateCheckpoint(invalid), /handback/);
@@ -199,7 +198,6 @@ for (const outcome of ['complete', 'blocked', 'paused']) {
       assert.equal(saved.phase, outcome === 'complete' ? 'ended' : 'waiting-for-user');
       assert.equal(saved.endedAt === null, outcome !== 'complete');
       assert.equal(saved.tasks.length, afterWorker ? 1 : 0);
-      assert.equal(workflowPresentation(await loadProduction(store)).runs[0].status, saved.status);
       if (outcome !== 'complete') {
         await assert.rejects(queuedRequests(store), /recovery/);
         for (const change of [
@@ -246,7 +244,7 @@ test('referenced native sessions support pagination, downloads and HEAD, never a
   assert.match(download.headers.get('content-disposition'),/attachment/);
   assert.equal(await download.text(),await readFile(store.path(flow.prefix,'sessions/worker.jsonl'),'utf8'));
   assert.equal(head.headers.get('content-type'),download.headers.get('content-type'));assert.equal(await head.text(),'');
-  assert.equal((await fetch(base+`/sessions/${flow.state.runId}/session-worker`)).status,200);
+  assert.equal((await fetch(base+`/sessions/${flow.state.runId}/session-worker`)).status,404);
   assert.equal((await fetch(base+`/sessions/${flow.state.runId}/unknown`)).status,404);
   assert.equal((await fetch(base+`/production/v1/documents/${flow.state.runId}/pi-private/orchestrator.html`)).status,404);
 });
