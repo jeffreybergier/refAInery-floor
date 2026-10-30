@@ -97,8 +97,8 @@ export async function loadTimeline(store: Store, runId: string) {
       if (!counts.has(publication.sessionId)) {
         const number = agent.sessions.findIndex(item => item.sessionId === publication.sessionId) + 1;
         append({ agentId: agent.id, sessionId: publication.sessionId, kind: number > 1 ? "rollover" : "session",
-          title: number > 1 ? `Conversation ${number} · same agent continues` : "Conversation started",
-          blocks: [{ kind: "session", title: "Session header", text: `Session ${session.header.id}\nWorking directory: ${session.header.cwd}` }],
+          title: number > 1 ? `Conversation ${number} · Same Agent Continues` : "Conversation Started",
+          blocks: [{ kind: "session", title: "Session Header", text: `Session ${session.header.id}\nWorking directory: ${session.header.cwd}` }],
           at: session.header.timestamp, source: { sequence: journal.sequence, path: publication.path, line: 1 }, payload: session.header });
       }
       for (const [index, entry] of published.entries.slice(count).entries()) {
@@ -134,13 +134,13 @@ export async function loadTimeline(store: Store, runId: string) {
         const returning = from.parentId === active;
         append({ agentId: active, sessionId: to.sessions.filter(session => counts.has(session.sessionId)).at(-1)?.sessionId ?? null,
           kind: returning ? "return" : "handoff", title: returning ? `Returned from ${from.name} · ${from.id}` : `Delegated by ${from.name} · ${from.id}`,
-          blocks: [{ kind: "workflow", title: "Workflow annotation", text: returning ? `${to.name} resumes.` : to.title }],
+          blocks: [{ kind: "workflow", title: "Workflow Annotation", text: returning ? `${to.name} resumes.` : to.title }],
           at: journal.at, source, payload: journal });
       }
       priorActive = active ?? priorActive;
       if (!previous || previous.status !== projection.status) append({ agentId: null, sessionId: null,
-        kind: "lifecycle", title: `Job ${projection.status}`,
-        blocks: [{ kind: "workflow", title: "Workflow annotation", text: projection.failure ?? projection.resultSummary ?? "Saved workflow checkpoint" }],
+        kind: "lifecycle", title: `Job ${projection.status[0].toUpperCase()}${projection.status.slice(1)}`,
+        blocks: [{ kind: "workflow", title: "Workflow Annotation", text: projection.failure ?? projection.resultSummary ?? "Saved workflow checkpoint" }],
         at: journal.at, source, payload: journal, isError: ["interrupted", "failed"].includes(projection.status) });
     }
   }

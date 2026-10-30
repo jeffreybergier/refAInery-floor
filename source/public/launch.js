@@ -10,7 +10,7 @@ let enabled = false;
 const labels = {
   running: 'Running', completed: 'Completed', failed: 'Failed',
   blocked: 'Blocked', paused: 'Paused', interrupted: 'Interrupted',
-  'not-started': 'Not started',
+  'not-started': 'Not Started',
 };
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -39,7 +39,7 @@ function renderRequest(request) {
     title.append(link);
   } else title.textContent = heading;
   const badge = element('span', `request-badge badge-${kind}`,
-    request.incomplete ? 'Needs recovery' : request.archived ? 'Archived' : labels[request.status] ?? request.status);
+    request.incomplete ? 'Needs Recovery' : request.archived ? 'Archived' : labels[request.status] ?? request.status);
   header.append(title, badge);
   card.append(header);
   const metadata = element('p', 'request-meta');
@@ -106,7 +106,7 @@ form.addEventListener('submit', async event => {
     showStatus('Could not confirm submission. It may have started. Reload to inspect saved requests before trying again.');
   } finally {
     pending = false;
-    submit.textContent = submitted ? 'Reload to submit again' : 'Submit';
+    submit.textContent = submitted ? 'Reload to Submit Again' : 'Submit';
     submit.disabled = submitted || !enabled;
     prompt.readOnly = false;
   }

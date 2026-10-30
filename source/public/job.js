@@ -21,12 +21,13 @@ function disclosure(label, content, className = '') {
   details.append(node('summary', '', label), content);
   return details;
 }
+function statusLabel(status) { return status.charAt(0).toUpperCase() + status.slice(1); }
 function depthClass(agent) { return `depth-${Math.min(agent?.depth ?? 0, 4)}`; }
 function renderHeader(data) {
   document.querySelector('#job-request').textContent = data.request.prompt;
   const badge = document.querySelector('#job-status');
   badge.hidden = false;
-  badge.textContent = data.archived ? `Archived · ${data.status}` : data.status;
+  badge.textContent = data.archived ? `Archived · ${statusLabel(data.status)}` : statusLabel(data.status);
   badge.classList.add(data.status === 'completed' ? 'badge-completed' : data.status === 'running' ? 'badge-running' : 'badge-attention');
   document.querySelector('#job-meta').textContent = `${data.environment === 'prod' ? 'Production' : 'Test'} · ${data.runId} · Started ${date(data.startedAt)}${data.endedAt ? ` · Ended ${date(data.endedAt)}` : ''}`;
   document.querySelector('#snapshot-note').textContent = `Saved ${date(data.savedAt)}. Manual reload only. Status is a saved checkpoint, not proof that a worker is alive.`;
@@ -40,10 +41,10 @@ function renderHeader(data) {
   for (const agent of data.agents) {
     agents.set(agent.id, agent);
     const row = node('div', `agent-directory-row ${depthClass(agent)}`);
-    row.append(node('p', 'agent-name', `${agent.name} · ${agent.id} · ${agent.status}`));
+    row.append(node('p', 'agent-name', `${agent.name} · ${agent.id} · ${statusLabel(agent.status)}`));
     row.append(node('p', 'agent-path', agent.ancestry.join(' › ')));
     row.append(node('p', 'text-body-secondary small', `Definition: ${agent.definition} · ${agent.sessions.length} conversation(s) · ${agent.title}`));
-    row.append(disclosure('Frozen instructions', code(agent.instructions || 'No instructions recorded.')));
+    row.append(disclosure('Frozen Instructions', code(agent.instructions || 'No instructions recorded.')));
     document.querySelector('#agent-tree').append(row);
   }
   document.querySelector('#agent-directory').hidden = false;
@@ -66,7 +67,7 @@ function preview(text, id, formatted) {
   const characterLimit = clipped.length < text.length;
   const content = node(formatted ? 'pre' : 'p', `preview-text${formatted ? ' preview-code' : ''}`, clipped || 'Empty text block.');
   content.id = id;
-  const toggle = node('button', 'preview-toggle', 'Show more');
+  const toggle = node('button', 'preview-toggle', 'Show More');
   toggle.type = 'button'; toggle.hidden = true;
   toggle.setAttribute('aria-controls', id); toggle.setAttribute('aria-expanded', 'false');
   let expanded = false;
@@ -80,7 +81,7 @@ function preview(text, id, formatted) {
     expanded = !expanded;
     content.textContent = (expanded ? text : clipped) || 'Empty text block.';
     content.classList.toggle('preview-expanded', expanded);
-    toggle.textContent = expanded ? 'Show less' : 'Show more';
+    toggle.textContent = expanded ? 'Show Less' : 'Show More';
     toggle.setAttribute('aria-expanded', String(expanded));
     wrapper.classList.toggle('is-expanded', expanded);
     if (!expanded) requestAnimationFrame(update);
@@ -115,7 +116,7 @@ function renderBlock(block, item, index) {
     section.append(image);
   }
   if (block.callId) section.append(node('p', 'block-call-id', `Call ${block.callId}`));
-  if (block.relatedItemId) related(section, block.relatedItemId, 'View recorded result');
+  if (block.relatedItemId) related(section, block.relatedItemId, 'View Recorded Result');
   else if (block.kind === 'tool-call') section.append(node('p', 'text-body-secondary small mb-0', 'No matching result in this saved snapshot.'));
   return section;
 }
@@ -124,7 +125,7 @@ function renderItem(item) {
   article.id = item.id; article.dataset.kind = item.kind;
   if (item.source.entryId) article.dataset.entryId = item.source.entryId;
   const heading = node('div', 'item-heading');
-  const headingText = node('h4', 'item-title', `${item.title}${item.isError ? ' · needs attention' : ''}`);
+  const headingText = node('h4', 'item-title', `${item.title}${item.isError ? ' · Needs Attention' : ''}`);
   const time = node('time', 'item-time', new Date(item.at).toLocaleTimeString());
   time.dateTime = item.at; time.title = date(item.at);
   heading.append(headingText, time); article.append(heading);
@@ -137,12 +138,12 @@ function renderItem(item) {
   for (const [index, block] of item.blocks.entries()) blocks.append(renderBlock(block, item, index));
   article.append(blocks);
   if (item.callId) article.append(node('p', 'block-call-id', `Call ${item.callId}`));
-  if (item.relatedItemId) related(article, item.relatedItemId, 'View tool call');
+  if (item.relatedItemId) related(article, item.relatedItemId, 'View Tool Call');
   else if (item.kind === 'tool-result') article.append(node('p', 'text-body-secondary small', 'No matching call on this saved session branch.'));
   const footer = node('footer', 'record-footer');
   footer.append(node('p', 'item-source', `${item.source.path}${item.source.line ? `:${item.source.line}` : ''} · Journal #${item.source.sequence}${item.source.entryId ? ` · Entry ${item.source.entryId}` : ''}`));
   const payload = node('details', 'json-payload');
-  payload.append(node('summary', '', 'JSON payload'));
+  payload.append(node('summary', '', 'JSON Payload'));
   payload.addEventListener('toggle', () => {
     if (payload.open && !payload.querySelector('pre')) {
       // Exact parsed source record, pretty-printed as text. No filtering, HTML,
@@ -161,7 +162,7 @@ function appendGroup(group) {
     target.id = group.id;
     target.dataset.agentId = group.agentId ?? '';
     const heading = node('header', 'activity-group-header');
-    heading.append(node('h3', 'agent-name', agent ? `${agent.name} · ${agent.id}${group.resumed ? ' · resumed' : ''}` : 'Workflow'));
+    heading.append(node('h3', 'agent-name', agent ? `${agent.name} · ${agent.id}${group.resumed ? ' · Resumed' : ''}` : 'Workflow'));
     if (agent) heading.append(node('p', 'agent-path', agent.ancestry.join(' › ')));
     if (group.sessionId) heading.append(node('p', 'group-session', `Conversation ${group.sessionId}`));
     target.append(heading);

@@ -52,11 +52,19 @@ try {
   assert.equal(await deep.evaluate(e => getComputedStyle(e).marginLeft), '64px');
   assert.match(await deep.locator('.agent-path').textContent(), /Orchestrator.*Implementer.*Tester.*Specialist/);
   assert.equal(await page.locator('#timeline [data-agent-id="agent-001"]').count(), 3);
-  assert.match(await page.locator('#timeline [data-agent-id="agent-001"]').last().locator('.agent-name').textContent(), /resumed/);
+  assert.match(await page.locator('#timeline [data-agent-id="agent-001"]').last().locator('.agent-name').textContent(), /Resumed/);
 
   // The assistant record is one card, with ordered, labeled native content blocks.
   const mixed = page.locator(`#${expectedMixed.id}`);
   assert.equal(await mixed.locator('.json-payload').count(), 1);
+  assert.equal(await page.locator('h1').textContent(), 'Job Activity');
+  assert.equal(await page.locator('#agent-directory > summary').textContent(), 'Agents and Frozen Instructions');
+  assert.equal(await page.locator('#session-downloads > summary').textContent(), 'Source JSONL Downloads');
+  assert.equal(await mixed.locator('.item-title').textContent(), 'Assistant Message');
+  assert.equal(await mixed.locator('.json-payload > summary').textContent(), 'JSON Payload');
+  assert.deepEqual(await mixed.locator('.block-title').allTextContents(),
+    ['Reasoning · Recorded', 'Text', 'Reasoning · Redacted', 'Tool Call · read', 'Text', 'Tool Call · bash']);
+  assert(await page.getByRole('heading', { name: 'Tools Added', exact: true }).count() > 0);
   assert.deepEqual(await mixed.locator('.record-block').evaluateAll(blocks => blocks.map(b => b.dataset.kind)),
     ['reasoning', 'text', 'reasoning', 'tool-call', 'text', 'tool-call']);
   assert.deepEqual(await mixed.locator('.record-block').evaluateAll(blocks => blocks.map(b => b.dataset.contentIndex)),
@@ -102,8 +110,9 @@ try {
   assert.equal(Array.from(await longReply.locator('.preview-text').textContent()).length, 1600);
   const fiveLines = element => element.clientHeight <= parseFloat(getComputedStyle(element).lineHeight) * 5 + 1;
   assert(await longReply.locator('.preview-text').evaluate(fiveLines));
+  assert.equal(await longReply.locator('.preview-toggle').textContent(), 'Show More');
   await longReply.locator('.preview-toggle').focus(); await page.keyboard.press('Enter');
-  assert.equal(await longReply.locator('.preview-toggle').textContent(), 'Show less');
+  assert.equal(await longReply.locator('.preview-toggle').textContent(), 'Show Less');
   assert((await longReply.locator('.preview-text').textContent()).length > 1600);
   assert.equal(await longReply.locator('.preview-toggle').getAttribute('aria-expanded'), 'true');
   await longReply.locator('.preview-toggle').click();
@@ -144,7 +153,7 @@ try {
   assert.equal(await page.locator('#load-more').isVisible(), false);
   await page.goto(`${origin}/jobs/${interrupted.flow.state.runId}`);
   await page.locator('.timeline-item').first().waitFor();
-  assert.match(await page.locator('#job-status').textContent(), /Archived.*interrupted/);
+  assert.match(await page.locator('#job-status').textContent(), /Archived.*Interrupted/);
   assert.match(await page.locator('#timeline').textContent(), /No matching result in this saved snapshot/);
   await page.goto(`${origin}/jobs/run-missing`);
   await page.waitForFunction(() => document.querySelector('#load-status').textContent.includes('unavailable'));

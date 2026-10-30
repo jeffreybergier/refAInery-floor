@@ -31,7 +31,7 @@ test("launch page contains the branded form and saved request history", async ()
   assert.doesNotMatch(page, /Factory Operations|Factory Floor|Specification|<footer|\/v[12]/);
   assert.match(page, /id="request-list"/);
   assert.match(page, /no live view|not a live view/);
-  assert.match(page, /Skip to content/);
+  assert.match(page, /Skip to Content/);
   assert.doesNotMatch(page, /(?:src|href)="https?:\/\//);
   for (const [, asset] of page.matchAll(/(?:src|href)="(\/assets\/[^"#]+)"/g)) {
     assert.equal((await fetch(`${origin}${asset}`)).status, 200, asset);
