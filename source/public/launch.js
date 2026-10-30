@@ -44,19 +44,6 @@ function renderRequest(request) {
       request.phase?.replaceAll('-', ' ')].filter(Boolean).join(' · ')));
   }
   if (request.summary) card.append(element('p', 'request-summary', request.summary));
-  const details = element('details', 'request-details');
-  details.append(element('summary', '', 'Request details'));
-  details.append(element('p', 'request-full-text', request.prompt));
-  if (request.summary) {
-    details.append(element('h3', 'h6', 'Result summary'));
-    details.append(element('p', 'request-full-text', request.summary));
-  }
-  details.append(element('p', 'request-id', request.id));
-  if (request.runId) details.append(element('p', 'request-id', request.runId));
-  if (request.archived) details.append(element('p', 'request-meta', `Saved outcome: ${labels[request.status] ?? request.status}`));
-  if (request.status === 'running') details.append(element('p', 'request-meta',
-    'Running at the last saved checkpoint. This snapshot does not confirm the worker is still alive.'));
-  card.append(details);
   list.append(card);
 }
 // One read per page load. No timers, polling, event streams or automatic reload.
