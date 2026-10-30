@@ -43,8 +43,14 @@ try {
   assert.notEqual(await page.locator('.request-running').evaluate(e => getComputedStyle(e).backgroundColor),
     await page.locator('.request-completed').evaluate(e => getComputedStyle(e).backgroundColor));
   assert.equal(await page.evaluate(() => window.pwned), undefined);
-  await page.locator('.request-running summary').click();
+  const detailsToggle = page.locator('.request-running summary');
+  assert.equal(await detailsToggle.evaluate(e => getComputedStyle(e).listStyleType), 'none');
+  await detailsToggle.click();
+  assert(await page.locator('.request-running .request-full-text').isVisible());
   assert.match(await page.locator('.request-running .request-full-text').textContent(), /<script>/);
+  await detailsToggle.focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('.request-running details').evaluate(e => e.open), false);
   await submit.click();
   assert.equal(await prompt.evaluate(e => e.validity.valueMissing), true);
   await prompt.fill('   '); await submit.click();

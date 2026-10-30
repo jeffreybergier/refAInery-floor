@@ -49,7 +49,8 @@ body {
 .request-meta, .request-id { font-size: .8rem; color: var(--bs-secondary-color); margin: 0 0 .4rem; }
 .request-summary { margin: .85rem 0; white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .request-details { font-size: .875rem; margin-top: .85rem; }
-.request-details summary { color: #c8b5a6; cursor: pointer; }
+.request-details summary { color: #c8b5a6; cursor: pointer; list-style: none; }
+.request-details summary::-webkit-details-marker { display: none; }
 .request-full-text { white-space: pre-wrap; margin-top: .85rem; }
 .request-id { font-family: monospace; }
 @media (max-width: 480px) {
