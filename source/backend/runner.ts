@@ -21,6 +21,7 @@ export interface RunOptions extends ModelLimits {
   rootAgent?: string;
   git?: { root: string; environment: "test" | "prod" };
   onProgress?: (stage: string) => void;
+  onAccepted?: (record: { requestId: string; runId: string }) => void;
 }
 
 /** Single-request scheduler with sequential workers. Never replays uncertain work. */
@@ -92,6 +93,7 @@ export async function runOnce(options: RunOptions) {
     await engine.journal.append("execution", {
       mode: "shared-container", tools: "pi-built-in", workspace,
     });
+    options.onAccepted?.({ requestId: request.id, runId: engine.state.runId });
     const adapter = new PiAdapter(store, engine, registry, options.selectedModel, options.apiKey, workspace,
       config.runtime.maxInferenceCalls, scripted, config.runtime.promptTimeoutMs);
     await adapter.initialize();

@@ -75,6 +75,7 @@ export async function runAgentTree(options: RunOptions) {
       await workflow.publishCheckpoint();
     }
     await flow.journal.append("execution", { mode: "shared-container", tools: "pi-built-in", workspace });
+    options.onAccepted?.({ requestId: request.id, runId: flow.state.runId });
     const adapter = new PiAdapter(store, flow, registry, options.selectedModel, options.apiKey, workspace,
       config.runtime.maxInferenceCalls, scripted, config.runtime.promptTimeoutMs);
     await adapter.initialize(); options.apiKey = "";

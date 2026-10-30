@@ -66,6 +66,27 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(env["GITHUB_TOKEN"], "")
         self.key.assert_not_called()
 
+    def test_prod_web_execution_is_explicit_and_credentials_use_stdin_only(self):
+        with patch.object(refinery.subprocess, "run") as activate:
+            activate.return_value.returncode = 0
+            self.assertEqual(refinery.main(["prod", "serve", "--enable-submit", "--detach", "--port", "8090"]), 0)
+        start = self.call.call_args
+        self.assertEqual(start.args[0][-5:], ["up", "--no-build", "--renew-anon-volumes", "--detach", "app"])
+        self.assertEqual(start.kwargs["env"]["GITHUB_TOKEN"], "")
+        self.key.assert_called_once()
+        invocation = activate.call_args
+        self.assertEqual(invocation.args[0][-3:], ["app", "node", "source/enable-submission.ts"])
+        self.assertEqual(json.loads(invocation.kwargs["input"]), {
+            "OPENROUTER_API_KEY": "test-secret", "GITHUB_TOKEN": "test-github-secret"})
+        self.assertEqual(invocation.kwargs["env"]["OPENROUTER_API_KEY"], "")
+        self.assertNotIn("test-secret", " ".join(invocation.args[0]))
+
+    def test_test_web_cannot_request_production_credentials(self):
+        with self.assertRaises(SystemExit):
+            refinery.main(["test", "serve", "--enable-submit"])
+        self.key.assert_not_called()
+        self.call.assert_not_called()
+
     def test_prod_run_uses_same_service_and_passes_prompt_via_stdin(self):
         seen = []
         def capture(command, **kwargs):

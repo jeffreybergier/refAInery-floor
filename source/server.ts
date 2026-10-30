@@ -1,9 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { Store } from "./backend/storage.ts";
+import { Store, requireText } from "./backend/storage.ts";
 import { loadProduction, loadRun } from "./backend/workflow.ts";
 import { readSession } from "./backend/sessions.ts";
 import { SCRIPT_FREE_DOCUMENT_POLICY } from "./backend/pi-export.ts";
+import { SubmissionError, type WebDispatch } from "./backend/web-dispatch.ts";
 
 // Explicit routes keep source, configuration, and credentials out of the web root.
 const assets = new Map([
@@ -18,7 +19,7 @@ const assets = new Map([
 // Preserve the saved-record API and existing caller argument positions.
 // Historical design-fixture serving has been retired.
 export function createAppServer(_preview?: undefined, production?: Store,
-  environment: "test" | "prod" = "prod") {
+  environment: "test" | "prod" = "prod", dispatch?: WebDispatch) {
   return createServer(async (request, response) => {
     response.setHeader("X-Content-Type-Options", "nosniff");
     response.setHeader("Content-Security-Policy",
@@ -28,6 +29,50 @@ export function createAppServer(_preview?: undefined, production?: Store,
     response.setHeader("Referrer-Policy", "no-referrer");
     response.setHeader("Cache-Control", "no-store");
 
+    const pathname = (request.url ?? "/").split("?")[0];
+    const sendJSON = (status: number, data: unknown) => {
+      response.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+      response.end(request.method === "HEAD" ? undefined : JSON.stringify(data));
+    };
+    if (pathname === "/api/requests" && request.method === "POST") {
+      // Exact same-origin JSON + custom header prevents cross-site form/fetch
+      // dispatch. Validate Host too: localhost binding alone does not stop DNS rebinding.
+      const host = request.headers.host ?? "";
+      if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host) ||
+          request.headers.origin !== `http://${host}` ||
+          request.headers["x-refainery-request"] !== "submit" ||
+          (request.headers["sec-fetch-site"] && request.headers["sec-fetch-site"] !== "same-origin")) {
+        sendJSON(403, { error: "Same-origin submission required." }); return;
+      }
+      if (request.headers["content-type"] !== "application/json") {
+        sendJSON(415, { error: "JSON required." }); return;
+      }
+      if (!dispatch?.enabled()) {
+        sendJSON(503, { error: "Submission is disabled. Start with serve --enable-submit." }); return;
+      }
+      try {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        for await (const chunk of request) {
+          size += chunk.length;
+          if (size > 512 * 1024) {
+            sendJSON(413, { error: "Request is too large (maximum 65,536 characters)." }); return;
+          }
+          chunks.push(Buffer.from(chunk));
+        }
+        let prompt: string;
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          if (!body || Object.keys(body).length !== 1) throw new Error("Invalid body");
+          prompt = requireText(body.prompt);
+        } catch { sendJSON(400, { error: "Enter a request of 1–65,536 characters." }); return; }
+        sendJSON(202, await dispatch.submit(prompt));
+      } catch (error) {
+        sendJSON(error instanceof SubmissionError ? error.status : 503,
+          { error: error instanceof SubmissionError ? error.message : "Submission failed. Reload to inspect saved records before retrying." });
+      }
+      return;
+    }
     if (request.method !== "GET" && request.method !== "HEAD") {
       response.writeHead(405, { Allow: "GET, HEAD", "Content-Type": "text/plain; charset=utf-8" });
       response.end("Method not allowed\n");
@@ -35,7 +80,26 @@ export function createAppServer(_preview?: undefined, production?: Store,
     }
 
     // No user-supplied path is ever passed to the filesystem.
-    const pathname = (request.url ?? "/").split("?")[0];
+    if (pathname === "/api/requests") {
+      try {
+        const data = production ? await loadProduction(production) : { requests: [], runs: [], asOf: new Date().toISOString() };
+        const requests = data.requests.map(request => {
+          const run = data.runs.find(run => run.requestId === request.id);
+          const state = run?.checkpoints.at(-1);
+          return { id: request.id, prompt: request.prompt, receivedAt: request.receivedAt,
+            runId: run?.id ?? null, status: state?.status ?? "not-started",
+            archived: run?.metadata.isArchived ?? false,
+            incomplete: run?.journal.incomplete ?? false,
+            phase: state?.phase ?? null, savedAt: state?.savedAt ?? request.receivedAt,
+            endedAt: state?.endedAt ?? null, rootAgent: request.rootAgent ?? null,
+            model: state?.configuration.models[0]?.modelId ?? null,
+            summary: state?.resultSummary ?? null };
+        }).sort((a, b) => b.receivedAt.localeCompare(a.receivedAt) || b.id.localeCompare(a.id));
+        sendJSON(200, { environment, asOf: data.asOf, enabled: dispatch?.enabled() ?? false,
+          busy: dispatch?.busy() ?? false, requests });
+      } catch { sendJSON(503, { error: "Saved requests are unavailable or invalid. No work was resumed. Inspect storage before submitting." }); }
+      return;
+    }
     if (pathname === "/api/preview" || pathname === "/api/v1/preview") {
       try {
         const data = production ? { ...await loadProduction(production), mode: environment === "test" ? "test" : "production", recordSource: "saved", environment } :

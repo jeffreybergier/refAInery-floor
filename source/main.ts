@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { RequestDispatcher, listenForActivation } from "./backend/web-dispatch.ts";
 import { createAppServer } from "./server.ts";
 import { Store, readJSON } from "./backend/storage.ts";
 import { Registry } from "./backend/registry.ts";
@@ -18,10 +19,13 @@ async function main() {
       async () => Response.json(await readJSON(join(configRoot, model.registry))), "faux")
     : new Registry(store, model.registry);
   await registry.start();
-  const server = createAppServer(undefined, store, mode);
+  const dispatcher = new RequestDispatcher(mode);
+  const activation = mode === "prod" ? await listenForActivation(dispatcher) : undefined;
+  const server = createAppServer(undefined, store, mode, dispatcher);
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => {
+    activation?.close();
     server.close();
-    void registry.stop();
+    void Promise.all([dispatcher.stop(), registry.stop()]);
   });
   server.listen(8080, "0.0.0.0", () => {
     console.log(`refAInery ${mode}: saved workflow on port 8080 (no automatic dispatch)`);

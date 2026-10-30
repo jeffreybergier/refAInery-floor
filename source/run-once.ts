@@ -33,9 +33,12 @@ try {
     compactionReserveTokens: model.compactionReserveTokens, registryURL: scenario ? join(configRoot, model.registry) : model.registry,
     apiKey, scenario, rootAgent: values["root-agent"], signal: controller.signal,
     git: mode === "prod" ? { root: storageRepositoryRoot, environment: "prod" } : undefined,
+    onAccepted: (record) => process.send?.({ type: "accepted", ...record }),
     onProgress: (stage) => console.log(`refAInery ${mode}: ${stage}`) });
   console.log(JSON.stringify(result));
 } catch (error) {
   console.error(error instanceof Error ? error.message : "Run failed");
   process.exitCode = 1;
+} finally {
+  if (process.connected) process.disconnect();
 }

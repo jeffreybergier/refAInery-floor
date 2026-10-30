@@ -16,7 +16,7 @@ after(() => new Promise((resolve, reject) => {
   server.closeAllConnections();
 }));
 
-test("launch page contains only the branded header and request form", async () => {
+test("launch page contains the branded form and saved request history", async () => {
   const response = await fetch(origin);
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type"), /text\/html/);
@@ -28,7 +28,9 @@ test("launch page contains only the branded header and request form", async () =
   assert.equal([...page.matchAll(/<textarea\b/g)].length, 1);
   assert.equal([...page.matchAll(/<button\b/g)].length, 1);
   assert.match(page, /type="submit" disabled>Submit/);
-  assert.doesNotMatch(page, /Factory Operations|Factory Floor|Specification|<footer|<section|\/v[12]/);
+  assert.doesNotMatch(page, /Factory Operations|Factory Floor|Specification|<footer|\/v[12]/);
+  assert.match(page, /id="request-list"/);
+  assert.match(page, /no live view|not a live view/);
   assert.match(page, /Skip to content/);
   assert.doesNotMatch(page, /(?:src|href)="https?:\/\//);
   for (const [, asset] of page.matchAll(/(?:src|href)="(\/assets\/[^"#]+)"/g)) {

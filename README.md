@@ -1,8 +1,8 @@
 # refAInery
 
 A personal AI workshop with config-defined agents, sequential nested delegation,
-durable workflow checkpoints, and native Pi conversations. The web page is a
-minimal request-form placeholder; execution remains through the CLI.
+durable workflow checkpoints, and native Pi conversations. Submit requests from
+the web form or CLI, and review saved request history below the form.
 
 ## One development container per environment
 
@@ -59,7 +59,9 @@ python3 refinery.py test serve
 ```
 
 Open `http://127.0.0.1:8080`. `run` starts the app service if needed and leaves it
-running. `serve` attaches to the service without dispatching anything. Use
+running. `serve` attaches to the service without dispatching anything. `--detach` leaves
+it running in the background. Test web submissions use the offline happy-path
+scenario. Production web submission requires explicit authorization below. Use
 `--port 8090` consistently for one environment when opening both. Ctrl-C stops
 the service and active work. `python3 refinery.py test stop` removes the service
 and dependency volume, not stored runs.
@@ -174,13 +176,20 @@ Review `refAInery-config/prod/model.json`, `prod/agents.json`, and its agent
 files before running. Production execution makes **paid model calls**:
 
 ```sh
-python3 refinery.py prod serve
+python3 refinery.py prod serve                  # Viewer only on a fresh server
+python3 refinery.py prod serve --enable-submit  # Authorize web execution, boot idle
 python3 refinery.py prod run --prompt-file examples/milestone/request.md
 ```
 
-Only `prod run` reads 1Password item **Dev Key - refAInery**, requiring
-`OPENROUTER_API_KEY` and `GITHUB_TOKEN`. Secrets are passed to that execution,
-not the persistent service configuration. Native tools intentionally inherit
+`prod run` and explicit `prod serve --enable-submit` read 1Password item
+**Dev Key - refAInery**, requiring `OPENROUTER_API_KEY` and `GITHUB_TOKEN`.
+For web execution, the launcher sends secrets over Compose exec stdin to a
+container-local Unix socket. The server holds them only in memory and passes
+them to the runner child when Submit is clicked. No credentials are stored in
+files, HTTP responses, arguments, or persistent service configuration. Restarting
+the server clears authorization; attaching a viewer to an already-authorized
+server does not revoke it. Stop/restart the service to return to viewer-only mode.
+Booting or authorizing the server never creates or resumes requests. Native tools intentionally inherit
 GitHub credentials via `GH_TOKEN` and `GITHUB_TOKEN`. The harness does not print
 tokens or put them in arguments, prompts, snapshots, or remote URLs. This is not
 secret isolation from trusted agents sharing the container.
@@ -238,12 +247,24 @@ python3 refinery.py test check
 Docker checks include TypeScript, Node and Python contracts, native Pi tools,
 nested delegation, root selection, scoped plans, context rollover, cancellation,
 run-wide budgets, persistence failures, frozen config, and independently
-reconstructed Git checkpoints. Chromium checks cover the minimal launch page
-and sandboxed Pi exports. Checks use disposable storage under `test/.checks/`.
+reconstructed Git checkpoints. Chromium checks cover submission, snapshot request history, error states,
+keyboard/mobile behavior, no polling, and sandboxed Pi exports. Checks use disposable storage under `test/.checks/`.
 
-`/` contains only the branded request form. Submission honestly reports that
-web dispatch is not wired. Saved-record, accepted-document and native-session
-read/download APIs remain; workspaces and arbitrary files are not web routes.
+`/` contains the branded request form and newest-first saved request history:
+original prompt, status, timestamps, model/root agent, phase and result summary.
+Running requests are highlighted in orange; completed requests use green, and
+blocked/paused/failed requests use an attention state. Archived records remain
+visible. Status describes the last saved checkpoint, not proof of a live worker.
+
+The page loads one storage snapshot on each visit. There is no polling, automatic
+refresh or automatic navigation after submission: manually reload to see updates.
+Submission returns success only after initial request/run checkpoints are durable.
+Only one request runs at a time; the existing writer lock and recovery checks also
+prevent concurrent CLI execution. Requests are not queued or retried automatically.
+If a submission response is lost, reload and inspect records before trying again.
+The local HTTP submission route requires same-origin JSON and a custom header.
+Saved-record, accepted-document and native-session read/download APIs remain;
+workspaces, activation credentials and arbitrary files are not web routes.
 
 New catalog runs use [storage v3](schemas/storage/v3/README.md): one workflow
 journal, one frozen configuration, and native Pi JSONL per conversation. No

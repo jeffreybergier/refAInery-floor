@@ -49,7 +49,7 @@ def command(args):
     if args.action == "build":
         return base + ["build", "app"]
     if args.action == "serve":
-        return start_command(args)
+        return start_command(args, detached=getattr(args, "detach", False))
     if args.action == "stop":
         return base + ["down", "--volumes"]
     execution = base + ["exec", "-T"]
@@ -75,6 +75,9 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("build", help="Build/update the Docker image, including test tools")
     serve = sub.add_parser("serve", help="Start/view the app service; does not dispatch work")
+    serve.add_argument("--enable-submit", action="store_true",
+                       help="Authorize production web execution using 1Password; no work starts on boot")
+    serve.add_argument("--detach", action="store_true", help="Leave the server running in the background")
     run = sub.add_parser("run", help="Execute a request inside the app service")
     run.add_argument("--prompt-file", type=Path)
     run.add_argument("--scenario", help="Test response script (default: happy-path)")
@@ -88,6 +91,8 @@ def main(argv=None):
         action.add_argument("--port", type=int, default=8080,
                             help="Local viewer port (use the same value for this environment's commands)")
     args = parser.parse_args(argv)
+    if getattr(args, "enable_submit", False) and args.environment != "prod":
+        parser.error("--enable-submit is production-only; test submission uses offline scenarios")
     if args.action in ("reset", "check") and args.environment != "test":
         parser.error(f"{args.action} is a test action")
     if args.action == "run":
@@ -101,6 +106,18 @@ def main(argv=None):
                REFAINERY_PORT=str(getattr(args, "port", 8080)),
                OPENROUTER_API_KEY="", GITHUB_TOKEN="", GH_TOKEN="")
     try:
+        if args.action == "serve" and args.enable_submit:
+            result = subprocess.call(start_command(args, detached=True), cwd=ROOT, env=env)
+            if result:
+                return result
+            credentials = production_credentials()
+            result = subprocess.run(compose(args) + ["exec", "-T", "app", "node",
+                                    "source/enable-submission.ts"], cwd=ROOT, env=env,
+                                    input=json.dumps(credentials), text=True)
+            credentials.clear()
+            if result.returncode or args.detach:
+                return result.returncode
+            return subprocess.call(compose(args) + ["logs", "--follow", "app"], cwd=ROOT, env=env)
         if args.action not in ("build", "serve", "stop"):
             # Start the server if needed. Pi execution uses exec in this same
             # service; no nested worker containers or host Docker socket.

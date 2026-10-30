@@ -26,7 +26,36 @@ body {
   display: grid; place-items: center; width: 38px; height: 38px;
   color: #17110d; background: var(--furnace); font: 700 1.3rem monospace; border-radius: 5px;
 }
-.request-form { max-width: 800px; margin-inline: auto; }
+.request-form, .request-history { max-width: 800px; margin-inline: auto; }
+.request-list { display: grid; gap: 1rem; }
+.request-card {
+  background: #18191b; border: 1px solid var(--bs-border-color);
+  border-left: 4px solid #55575b; border-radius: 8px; padding: 1.25rem;
+  min-width: 0; overflow-wrap: anywhere;
+}
+.request-running { border-left-color: var(--furnace); background: #241c17; }
+.request-completed { border-left-color: #729981; }
+.request-attention { border-left-color: #c2a86e; }
+.request-card-header { display: flex; align-items: start; gap: 1rem; justify-content: space-between; }
+.request-title {
+  font-size: 1rem; line-height: 1.5; margin: 0 0 .65rem; min-width: 0;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.request-badge { font-size: .75rem; font-weight: 650; white-space: nowrap; border: 1px solid; padding: .2rem .55rem; border-radius: 5px; }
+.badge-running { color: #ffb077; border-color: #9c633c; background: #ff9a5514; }
+.badge-completed { color: #a4c9b1; border-color: #526d5c; }
+.badge-attention { color: #e1ca98; border-color: #86744f; }
+.badge-archived { color: #b0aaa3; border-color: #55575b; }
+.request-meta, .request-id { font-size: .8rem; color: var(--bs-secondary-color); margin: 0 0 .4rem; }
+.request-summary { margin: .85rem 0; white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.request-details { font-size: .875rem; margin-top: .85rem; }
+.request-details summary { color: #c8b5a6; cursor: pointer; }
+.request-full-text { white-space: pre-wrap; margin-top: .85rem; }
+.request-id { font-family: monospace; }
+@media (max-width: 480px) {
+  .request-card { padding: 1rem; }
+  .request-card-header { flex-direction: column-reverse; gap: .65rem; }
+}
 textarea.form-control { resize: vertical; min-height: 180px; }
 .form-control:focus { border-color: var(--furnace); box-shadow: 0 0 0 .2rem #ff9a5526; }
 .btn-submit {

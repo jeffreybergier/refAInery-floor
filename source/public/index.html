@@ -23,11 +23,20 @@
     <main id="main" class="container-xl py-4 py-md-5">
       <form id="request-form" class="request-form">
         <label for="request" class="form-label">Request</label>
-        <textarea id="request" class="form-control mb-3" rows="8" required placeholder="What would you like to work on?"></textarea>
+        <textarea id="request" class="form-control mb-3" rows="8" maxlength="65536" required placeholder="What would you like to work on?"></textarea>
         <button id="submit-request" class="btn btn-submit" type="submit" disabled>Submit</button>
         <p id="submit-status" class="text-body-secondary mt-3 mb-0" role="status" hidden></p>
-        <noscript><p class="text-body-secondary mt-3">Submission is not connected. Requests still run through the CLI.</p></noscript>
+        <noscript><p class="text-body-secondary mt-3">Enable JavaScript to submit requests and read saved history. CLI execution remains available.</p></noscript>
       </form>
+      <section class="request-history mt-5" aria-labelledby="history-heading">
+        <div class="d-flex align-items-baseline justify-content-between gap-3 mb-2">
+          <h1 id="history-heading" class="h5 mb-0">Requests</h1>
+          <span id="history-count" class="text-body-secondary small"></span>
+        </div>
+        <p id="history-note" class="text-body-secondary small">Saved progress, not a live view. Reload this page for updates.</p>
+        <p id="history-status" class="text-body-secondary" role="status">Loading saved requests…</p>
+        <div id="request-list" class="request-list"></div>
+      </section>
     </main>
   </body>
 </html>

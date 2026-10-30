@@ -1,0 +1,105 @@
+import { fork, type ChildProcess } from "node:child_process";
+import { createServer } from "node:net";
+import { chmod, rm } from "node:fs/promises";
+import { once } from "node:events";
+
+export const activationSocket = "/tmp/refainery-submission.sock";
+export interface Acceptance { requestId: string; runId: string }
+export interface WebDispatch {
+  enabled(): boolean;
+  busy(): boolean;
+  submit(prompt: string): Promise<Acceptance>;
+}
+export class SubmissionError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) { super(message); this.status = status; }
+}
+
+/** One explicit submission at a time. The runner still owns the durable writer
+ * lock, recovery checks, checkpoints and Git publication (including CLI races).
+ * Credentials stay in memory and are inherited only by the execution child.
+ */
+export class RequestDispatcher implements WebDispatch {
+  private credentials?: Record<string, string>;
+  private child?: ChildProcess;
+  private stopping = false;
+  private mode: "test" | "prod";
+  private runner: URL;
+  constructor(mode: "test" | "prod", runner = new URL("../run-once.ts", import.meta.url)) {
+    this.mode = mode;
+    this.runner = runner;
+  }
+  enabled() { return !this.stopping && (this.mode === "test" || !!this.credentials); }
+  busy() { return !!this.child; }
+  enable(credentials: Record<string, string>) {
+    if (this.mode !== "prod" || this.stopping || this.busy() ||
+        !["OPENROUTER_API_KEY", "GITHUB_TOKEN"].every(key =>
+          typeof credentials[key] === "string" && credentials[key].trim())) {
+      throw new Error("Cannot enable submission");
+    }
+    this.credentials = { OPENROUTER_API_KEY: credentials.OPENROUTER_API_KEY,
+      GITHUB_TOKEN: credentials.GITHUB_TOKEN };
+  }
+  async submit(prompt: string): Promise<Acceptance> {
+    if (!this.enabled()) throw new SubmissionError(503, "Submission is disabled. Start with serve --enable-submit.");
+    if (this.busy()) throw new SubmissionError(409, "A request is already starting or running. Reload to see its saved progress.");
+    const child = fork(this.runner, ["--prompt-stdin"], {
+      stdio: ["pipe", "inherit", "inherit", "ipc"],
+      env: { ...process.env, OPENROUTER_API_KEY: "", GITHUB_TOKEN: "", GH_TOKEN: "", ...this.credentials },
+    });
+    this.child = child;
+    return new Promise((resolve, reject) => {
+      let accepted = false;
+      const failed = () => reject(new SubmissionError(409,
+        "The request could not start. Reload to check saved records; an active run, recovery lock, or preflight failure may need attention. Nothing will be retried automatically."));
+      child.once("error", () => { this.child = undefined; failed(); });
+      child.once("exit", () => { this.child = undefined; if (!accepted) failed(); });
+      child.on("message", (message: unknown) => {
+        const data = message as Acceptance & { type?: string };
+        if (data?.type === "accepted" && typeof data.requestId === "string" && typeof data.runId === "string") {
+          accepted = true;
+          resolve({ requestId: data.requestId, runId: data.runId });
+        }
+      });
+      child.stdin!.on("error", () => { /* Exit/error reports failed intake. */ });
+      child.stdin!.end(prompt);
+    });
+  }
+  async stop() {
+    this.stopping = true;
+    this.credentials = undefined;
+    const child = this.child;
+    if (child) {
+      const exited = once(child, "exit");
+      child.kill("SIGTERM");
+      await exited;
+    }
+  }
+}
+
+/** Local activation channel, never an HTTP route or a credential file. Only the
+ * explicit host launcher sends secrets here via Compose exec stdin. Trusted
+ * container agents are not isolated from this channel or process memory.
+ */
+export async function listenForActivation(dispatcher: RequestDispatcher, path = activationSocket) {
+  await rm(path, { force: true });
+  const server = createServer(socket => {
+    let text = "";
+    socket.setEncoding("utf8");
+    socket.on("error", () => {});
+    socket.on("data", chunk => {
+      text += chunk;
+      if (text.length > 32768) { socket.destroy(); return; }
+      if (!text.includes("\n")) return;
+      try {
+        dispatcher.enable(JSON.parse(text));
+        socket.end("enabled\n");
+      } catch { socket.end("rejected\n"); }
+      text = "";
+    });
+  });
+  server.listen(path);
+  await once(server, "listening");
+  await chmod(path, 0o600);
+  return server;
+}
