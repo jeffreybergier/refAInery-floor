@@ -33,6 +33,11 @@
 .block-call-id { font: .66rem/1.5 ui-monospace, monospace; color: #aaa5a0; margin: .5rem 0 0; }
 .preview-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .875rem; line-height: 1.6; margin: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; overflow: hidden; }
 .preview-code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: .78rem; }
+.json-highlight .hljs-attr { color: #9cdcfe; }
+.json-highlight .hljs-string { color: #ce9178; }
+.json-highlight .hljs-number { color: #b5cea8; }
+.json-highlight .hljs-literal { color: #c5a5ef; }
+.json-highlight .hljs-punctuation { color: #bdb7b1; }
 .preview-expanded { display: block; -webkit-line-clamp: unset; overflow: visible; }
 .preview-toggle { background: none; border: 0; padding: 0; margin-top: .45rem; color: var(--bs-link-color); font-size: .75rem; text-decoration: underline; }
 .block-reasoning .preview-text { color: #bdb7b1; font-style: italic; }

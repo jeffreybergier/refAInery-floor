@@ -133,6 +133,10 @@ export async function timelineFixture(root, { interrupted = false, padding = 0 }
   manager.appendMessage(message('toolResult', [{ type: 'text', text: 'A reused call ID must not link to an abandoned sibling branch.' }],
     { toolName: 'read', toolCallId: 'fixture-read', isError: false }));
   manager.appendMessage(message('user', 'Long controller prompt example. '.repeat(100)));
+  manager.appendMessage(message('toolResult', [{ type: 'text', text: JSON.stringify({
+    example: 'JSON preview fixture', text: '🧪'.repeat(1700), count: 42,
+    enabled: true, missing: null, html: '<img src="https://invalid.example/json" onerror="window.fixturePwned=true">',
+  }) }], { toolName: 'fixture-json', toolCallId: 'json-preview-result', isError: false }));
   manager.appendMessage(assistant('Long agent response example. '.repeat(100)));
   manager.appendMessage(assistant('Multiline preview example.\nSecond line.\nThird line.\nFourth line.\nFifth line.\nSixth line.\nSeventh line.'));
   manager.appendMessage(assistant('Exactly five lines.\nSecond.\nThird.\nFourth.\nFifth.'));

@@ -12,6 +12,9 @@ const assets = new Map([
   ["/", ["./public/index.html", "text/html; charset=utf-8"]],
   ["/assets/launch.js", ["./public/launch.js", "text/javascript; charset=utf-8"]],
   ["/assets/job.js", ["./public/job.js", "text/javascript; charset=utf-8"]],
+  ["/assets/json-preview.js", ["./public/json-preview.js", "text/javascript; charset=utf-8"]],
+  ["/assets/highlight-core.js", ["../node_modules/@highlightjs/cdn-assets/es/core.min.js", "text/javascript; charset=utf-8"]],
+  ["/assets/highlight-json.js", ["../node_modules/@highlightjs/cdn-assets/es/languages/json.min.js", "text/javascript; charset=utf-8"]],
   ["/assets/job.css", ["./public/job.css", "text/css; charset=utf-8"]],
   ["/assets/refainery.css", ["./public/refainery.css", "text/css; charset=utf-8"]],
   ["/assets/bootstrap.min.css", [

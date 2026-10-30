@@ -40,6 +40,16 @@ There are three information levels:
    It is not the previous filtered metadata inspector. Source downloads retain
    original byte formatting.
 
+JSON previews and **JSON Payload** use the JSON-only Highlight.js grammar from
+our pinned `@highlightjs/cdn-assets` npm dependency. Despite the package name,
+its browser modules are served locally through explicit asset routes: no remote
+CDN, automatic language detection, or external requests. Valid JSON is indented
+before highlighting; previews clip the resulting text without breaking syntax
+spans. Expanded previews retain the same colors. Ordinary text, reasoning and
+shell execution output remain plain text. Invalid JSON falls back to plain text;
+formatting preserves original spellings when parsing/stringifying would change
+numbers, escapes, duplicate keys or key order. Payloads retain all source fields.
+
 Every card has a source JSONL path/line and publication sequence. Workflow-derived
 handoff/return/lifecycle annotations use dashed cards explicitly marked as not
 being Pi messages; their JSON payload is the source journal checkpoint. Session

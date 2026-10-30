@@ -79,6 +79,10 @@ try {
   const shortCall = mixed.locator('.block-tool-call').first();
   assert.match(await shortCall.locator('.preview-text').textContent(), /example\.txt/);
   assert(await shortCall.locator('.preview-text').isVisible());
+  assert.equal(await shortCall.locator('.hljs-attr').textContent(), '"path"');
+  assert.equal(await shortCall.locator('.hljs-string').textContent(), '"example.txt"');
+  assert.notEqual(await shortCall.locator('.hljs-attr').evaluate(e => getComputedStyle(e).color),
+    await shortCall.locator('.hljs-string').evaluate(e => getComputedStyle(e).color));
   assert.equal(await shortCall.locator('.preview-toggle').isVisible(), false);
   await shortCall.locator('.related-item').click();
   const firstResult = page.locator(`#${expectedMixed.blocks[3].relatedItemId}`);
@@ -93,6 +97,7 @@ try {
   await mixed.locator('.json-payload pre').waitFor();
   const raw = JSON.parse(await mixed.locator('.json-payload pre').textContent());
   assert.deepEqual(raw, expectedMixed.payload);
+  assert(await mixed.locator('.json-payload .hljs-attr').count() > 0);
   assert.equal(raw.message.content[0].thinkingSignature, 'opaque-fixture-signature');
   assert.equal(raw.message.content[2].thinkingSignature, 'encrypted-fixture-payload');
   await mixed.locator('.json-payload > summary').click();
@@ -105,6 +110,36 @@ try {
 
   // All previews share a five-visible-line / 1600-character limit.
   const blockWith = text => page.locator('.record-block').filter({ has: page.locator('.preview-text', { hasText: text }) });
+  const jsonResult = blockWith('JSON preview fixture');
+  const jsonPreview = jsonResult.locator('.preview-text');
+  await jsonResult.locator('.preview-toggle').waitFor({ state: 'visible' });
+  const clippedJSON = await jsonPreview.textContent();
+  assert.equal(Array.from(clippedJSON).length, 1600);
+  assert.match(clippedJSON, /^\{\n  "example":/);
+  assert.equal(await jsonPreview.locator('.hljs-attr').count(), 2);
+  await jsonResult.locator('.preview-toggle').click();
+  const fullJSON = await jsonPreview.textContent();
+  assert.equal(JSON.parse(fullJSON).text, '🧪'.repeat(1700));
+  assert.equal(await jsonPreview.locator('.hljs-number').textContent(), '42');
+  assert.deepEqual(await jsonPreview.locator('.hljs-literal').allTextContents(), ['true', 'null']);
+  assert.equal(await jsonPreview.locator('img, script').count(), 0);
+  assert.equal(await page.evaluate(() => window.fixturePwned), undefined);
+  await jsonResult.locator('.preview-toggle').click();
+  assert.equal(await jsonPreview.textContent(), clippedJSON);
+  assert.equal(await jsonPreview.locator('.hljs-attr').count(), 2);
+  assert.equal(await mixed.locator('.block-reasoning .json-highlight').count(), 0);
+  assert.equal(await firstResult.locator('.preview-text').first().locator('.hljs-attr').count(), 0, 'ordinary tool output stays plain');
+  // Malformed JSON falls back; formatting must not round large numbers, reorder
+  // keys, discard duplicate keys, or change escaped string representations.
+  assert.deepEqual(await page.evaluate(async () => {
+    const { jsonPresentation } = await import('/assets/json-preview.js');
+    const samples = ['{"id":9007199254740993}', '{"x":1,"x":2}', '{"2":0,"1":1}', '{"x":-0}'];
+    return {
+      invalid: jsonPresentation('{broken JSON') === null,
+      prose: jsonPresentation('ordinary text') === null,
+      preserved: samples.every(text => jsonPresentation(text).text === text),
+    };
+  }), { invalid: true, prose: true, preserved: true });
   const longReply = blockWith('Long agent response example.');
   await longReply.locator('.preview-toggle').waitFor({ state: 'visible' });
   assert.equal(Array.from(await longReply.locator('.preview-text').textContent()).length, 1600);
