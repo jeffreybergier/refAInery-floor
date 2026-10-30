@@ -1,6 +1,12 @@
 # refAInery — working specification
 
-**Updated:** 2026-10-25
+**Current implementation:** [config-defined agent trees](docs/agent-trees.md)
+uses one agent runtime, request-selected roots, and sequential nested delegation.
+The [README](README.md) and [storage v3 contract](schemas/storage/v3/README.md)
+supersede the two-role workflow, old UI routes, and earlier storage assumptions
+below. Existing run migration is not required.
+
+**Historical specification updated:** 2026-10-25
 
 This document covers the previews, agreed workflow, and first supervised Pi
 milestone. `docs/supervised-milestone.md` specifies the implemented backend's

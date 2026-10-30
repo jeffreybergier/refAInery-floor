@@ -2,6 +2,8 @@ import { Store, identity, localIdentity, now, readJSON, names } from "./storage.
 import { GitPublisher } from "./git-publisher.ts";
 import { readJournal } from "./journal.ts";
 import { loadConfiguration } from "./config.ts";
+import { hasAgentCatalog } from "./agent-config.ts";
+import { runAgentTree } from "./agent-runner.ts";
 import { Registry } from "./registry.ts";
 import { Workflow, enqueue, queuedRequests, notDue, type Checkpoint } from "./workflow.ts";
 import { PiAdapter, ContextCapacityError } from "./pi.ts";
@@ -16,12 +18,15 @@ export interface RunOptions extends ModelLimits {
   storage: string; config: string; prompt: string; selectedModel: string;
   registryURL: string; apiKey: string; signal?: AbortSignal;
   scenario?: Scenario;
+  rootAgent?: string;
   git?: { root: string; environment: "test" | "prod" };
   onProgress?: (stage: string) => void;
 }
 
 /** Single-request scheduler with sequential workers. Never replays uncertain work. */
 export async function runOnce(options: RunOptions) {
+  if (await hasAgentCatalog(options.config)) return runAgentTree(options);
+  if (options.rootAgent) throw new Error("Root selection requires an agents.json catalog");
   const store = new Store(options.storage);
   const scripted = options.scenario ? new ScriptedResponses(options.scenario) : undefined;
   const registry = scripted

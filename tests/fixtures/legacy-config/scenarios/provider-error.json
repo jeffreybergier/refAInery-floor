@@ -1,0 +1,6 @@
+{
+  "prompt": "Demonstrate an interrupted run using a scripted inference error.",
+  "responses": [
+    {"agent": "orchestrator", "error": "Scripted provider failure (no network request was made)."}
+  ]
+}

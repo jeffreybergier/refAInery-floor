@@ -1,0 +1,134 @@
+import { readFileSync } from "node:fs";
+import { Ajv2020 } from "ajv/dist/2020.js";
+import addFormatsModule from "ajv-formats";
+import type { AgentCheckpoint } from "./agent-workflow.ts";
+
+const ajv = new Ajv2020({ strict: true });
+(addFormatsModule as unknown as (instance: Ajv2020) => void)(ajv);
+const schema = (path: string) => JSON.parse(readFileSync(new URL(`../../schemas/${path}`, import.meta.url), "utf8"));
+ajv.addSchema(schema("storage/v2/state.schema.json"), "legacy");
+ajv.addSchema(schema("config/v2/agent.schema.json"), "agent-definition");
+const validate = ajv.compile<AgentCheckpoint>(schema("storage/v3/state.schema.json"));
+const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const before = (a: string, b: string) => Date.parse(a) <= Date.parse(b);
+
+export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoint): asserts value is AgentCheckpoint {
+  if (!validate(value)) throw new Error(`Invalid agent checkpoint: ${ajv.errorsText(validate.errors)}`);
+  const state = value, definitions = state.configuration.agents;
+  const definitionIds = new Set(definitions.map(agent => agent.id));
+  if (definitionIds.size !== definitions.length || !definitionIds.has(state.configuration.rootAgent) ||
+      definitions.some(agent => !agent.allowedAgents || !agent.allowedSkills || !agent.prompts ||
+        agent.allowedAgents.some(id => !definitionIds.has(id)) ||
+        (agent.availableTools.includes("spawn_agent") !== (agent.allowedAgents.length > 0)) ||
+        agent.allowedSkills.some(file => !state.configuration.skills.some(skill => skill.filename === file))) ||
+      state.configuration.models.some(model => model.compactionReserveTokens !== undefined && model.compactionReserveTokens >= model.contextWindow)) {
+    throw new Error("Invalid frozen agent catalog");
+  }
+  const root = state.agents[0]!;
+  if (root.id !== state.rootAgentId || root.parentId !== null || root.assignment !== state.goal.objective ||
+      !definitions.find(agent => agent.id === root.agent)?.availableTools.includes("update_goal") ||
+      new Set(state.agents.map(agent => agent.id)).size !== state.agents.length) throw new Error("Invalid agent tree root");
+  if (Object.values(state.receipts).some(receipt => !["spawn_agent", "update_plan", "update_goal"].includes(receipt.action))) {
+    throw new Error("Legacy action in agent protocol");
+  }
+  const seen = new Map<string, typeof root>();
+  const sessions = new Set<string>(), paths = new Set<string>(), documents = new Set<string>();
+  for (const agent of state.agents) {
+    const parent = agent.parentId ? seen.get(agent.parentId) : null;
+    if (!definitionIds.has(agent.agent) || (agent !== root && !parent) ||
+        (parent && !definitions.find(definition => definition.id === parent.agent)!.allowedAgents.includes(agent.agent)) ||
+        (agent.parentPlan !== null && !parent?.plans.includes(agent.parentPlan)) ||
+        agent.plan !== (agent.plans.at(-1) ?? null) ||
+        !before(state.startedAt, agent.startedAt) || !before(agent.startedAt, state.savedAt) ||
+        (agent.endedAt !== null && (!before(agent.startedAt, agent.endedAt) || !before(agent.endedAt, state.savedAt))) ||
+        (["completed", "interrupted"].includes(agent.status) !== (agent.endedAt !== null)) ||
+        ((agent.status === "completed") !== (agent.result !== null))) throw new Error("Invalid agent instance");
+    if (agent.status === "pending" && agent.sessions.length) throw new Error("Pending agent has sessions");
+    if (["running", "waiting", "completed"].includes(agent.status) && !agent.sessions.length) throw new Error("Missing agent conversation");
+    for (const path of agent.plans) {
+      if (documents.has(path)) throw new Error("Duplicate agent document");
+      documents.add(path);
+    }
+    for (const [index, session] of agent.sessions.entries()) {
+      const earlier = agent.sessions[index - 1];
+      if (sessions.has(session.sessionId) || paths.has(session.sessionPath) ||
+          !before(agent.startedAt, session.startedAt) || !before(session.startedAt, state.savedAt) ||
+          ((session.endedAt === null) !== (session.stopReason === null)) ||
+          (session.endedAt && (!before(session.startedAt, session.endedAt) || !before(session.endedAt, state.savedAt))) ||
+          (earlier && (earlier.stopReason !== "context-limit" || !earlier.endedAt || !before(earlier.endedAt, session.startedAt))) ||
+          (index < agent.sessions.length - 1 && session.stopReason !== "context-limit") ||
+          (["context-limit", "final-response"].includes(session.stopReason ?? "") && (!session.handover || session.transcript.state !== "saved")) ||
+          (session.handover !== null && !["context-limit", "final-response"].includes(session.stopReason ?? "")) ||
+          (session.stopReason === "interrupted" && agent.status !== "interrupted") ||
+          (session.stopReason === "final-response" && (agent.status !== "completed" || agent.result !== session.handover)) ||
+          ((session.transcript.state === "saved") !== (session.transcript.path !== null)) ||
+          (session.transcript.path !== null && session.transcript.path !== session.sessionPath) ||
+          ((session.transcript.state === "failed") !== (session.transcript.error !== null))) throw new Error("Invalid agent session history");
+      sessions.add(session.sessionId); paths.add(session.sessionPath);
+      if (session.handover) {
+        if (documents.has(session.handover)) throw new Error("Duplicate agent document");
+        documents.add(session.handover);
+      }
+    }
+    if (agent.status === "completed" && agent.sessions.at(-1)?.stopReason !== "final-response") throw new Error("Missing final agent session");
+    seen.set(agent.id, agent);
+  }
+  // Exactly one runnable branch: all other unfinished agents are its ancestors.
+  if (state.status === "running") {
+    const active = seen.get(state.activeAgentId ?? "");
+    if (!active || !["pending", "running", "waiting"].includes(active.status)) throw new Error("Missing active agent");
+    const branch = new Set([active.id]);
+    let parentId = active.parentId;
+    while (parentId) {
+      const parent = seen.get(parentId)!;
+      if (parent.status !== "waiting") throw new Error("Parent is not suspended");
+      branch.add(parentId); parentId = parent.parentId;
+    }
+    const pending = state.pendingAction;
+    if (pending?.kind === "assign") {
+      const child = seen.get(pending.childId);
+      if (pending.parentId !== active.id || active.status !== "waiting" ||
+          child?.parentId !== active.id || child.status !== "pending") throw new Error("Invalid pending delegation");
+      branch.add(pending.childId);
+    } else if (active.status === "waiting") throw new Error("Suspended active agent without delegation");
+    if (state.agents.some(agent => !branch.has(agent.id) && agent.status !== "completed")) throw new Error("Concurrent agent execution");
+    if (pending?.kind === "finish" && (active.id !== root.id || pending.outcome !== state.goal.status || state.goal.status === "active")) throw new Error("Invalid goal action");
+    if (state.goal.status !== "active" && pending?.kind !== "finish") throw new Error("Missing goal action");
+    if ((state.phase === "finalizing") !== (pending?.kind === "finish") ||
+        (state.phase === "created" && (state.agents.length !== 1 || root.sessions.length)) ||
+        (state.phase === "rotating-agent" && (active.sessions.at(-1)?.stopReason !== "context-limit" || pending)) ||
+        (pending?.kind === "assign" && state.phase !== "dispatching")) throw new Error("Invalid agent phase");
+  } else if (state.activeAgentId !== null) throw new Error("Stopped run has active agent");
+  const terminal = ["completed", "blocked", "paused"].includes(state.status);
+  if (!before(state.startedAt, state.savedAt) ||
+      (state.status === "completed") !== (state.phase === "ended") ||
+      (["blocked", "paused"].includes(state.status)) !== (state.phase === "waiting-for-user") ||
+      (state.status === "interrupted") !== (state.phase === "recovery-required") ||
+      (state.status === "completed") !== (state.endedAt !== null) ||
+      (state.endedAt && !before(state.endedAt, state.savedAt)) ||
+      (terminal && (root.status !== "completed" || !state.resultSummary?.trim() || state.pendingAction || state.failure ||
+        state.agents.some(agent => agent.status !== "completed") ||
+        state.goal.status !== (state.status === "completed" ? "complete" : state.status))) ||
+      (state.status === "interrupted" && (!state.failure || state.agents.some(agent => !agent.endedAt)))) throw new Error("Invalid agent run boundary");
+  if (!previous) return;
+  if (state.number !== previous.number + 1 || state.runId !== previous.runId || state.requestId !== previous.requestId ||
+      state.startedAt !== previous.startedAt || state.rootAgentId !== previous.rootAgentId ||
+      !before(previous.savedAt, state.savedAt) || !equal(state.configuration, previous.configuration) ||
+      previous.goal.objective !== state.goal.objective ||
+      (previous.goal.status !== "active" && previous.goal.status !== state.goal.status) ||
+      previous.agents.length > state.agents.length || state.agents.length > previous.agents.length + 1 ||
+      (previous.status !== "running" && !equal({ ...state, number: 0, savedAt: "" }, { ...previous, number: 0, savedAt: "" }))) throw new Error("Invalid agent checkpoint chain");
+  for (const [index, old] of previous.agents.entries()) {
+    const next = state.agents[index]!;
+    if (["id", "agent", "parentId", "title", "assignment", "startedAt", "parentPlan"].some(key =>
+      !equal(old[key as keyof typeof old], next[key as keyof typeof next])) ||
+      (old.endedAt && !equal(old, next)) || old.sessions.length > next.sessions.length ||
+      next.sessions.length > old.sessions.length + 1 || old.plans.some((plan, i) => next.plans[i] !== plan)) throw new Error("Changed agent history");
+    for (const [i, session] of old.sessions.entries()) {
+      const current = next.sessions[i]!;
+      if (session.sessionId !== current.sessionId || session.sessionPath !== current.sessionPath ||
+          session.startedAt !== current.startedAt || (session.endedAt && !equal(session, current))) throw new Error("Changed agent session history");
+    }
+  }
+  if (Object.entries(previous.receipts).some(([key, receipt]) => !equal(receipt, state.receipts[key]))) throw new Error("Lost agent receipt history");
+}

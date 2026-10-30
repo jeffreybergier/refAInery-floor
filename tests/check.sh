@@ -13,5 +13,6 @@ REFAINERY_CHECK_STORAGE=$(mktemp -d /storage-repo/test/.checks/run-XXXXXX)
 trap 'rm -rf "$REFAINERY_CHECK_STORAGE"' EXIT
 node tests/integration.mjs
 node tests/integration-git.mjs
+node tests/integration-agents.mjs
 node tests/browser-pi-export.mjs
 node tests/browser-launch.mjs

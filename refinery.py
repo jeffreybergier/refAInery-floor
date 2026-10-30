@@ -62,7 +62,8 @@ def command(args):
     if args.action == "run":
         return execution + ["app", "node", "source/run-once.ts",
                             *(["--prompt-stdin"] if args.prompt_file else []),
-                            *(["--scenario", args.scenario] if args.scenario else [])]
+                            *(["--scenario", args.scenario] if args.scenario else []),
+                            *(["--root-agent", args.root_agent] if args.root_agent else [])]
     if args.action == "check":
         return execution + ["app", "bash", "tests/check.sh"]
     return execution + ["app", "node", "source/reset-test.ts"]
@@ -77,6 +78,7 @@ def main(argv=None):
     run = sub.add_parser("run", help="Execute a request inside the app service")
     run.add_argument("--prompt-file", type=Path)
     run.add_argument("--scenario", help="Test response script (default: happy-path)")
+    run.add_argument("--root-agent", help="Agent catalog ID to use as this request's root")
     archive = sub.add_parser("archive", help="Archive a stopped run without replaying or deleting history")
     archive.add_argument("--run-id", required=True)
     check = sub.add_parser("check", help="Run type, unit, integration and browser checks in Docker")

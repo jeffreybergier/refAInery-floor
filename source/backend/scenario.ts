@@ -10,12 +10,16 @@ export interface ScenarioStep {
   arguments?: ToolCall["arguments"];
   error?: string;
 }
-export interface Scenario { prompt: string; responses: ScenarioStep[]; }
+export interface Scenario { prompt: string; rootAgent?: string; responses: ScenarioStep[]; }
 
 export async function loadScenario(root: string, name: string): Promise<Scenario> {
   const scenario = await readJSON<Scenario>(`${root}/scenarios/${name}.json`);
   if (!scenario.prompt || !Array.isArray(scenario.responses) || !scenario.responses.length) {
     throw new Error("Invalid scenario");
+  }
+  if (scenario.rootAgent !== undefined && (typeof scenario.rootAgent !== "string" ||
+      scenario.rootAgent.length > 128 || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(scenario.rootAgent) || /\s/.test(scenario.rootAgent))) {
+    throw new Error("Invalid scenario root agent");
   }
   for (const step of scenario.responses) {
     if (typeof step.agent !== "string" || step.agent.length > 128 ||

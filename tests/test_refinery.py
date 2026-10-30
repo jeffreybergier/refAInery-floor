@@ -108,6 +108,11 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(command[-2:], ["--scenario", "happy-path"])
         self.assertIn("exec", command)
 
+    def test_request_can_select_root_agent(self):
+        command, _ = self.launch("test", "run", "--root-agent", "tester")
+        self.assertEqual(command[-2:], ["--root-agent", "tester"])
+        self.key.assert_not_called()
+
     def test_no_custom_environment_roots(self):
         for option in ["--storage", "--config"]:
             with self.assertRaises(SystemExit):

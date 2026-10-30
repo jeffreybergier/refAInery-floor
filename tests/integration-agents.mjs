@@ -1,0 +1,92 @@
+// Current config-owned agents, native tools and scoped Git publication. Offline only.
+import assert from 'node:assert/strict';
+import { mkdir, writeFile, readFile, mkdtemp, rm } from 'node:fs/promises';
+import { join, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { runOnce } from '../source/backend/runner.ts';
+import { loadAgentConfiguration } from '../source/backend/agent-config.ts';
+import { loadScenario } from '../source/backend/scenario.ts';
+import { modelConfiguration, configRoot } from '../source/environment.ts';
+import { Store } from '../source/backend/storage.ts';
+import { loadProduction } from '../source/backend/workflow.ts';
+import { GitPublisher } from '../source/backend/git-publisher.ts';
+
+const base = process.env.REFAINERY_CHECK_STORAGE;
+assert.ok(base, 'check.sh supplies disposable storage');
+for (const environment of ['test', 'prod']) {
+  const config = await loadAgentConfiguration(`/config-repo/${environment}`);
+  assert.equal(config.rootAgent, 'orchestrator');
+  assert.deepEqual(config.agents.find(agent => agent.id === 'implementer').allowedAgents, ['tester']);
+}
+const model = await modelConfiguration(configRoot);
+const options = { config: configRoot, selectedModel: model.model, apiKey: '',
+  contextWindow: model.contextWindow, compactionReserveTokens: model.compactionReserveTokens,
+  registryURL: join(configRoot, model.registry) };
+for (const name of ['happy-path', 'nested-agents']) {
+  const storage = join(base, `agents-${name}`); await mkdir(storage);
+  const scenario = await loadScenario(configRoot, name);
+  const result = await runOnce({ ...options, storage, prompt: scenario.prompt, scenario });
+  assert.equal(result.outcome, 'completed');
+  const data = await loadProduction(new Store(storage)), state = data.runs[0].checkpoints[0];
+  assert.equal(state.schemaVersion, 3);
+  assert.equal(state.agents.length, name === 'happy-path' ? 2 : 3);
+  assert.equal(data.inferences.length, scenario.responses.length);
+  assert.equal(await readFile(join(storage, 'workspaces', result.requestId, 'hello.txt'), 'utf8'),
+    name === 'happy-path' ? 'Hello from refAInery.\n' : 'Hello from nested agents.\n');
+}
+const execute = promisify(execFile), root = join(base, 'agent-git-repository');
+await mkdir(join(root, 'test'), { recursive: true });
+const git = async (...args) => (await execute('git', ['-c', 'user.name=Strappy', '-c', 'user.email=strappy@jeffburg.com', ...args],
+  { cwd: root, maxBuffer: 8 * 1024 * 1024 })).stdout;
+await git('init', '-b', 'main');
+await writeFile(join(root, 'README.md'), 'Disposable agent tree repository\n');
+await git('add', 'README.md'); await git('commit', '-m', 'chore: initialize fixture');
+await writeFile(join(root, 'unrelated.txt'), 'Operator-staged work\n'); await git('add', 'unrelated.txt');
+const staged = await git('diff', '--cached');
+const nested = await loadScenario(configRoot, 'nested-agents');
+const scenario = { ...nested, responses: [
+  { agent: 'orchestrator', text: 'Context observations for handoff. '.repeat(6000), tool: 'update_plan', arguments: { plan: [] } },
+  { agent: 'orchestrator', text: 'Continue the same goal and preserve the recorded workflow.' }, ...nested.responses,
+] };
+const result = await runOnce({ ...options, storage: join(root, 'test'), prompt: scenario.prompt, scenario,
+  contextWindow: 60000, compactionReserveTokens: 20000, git: { root, environment: 'test' } });
+assert.equal(result.outcome, 'completed');
+assert.equal(await git('diff', '--cached'), staged);
+const data = await loadProduction(new Store(join(root, 'test')));
+assert.deepEqual(data.runs[0].checkpoints[0].agents[0].sessions.map(session => session.stopReason), ['context-limit', 'final-response']);
+assert.equal(data.runs[0].sessions.length, 4);
+const paths = (await git('ls-tree', '-r', '--name-only', 'HEAD')).trim().split('\n');
+assert(!paths.includes('unrelated.txt'));
+assert(!paths.some(path => /\/(workspaces|pi-private)\//.test(path)));
+const revisions = (await git('rev-list', '--reverse', 'HEAD')).trim().split('\n').slice(1);
+let prior = 0;
+for (const revision of revisions) {
+  const snapshot = await mkdtemp(join(tmpdir(), 'refainery-agent-git-'));
+  try {
+    const files = (await git('ls-tree', '-r', '--name-only', revision)).trim().split('\n').filter(path => path.startsWith('test/'));
+    for (const path of files) {
+      await mkdir(dirname(join(snapshot, path)), { recursive: true });
+      await writeFile(join(snapshot, path), await git('show', `${revision}:${path}`));
+    }
+    const state = (await loadProduction(new Store(join(snapshot, 'test')))).runs[0].checkpoints[0];
+    assert(state.number > prior); prior = state.number;
+  } finally { await rm(snapshot, { recursive: true, force: true }); }
+}
+// Even a terminal-looking journal cannot unlock intake after publication fails.
+const publish = GitPublisher.prototype.publish;
+GitPublisher.prototype.publish = async function(files, message) {
+  if (message.endsWith(' ended')) throw new Error('Injected final tree publication failure');
+  return publish.call(this, files, message);
+};
+const failOptions = { ...options, storage: join(root, 'test'), prompt: 'Test final publication',
+  git: { root, environment: 'test' }, scenario: { prompt: 'Test final publication', rootAgent: 'tester', responses: [
+    { agent: 'tester', tool: 'update_goal', arguments: { status: 'complete' } }, { agent: 'tester', text: 'Done.' },
+  ] } };
+try { await assert.rejects(runOnce(failOptions), error => /Injected final tree publication failure/.test(error.cause?.message)); }
+finally { GitPublisher.prototype.publish = publish; }
+assert.match(await readFile(join(root, 'test/.writer-lock/owner.json'), 'utf8'), /pid/);
+await assert.rejects(runOnce(failOptions), /EEXIST/);
+assert.equal(await git('diff', '--cached'), staged);
+console.log(`Agent integration passed: current test/prod catalogs, native tools, nested delegation, root rollover, ${revisions.length} independently reconstructed Git checkpoints, and failed-publication lock.`);

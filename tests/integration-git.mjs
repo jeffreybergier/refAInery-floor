@@ -21,7 +21,8 @@ await writeFile(join(root, 'README.md'), 'Disposable integration repository\n');
 await git('add', 'README.md'); await git('commit', '-m', 'chore: initialize fixture');
 await writeFile(join(root, 'unrelated.txt'), 'Operator-staged work\n'); await git('add', 'unrelated.txt');
 const staged = await git('diff', '--cached');
-const config = configRoot, model = await modelConfiguration(config), originalScenario = await loadScenario(config, 'happy-path');
+const config = new URL('./fixtures/legacy-config/', import.meta.url).pathname,
+  model = await modelConfiguration(config), originalScenario = await loadScenario(config, 'happy-path');
 const scenario = { ...originalScenario, responses: [
   { agent: 'orchestrator', text: 'Context observations for handoff. '.repeat(6000),
     tool: 'update_plan', arguments: { plan: [] } },

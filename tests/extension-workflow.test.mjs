@@ -13,7 +13,7 @@ function register(allowed = names, host = async () => ({ saved: true }), ids = [
 }
 
 test('personalities expose only their goal and delegation tools', async () => {
-  const config = await loadConfiguration('/config-repo/test');
+  const config = await loadConfiguration(new URL('./fixtures/legacy-config/', import.meta.url).pathname);
   for (const agent of config.personalities) {
     const tools = register(agent.availableTools, undefined, config.subagentIds);
     assert.deepEqual(tools.map(t => t.name), agent.role === 'subagent' ? ['get_goal'] : names);

@@ -14,7 +14,7 @@ import { firstPrompt as subagentFirstPrompt, instructionsPrompt } from '../sourc
 
 const storage = process.env.REFAINERY_CHECK_STORAGE;
 assert.ok(storage, 'check.sh supplies disposable storage');
-const config = configRoot;
+const config = new URL('./fixtures/legacy-config/', import.meta.url).pathname;
 const model = await modelConfiguration(config);
 const scenario = await loadScenario(config, 'happy-path');
 // Historical configs without a selection manifest still have a worker role.

@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent catalog v2",
+  "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "rootAgent", "agents"],
+  "properties": {
+    "schemaVersion": {"const": 2},
+    "rootAgent": {"$ref": "#/$defs/id"},
+    "agents": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}}
+  },
+  "$defs": {"id": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*(?![\\s\\S])"}}
+}

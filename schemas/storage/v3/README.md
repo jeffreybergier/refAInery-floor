@@ -1,0 +1,60 @@
+# Agent tree storage v3
+
+Catalog-based runs use v3 checkpoints in the existing append-only workflow
+journal. Physical layout remains:
+
+```text
+requests/<request-id>.json             # Immutable prompt and resolved rootAgent
+workspaces/<request-id>/               # Shared deliverables; not web-served
+runs/<run-id>/
+  config/frozen.json                   # Catalog, prompts, skills, model, limits
+  config/extensions/*.ts               # Frozen extension sources
+  workflow.jsonl                      # Hash-chained control deltas/documents
+  sessions/agent-001-001.jsonl         # First instance, first conversation
+  sessions/agent-001-002.jsonl         # Same instance after context rollover
+  sessions/agent-002-001.jsonl         # A child instance
+  metadata.json                       # Optional archive metadata
+```
+
+`schemaVersion: 3` replaces the v2 `orchestrator`/`tasks` split with:
+
+- `rootAgentId`: immutable root instance identity.
+- `activeAgentId`: instance currently executing/dispatching, or null when stopped.
+- `agents`: ordered instances, each referencing a config definition via `agent`
+  and its immediate parent via `parentId`.
+- Per-instance plans, parent-plan reference, result document and ordered sessions.
+- A single pending dispatch/finalization action and durable tool-call receipts.
+
+Each instance is `pending`, `running`, `waiting`, `completed`, or `interrupted`.
+At most one branch is unfinished while running: waiting ancestors and one active
+instance, plus its pending child at the dispatch boundary. Definitions may recurse,
+but immutable parent links always point to earlier instances, forming a tree.
+
+Accepted plans/results/handoffs are immutable Markdown documents inside the
+journal, not independently mutable files. `plans/agent-002-001.md` belongs to the
+second instance; `handovers/agent-002-001.md` is its first conversation's result
+or context handover. Only referenced documents are exposed by the read API.
+
+Session publications describe synced, checksummed native JSONL prefixes. A child
+cannot start before the parent's dispatch is published, and a parent cannot
+resume before its child's final response/session/checkpoint is durable. Context
+rollover publishes the old conversation before starting its successor; rollover
+never changes instance identity or completes the assignment.
+
+Frozen catalog sources use config schema v2 and tool protocol v8. Every checkpoint
+references the same configuration hash. Validation enforces immutable instance
+identity/assignment/parent, append-only plans and conversations, unique session
+IDs and paths, terminal boundaries and frozen delegation grants. Inference
+records use schema v2 with `agentId` (definition) and `agentInstanceId` (invocation),
+not `personalityId`, and must reference a conversation owned by that instance. The reader does not load Pi or execute extensions.
+
+Local storage Git publication continues to include only request records, journal,
+frozen configuration/extensions, referenced registry snapshots and published
+sessions. Workspace/private files are excluded. Failed publication retains the
+writer lock even if a terminal checkpoint reached the journal.
+
+No migration of existing runs is required. The saved-record API can still read
+v2 records through the existing validator; new v3 records never synthesize a
+legacy orchestrator/task projection. See [agent trees](../../../docs/agent-trees.md)
+for execution semantics and [v2 storage](../v2/README.md) for the shared journal,
+session-publication and HTTP reader contracts.

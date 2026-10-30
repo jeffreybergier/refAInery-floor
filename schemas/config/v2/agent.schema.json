@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Config-owned agent definition v2",
+  "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "id", "name", "instructions", "availableTools"],
+  "properties": {
+    "schemaVersion": {"const": 2},
+    "id": {"$ref": "#/$defs/id"},
+    "name": {"type": "string", "pattern": "\\S"},
+    "instructions": {"type": "string", "pattern": "\\S"},
+    "availableTools": {"type": "array", "uniqueItems": true, "items": {"enum": ["get_goal", "update_goal", "update_plan", "spawn_agent", "read", "write", "edit", "bash", "skill_list", "skill_read", "web_search", "web_fetch"]}},
+    "allowedAgents": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
+    "allowedSkills": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*\\.md$"}},
+    "prompts": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "firstPrompt": {"type": "string"}, "firstReply": {"type": "string"},
+        "finalAnswer": {"type": "string"}, "childReview": {"type": "string"}
+      }
+    }
+  },
+  "$defs": {"id": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*(?![\\s\\S])"}}
+}

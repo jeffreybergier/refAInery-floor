@@ -8,6 +8,7 @@ import { Store, now, identity, publish, syncDirectory } from "./storage.ts";
 import type { Registry } from "./registry.ts";
 import type { Personality } from "./config.ts";
 import type { Workflow } from "./workflow.ts";
+import type { AgentWorkflow } from "./agent-workflow.ts";
 import { piExportDocument } from "./pi-export.ts";
 import { captureSession } from "./sessions.ts";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
@@ -17,10 +18,21 @@ import { orchestratorText } from "../agents/orchestrator.ts";
 import { workflowMessages, resolveAgentText } from "../agents/shared.ts";
 import { resolveModelLimits } from "./model-limits.ts";
 
+export interface AgentSessionBinding {
+  instanceId: string;
+  root: boolean;
+  allowedAgents: string[];
+  prompts: Record<string, string>;
+  action: (sessionId: string, callId: string, name: string, args: Record<string, unknown>) => Promise<unknown>;
+  yielded: () => boolean;
+}
+
 type Raw = Record<string, unknown>;
 type AgentMessage = AgentSession["messages"][number];
 export interface Inference {
-  schemaVersion: 1; id: string; runId: string; sessionId: string; personalityId: string;
+  schemaVersion: 1 | 2; id: string; runId: string; sessionId: string;
+  /** v1 compatibility only. Catalog runs use agentId and agentInstanceId. */
+  personalityId?: string; agentId?: string; agentInstanceId?: string;
   revision: number; startedAt: string; endedAt: string | null; status: string;
   provider: string; requestedModel: string; actualModel: string | null;
   actualModelSource: string | null; providerResponseId: string | null;
@@ -62,7 +74,7 @@ export class PiAdapter {
   private fatal = false;
   private sessions = new Set<AgentSession>();
   readonly store: Store;
-  readonly workflow: Workflow;
+  readonly workflow: Workflow | AgentWorkflow;
   readonly registry: Registry;
   readonly selected: string;
   private apiKey: string;
@@ -70,7 +82,7 @@ export class PiAdapter {
   readonly maxCalls: number;
   readonly promptTimeoutMs: number;
   readonly scripted?: ScriptedResponses;
-  constructor(store: Store, workflow: Workflow, registry: Registry,
+  constructor(store: Store, workflow: Workflow | AgentWorkflow, registry: Registry,
     selected: string, apiKey: string, workspace: string,
     maxCalls = 0,
     scripted?: ScriptedResponses, promptTimeoutMs = 0) {
@@ -128,18 +140,24 @@ export class PiAdapter {
     await this.runtime.setRuntimeApiKey("openrouter", this.apiKey);
     this.apiKey = "";
   }
-  async create(personality: Personality, name = personality.id) {
-    const text = personality.resolvedPrompts
-      ?? this.workflow.state.configuration.agentText?.[personality.role]
+  async create(personality: Pick<Personality, "id" | "instructions" | "availableTools" | "allowedSkills"> & Partial<Personality>,
+    name = personality.id, binding?: AgentSessionBinding) {
+    if ((this.workflow.state.schemaVersion === 3) !== !!binding) throw new Error("Agent binding does not match workflow");
+    const legacy = this.workflow as Workflow;
+    const root = binding?.root ?? personality.role === "orchestrator";
+    const text = binding?.prompts ?? personality.resolvedPrompts
+      ?? legacy.state.configuration.agentText?.[personality.role ?? "subagent"]
       ?? resolveAgentText(personality.role === "orchestrator" ? orchestratorText : subagentText);
     const firstReply = text.firstReply;
     const finalAnswer = text.finalAnswer;
     const contextHandbackPrompt = text.contextHandback;
     let contextHandback = false;
     let contextFailure: ContextCapacityError | undefined;
-    const yielded = () => personality.role === "orchestrator"
-      ? !!this.workflow.state.pendingAction
-      : !!this.workflow.state.tasks.at(-1)?.attempts.at(-1)?.handover;
+    const yielded = binding?.yielded ?? (() => personality.role === "orchestrator"
+      ? !!legacy.state.pendingAction
+      : !!legacy.state.tasks.at(-1)?.attempts.at(-1)?.handover);
+    const action = binding?.action ?? ((sessionId: string, callId: string, name: string, args: Raw) =>
+      legacy.action(personality.role!, sessionId, callId, name, args));
     const runRoot = this.store.path(this.workflow.prefix);
     const agentDir = this.store.path(this.workflow.prefix, "pi-private", personality.id);
     await mkdir(agentDir, { recursive: true, mode: 0o700 });
@@ -178,15 +196,23 @@ export class PiAdapter {
         workflow.createWorkflowExtension(Type, personality.availableTools,
           async (callId: string, name: string, args: Raw) => {
             if (this.fatal) throw new Error("Run halted");
-            const result = await this.workflow.action(personality.role, sessionId, callId, name, args);
-            if (name === "update_goal") session.setActiveToolsByName([]);
-            return result;
-          }, this.workflow.state.configuration.subagentIds),
+            try {
+              const result = await action(sessionId, callId, name, args);
+              if (name === "update_goal") session.setActiveToolsByName([]);
+              return result;
+            } catch (error) {
+              if (this.workflow.requiresRecovery) {
+                this.fatal = true;
+                session.agent.abort();
+              }
+              throw error;
+            }
+          }, binding?.allowedAgents ?? legacy.state.configuration.subagentIds, !!binding),
         (pi: ExtensionAPI) => {
           pi.on("session_before_compact", (event) => {
             try {
               if (event.reason === "manual" || this.fatal || contextHandback || yielded() ||
-                  (personality.role === "subagent" && finalText(session.messages.at(-1))?.trim())) return { cancel: true };
+                  (!root && finalText(session.messages.at(-1))?.trim())) return { cancel: true };
               // Latch once so the reserve can be used for handoff, not repeated
               // compaction notifications. Never prompt recursively in this hook.
               settingsManager.setCompactionEnabled(false);
@@ -231,7 +257,7 @@ export class PiAdapter {
     // Add the seed to that first message batch so Pi persists it in order and
     // sends it as assistant history, not as a custom (user-role) message.
     const agentPrompt = session.agent.prompt.bind(session.agent);
-    let seedPending = personality.role === "orchestrator" || !!firstReply.trim();
+    let seedPending = root || !!firstReply.trim();
     session.agent.prompt = async (input, images?: ImageContent[]) => {
       if (seedPending && Array.isArray(input) && input.some((message) => message.role === "user")) {
         const seed: AgentMessage[] = [];
@@ -242,9 +268,9 @@ export class PiAdapter {
         };
         if (firstReply.trim()) seed.push({ ...metadata, role: "assistant", model: "firstReply",
           content: [{ type: "text", text: firstReply }], stopReason: "stop" });
-        if (personality.role === "orchestrator") {
+        if (root && personality.availableTools.includes("get_goal")) {
           const callId = identity("seed-goal");
-          const goal = await this.workflow.action("orchestrator", sessionId, callId, "get_goal", {});
+          const goal = await action(sessionId, callId, "get_goal", {});
           seed.push({ ...metadata, role: "assistant", model: "seeded-get-goal", stopReason: "toolUse",
             content: [{ type: "toolCall", id: callId, name: "get_goal", arguments: {} }] },
           { role: "toolResult", toolCallId: callId, toolName: "get_goal", isError: false,
@@ -295,8 +321,9 @@ export class PiAdapter {
         throw new Error(`Inference budget exhausted (${this.calls}/${this.maxCalls} calls)`);
       }
       this.calls++;
-      current = { schemaVersion: 1, id: identity("call"), runId: this.workflow.state.runId,
-        sessionId, personalityId: personality.id, revision: 1, startedAt: now(), endedAt: null,
+      current = { schemaVersion: binding ? 2 : 1, id: identity("call"), runId: this.workflow.state.runId,
+        sessionId, ...(binding ? { agentId: personality.id, agentInstanceId: binding.instanceId }
+          : { personalityId: personality.id }), revision: 1, startedAt: now(), endedAt: null,
         status: "started", provider: requested.provider, requestedModel: requested.id,
         actualModel: null, actualModelSource: null, providerResponseId: null,
         ...this.registry.reference(), providerUsage: null, reportedCost: null, normalizedUsage: null };
@@ -344,14 +371,14 @@ export class PiAdapter {
       prompt: async (prompt: string, deadline?: number) => {
         if (this.scripted) this.scripted.agent = personality.id;
         const timeout = deadline === undefined ? this.promptTimeoutMs : deadline - Date.now();
-        if (deadline !== undefined && timeout <= 0) throw new Error("Prompt deadline expired during orchestrator rotation");
+        if (deadline !== undefined && timeout <= 0) throw new Error("Prompt deadline expired during agent rotation");
         const timer = timeout > 0
           ? setTimeout(() => { this.fatal = true; session.agent.abort(); }, timeout)
           : undefined;
         try {
           await session.prompt(prompt);
           if (!this.fatal && finalAnswer.trim()) {
-            if (personality.role === "orchestrator") {
+            if (root) {
               // A text-only stop is not goal completion. Continue while active,
               // preserving the configured timer/inference budget and errors.
               while (!this.fatal && !contextHandback && !yielded() && finalText(session.messages.at(-1)) !== null) {

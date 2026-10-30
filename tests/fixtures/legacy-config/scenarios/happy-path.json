@@ -1,0 +1,15 @@
+{
+  "prompt": "Run the scripted Pi integration example: write hello.txt in the workspace, read and edit it, verify it with bash, and hand back the result.",
+  "responses": [
+    {"agent": "orchestrator", "text": "I will plan the scripted example.", "tool": "update_plan", "arguments": {"plan": [{"step": "Create and verify hello.txt, then review the handover.", "status": "in_progress"}]}},
+    {"agent": "orchestrator", "tool": "spawn_agent", "arguments": {"personality": "implementer", "model": "default", "title": "Scripted file round trip", "assignment": "Write hello.txt, read and edit it, verify the result with bash, then return your final handover.", "rationale": "Exercise real Pi tool dispatch and the shared workspace."}},
+    {"agent": "implementer", "text": "Creating the example file.", "tool": "write", "arguments": {"path": "hello.txt", "content": "Hello from scripted Pi.\n"}},
+    {"agent": "implementer", "tool": "read", "arguments": {"path": "hello.txt"}},
+    {"agent": "implementer", "tool": "edit", "arguments": {"path": "hello.txt", "oldText": "scripted Pi", "newText": "refAInery"}},
+    {"agent": "implementer", "tool": "bash", "arguments": {"command": "test \"$(cat hello.txt)\" = 'Hello from refAInery.' && printf 'Verified hello.txt\\n'"}},
+    {"agent": "implementer", "text": "## Goal\nExercise the scripted Pi workflow.\n## Progress\nWrote, read, edited and checked hello.txt.\n## Verification\nThe bash check passed.\n## Blockers\nNone.\n## Next Steps\nReview this scripted example. Model responses are scripted; tool execution is real."},
+    {"agent": "orchestrator", "tool": "update_plan", "arguments": {"explanation": "The file round trip was verified. This is a scripted integration example, not a model-quality evaluation.", "plan": [{"step": "Create and verify hello.txt, then review the handover.", "status": "completed"}]}},
+    {"agent": "orchestrator", "tool": "update_goal", "arguments": {"status": "complete"}},
+    {"agent": "orchestrator", "text": "Scripted Pi workflow completed with real file tools, a final-response handover, and native sessions."}
+  ]
+}

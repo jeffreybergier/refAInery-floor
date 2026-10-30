@@ -6,6 +6,14 @@ import { validateCheckpoint, validateRequest } from "./validation.ts";
 import { Journal, applyChanges, changes, digest, readJournal } from "./journal.ts";
 import { readSession, validatePublication, type SessionPublication } from "./sessions.ts";
 import { readRunMetadata } from "./run-metadata.ts";
+import { agentSessions, agentDocuments, type AgentCheckpoint } from "./agent-workflow.ts";
+import { validateAgentCheckpoint } from "./agent-validation.ts";
+
+export type RunCheckpoint = Checkpoint | AgentCheckpoint;
+export const runSessions = (state: RunCheckpoint) => state.schemaVersion === 3
+  ? agentSessions(state) : [...orchestratorSessions(state), ...state.tasks.flatMap(task => task.attempts)];
+export const runExecutions = (state: RunCheckpoint) => state.schemaVersion === 3
+  ? state.agents : [...state.orchestrator.turns, ...state.tasks.flatMap(task => task.attempts)];
 
 export type TranscriptState = { state: "not-due" | "pending" | "saved" | "failed"; path: string | null; error: string | null };
 export const notDue = (): TranscriptState => ({ state: "not-due", path: null, error: null });
@@ -47,10 +55,10 @@ export interface Checkpoint {
   pendingAction: { kind: "assign" | "finish"; outcome?: string; summary?: string } | null;
   failure: string | null; resultSummary: string | null;
 }
-export interface RequestRecord { schemaVersion: 1; id: string; prompt: string; receivedAt: string; source: "manual" }
+export interface RequestRecord { schemaVersion: 1; id: string; prompt: string; receivedAt: string; source: "manual"; rootAgent?: string }
 /** Historical single-session records remain valid without synthesizing history. */
 export const orchestratorSessions = (state: Checkpoint) => state.orchestrator.sessions ?? [state.orchestrator];
-const withoutConfiguration = ({ configuration: _, ...state }: Checkpoint) => state;
+const withoutConfiguration = ({ configuration: _, ...state }: RunCheckpoint) => state;
 const markdownPath = (path: string) => /^(plans|handovers)\/[a-zA-Z0-9_-]+\.md$/.test(path);
 
 export class Workflow {
@@ -286,8 +294,9 @@ export class Workflow {
   }
 }
 
-export async function enqueue(store: Store, prompt: string): Promise<RequestRecord> {
-  const request: RequestRecord = { schemaVersion: 1, id: requestIdentity(), prompt: requireText(prompt), receivedAt: now(), source: "manual" };
+export async function enqueue(store: Store, prompt: string, rootAgent?: string): Promise<RequestRecord> {
+  const request: RequestRecord = { schemaVersion: 1, id: requestIdentity(), prompt: requireText(prompt), receivedAt: now(), source: "manual",
+    ...(rootAgent === undefined ? {} : { rootAgent }) };
   validateRequest(request);
   await store.save(`requests/${request.id}.json`, request);
   return request;
@@ -311,7 +320,7 @@ export async function loadRun(store: Store, id: string) {
   const prefix = `runs/${id}`;
   const { entries, incomplete } = await readJournal(store, prefix);
   const configuration = JSON.parse(await safeRead(store.root, `${prefix}/config/frozen.json`));
-  let state: Checkpoint | undefined;
+  let state: RunCheckpoint | undefined;
   const history: { number: number; savedAt: string; phase: string; status: string; sequence: number }[] = [];
   const documents = new Map<string, string>(), sessions = new Map<string, SessionPublication>(), inferences = new Map<string, Inference>();
   let sandbox: unknown = null;
@@ -323,8 +332,10 @@ export async function loadRun(store: Store, id: string) {
       if (data.configurationHash !== digest(JSON.stringify(configuration))) throw new Error("Frozen configuration changed");
       const projection = applyChanges(state ? withoutConfiguration(state) : null, data.changes) as object;
       if (Object.hasOwn(projection, "configuration")) throw new Error("Configuration in checkpoint delta");
-      const next = { ...projection, configuration } as Checkpoint;
-      validateCheckpoint(next, state);
+      const next = { ...projection, configuration } as RunCheckpoint;
+      if (state && state.schemaVersion !== next.schemaVersion) throw new Error("Changed checkpoint version");
+      if (next.schemaVersion === 3) validateAgentCheckpoint(next, state as AgentCheckpoint | undefined);
+      else validateCheckpoint(next, state as Checkpoint | undefined);
       if (next.runId !== id || next.number !== history.length + 1) throw new Error("Invalid checkpoint chain");
       state = next;
       history.push({ number: next.number, savedAt: next.savedAt, phase: next.phase, status: next.status, sequence: entry.sequence });
@@ -339,17 +350,21 @@ export async function loadRun(store: Store, id: string) {
       sessions.set(data.path, data);
     } else if (entry.type === "inference") {
       const record = data as Inference, previous = inferences.get(record.id);
-      const identities = [...orchestratorSessions(state), ...state.tasks.flatMap(task => task.attempts)];
-      if (record.schemaVersion !== 1 || record.runId !== id || typeof record.id !== "string" || !/^call-[\w-]+$/.test(record.id) ||
+      const identities = runSessions(state);
+      const agent = state.schemaVersion === 3 ? state.agents.find(agent => agent.id === record.agentInstanceId) : null;
+      if ((state.schemaVersion === 3 ? record.schemaVersion !== 2 || !agent || agent.agent !== record.agentId ||
+            !agent.sessions.some(session => session.sessionId === record.sessionId) || record.personalityId !== undefined
+          : record.schemaVersion !== 1 || typeof record.personalityId !== "string" || !record.personalityId) ||
+          record.runId !== id || typeof record.id !== "string" || !/^call-[\w-]+$/.test(record.id) ||
           !identities.some(identity => identity.sessionId === record.sessionId) ||
-          [record.personalityId, record.provider, record.requestedModel].some(value => typeof value !== "string" || !value) ||
+          [record.provider, record.requestedModel].some(value => typeof value !== "string" || !value) ||
           [record.actualModel, record.actualModelSource, record.providerResponseId, record.registrySnapshotId].some(value => value !== null && typeof value !== "string") ||
           !["fresh", "stale", "unavailable"].includes(record.registryFreshness) ||
           (record.revision === 2 && !["stop", "length", "toolUse", "error", "aborted", "deferred"].includes(record.status)) ||
           ![1, 2].includes(record.revision) || record.revision !== (previous ? 2 : 1) || previous?.revision === 2 ||
           typeof record.sessionId !== "string" || typeof record.startedAt !== "string" || !Number.isFinite(Date.parse(record.startedAt)) ||
           (record.revision === 1 ? record.endedAt !== null || record.status !== "started" : !Number.isFinite(Date.parse(record.endedAt ?? ""))) ||
-          (previous && ["runId", "sessionId", "personalityId", "startedAt", "provider", "requestedModel", "registrySnapshotId", "registryFreshness"].some(key => data[key] !== (previous as unknown as Record<string, unknown>)[key]))) throw new Error("Invalid inference record");
+          (previous && ["schemaVersion", "runId", "sessionId", "personalityId", "agentId", "agentInstanceId", "startedAt", "provider", "requestedModel", "registrySnapshotId", "registryFreshness"].some(key => data[key] !== (previous as unknown as Record<string, unknown>)[key]))) throw new Error("Invalid inference record");
       inferences.set(record.id, record);
     } else if (entry.type === "sandbox") {
       if (sandbox !== null || execution !== null) throw new Error("Duplicate execution record");
@@ -364,11 +379,11 @@ export async function loadRun(store: Store, id: string) {
     }
   }
   if (!state) throw new Error("Missing committed checkpoint");
-  const referenced = new Set([state.plan, ...state.plans.map(p => p.path),
+  const referenced = new Set(state.schemaVersion === 3 ? agentDocuments(state) : [state.plan, ...state.plans.map(p => p.path),
     ...(state.orchestrator.sessions ?? []).map(session => session.handover),
     ...state.tasks.flatMap(t => t.attempts.map(a => a.handover))].filter((p): p is string => p !== null));
   for (const path of referenced) if (!documents.has(path)) throw new Error("Missing accepted document");
-  const identities = [...orchestratorSessions(state), ...state.tasks.flatMap(t => t.attempts)];
+  const identities = runSessions(state);
   for (const publication of sessions.values()) {
     if (!identities.some(s => s.sessionId === publication.sessionId && s.sessionPath === publication.path)) throw new Error("Unlinked session publication");
     await readSession(store, prefix, publication);
@@ -379,7 +394,7 @@ export async function loadRun(store: Store, id: string) {
   if (metadata.isArchived && (incomplete || metadata.journalHash !== entries.at(-1)!.hash ||
       state.status === "running" || identities.some(identity =>
         "endedAt" in identity && !identity.endedAt) ||
-      state.orchestrator.turns.some(turn => !turn.endedAt))) {
+      runExecutions(state).some(execution => !execution.endedAt))) {
     throw new Error("Archived run has active or changed history");
   }
   return { state, metadata, history, documents: [...referenced].map(path => ({ runId: id, path, kind: "markdown", text: documents.get(path)!, url: `/production/v1/documents/${id}/${path}` })),
@@ -400,6 +415,7 @@ export async function loadProduction(store: Store) {
     const request = requests.find(r => r.id === run.state.requestId);
     if (!request) throw new Error("Missing run request");
     if (run.state.goal && run.state.goal.objective !== request.prompt) throw new Error("Goal differs from original request");
+    if (run.state.schemaVersion === 3 && run.state.agents[0]?.agent !== request.rootAgent) throw new Error("Root agent differs from request");
     documents.push(...run.documents); inferences.push(...run.inferences);
     runs.push({ id, requestId: run.state.requestId, title: `Request ${run.state.requestId}`,
       checkpoints: [run.state], metadata: run.metadata, history: run.history, journal: run.journal,

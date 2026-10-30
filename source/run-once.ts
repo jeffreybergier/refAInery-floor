@@ -14,6 +14,7 @@ try {
   const { values } = parseArgs({ options: {
     "prompt-file": { type: "string" }, "prompt-stdin": { type: "boolean" },
     scenario: { type: "string", default: "happy-path" },
+    "root-agent": { type: "string" },
   } });
   const mode = environment();
   configureGitHubEnvironment(mode);
@@ -30,7 +31,7 @@ try {
   const result = await runOnce({ storage: storageRoot, config: configRoot, prompt,
     selectedModel: model.model, contextWindow: model.contextWindow,
     compactionReserveTokens: model.compactionReserveTokens, registryURL: scenario ? join(configRoot, model.registry) : model.registry,
-    apiKey, scenario, signal: controller.signal,
+    apiKey, scenario, rootAgent: values["root-agent"], signal: controller.signal,
     git: mode === "prod" ? { root: storageRepositoryRoot, environment: "prod" } : undefined,
     onProgress: (stage) => console.log(`refAInery ${mode}: ${stage}`) });
   console.log(JSON.stringify(result));

@@ -17,6 +17,11 @@
       "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
       "description": "Application-assigned stable request identity, unique within storage. Uniqueness is enforced by the storage writer, not this schema."
     },
+    "rootAgent": {
+      "type": "string", "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*(?![\\s\\S])",
+      "description": "Resolved config agent ID selected at intake; absent in historical requests."
+    },
     "prompt": {
       "type": "string",
       "minLength": 1,

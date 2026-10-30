@@ -1,0 +1,10 @@
+{
+  "data": [
+    {
+      "id": "scripted-workflow",
+      "context_length": 250000,
+      "supported_parameters": ["tools"],
+      "pricing": {"prompt": "0", "completion": "0"}
+    }
+  ]
+}
