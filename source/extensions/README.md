@@ -72,10 +72,12 @@ callback. This avoids runtime module resolution from the separate config repo.
   stores a rendered Markdown revision without ending the turn.
 - `spawn_agent` saves the next task and yields. Catalog agents use only `agent`,
   `title` (1–128 characters), and `task`. Models belong to agent definitions;
-  `allowedAgents` limits delegation choices. Legacy personality execution retains
+  `allowedAgents` limits delegation choices. The result is `{agentID, title}`,
+  echoing the exact supplied title alongside the new instance ID. Internal yield
+  signaling is unchanged. Legacy personality execution retains
   its personality/model/title/assignment/rationale arguments.
 
-The catalog tool protocol is `refainery-tools-v9`; legacy execution uses
+The catalog tool protocol is `refainery-tools-v10`; legacy execution uses
 `refainery-tools-v7`. `create_goal` is not exposed; intake
 creates the goal. Workers use ordinary final responses, not `finish_task`.
 The harness records their stop reason as `final-response` or `context-limit`.

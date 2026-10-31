@@ -31,7 +31,7 @@
             "compactionReserveTokens": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
           }
         }},
-        "sdkVersion": {"const": "1.4.0"}, "toolCatalogVersion": {"enum": ["refainery-tools-v8", "refainery-tools-v9"]}
+        "sdkVersion": {"const": "1.4.0"}, "toolCatalogVersion": {"enum": ["refainery-tools-v8", "refainery-tools-v9", "refainery-tools-v10"]}
       }
     },
     "goal": {"$ref": "legacy#/properties/goal"},

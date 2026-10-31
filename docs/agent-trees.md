@@ -71,7 +71,8 @@ budgets are disabled; configuration and instructions should avoid pointless work
 characters), and `task` (nonblank full instructions). It has no model override or
 separate rationale. The backend stores `task` as the instance's `assignment` to
 preserve the existing storage/context representation. The immediate result is
-`{saved: true, childId, yield: true}`; the child's final response arrives later.
+`{agentID, title}`: the new instance ID and the exact supplied title. The child's
+final response arrives later; internal handoff signaling is not part of this payload.
 
 A successful `spawn_agent` call yields to the harness. Its intent and parent
 session are durable before child dispatch. After the child returns a nonempty
@@ -133,7 +134,7 @@ a live context rollover is not a crash-resume feature.
 - `source/backend/pi.ts`: shared native Pi integration, with an instance binding.
 - `source/extensions/workflow.ts`: schemas and Pi-facing workflow tools.
 
-New catalog execution uses tool protocol v9 and storage v3. Historical v8
+New catalog execution uses tool protocol v10 and storage v3. Historical v8/v9
 checkpoints remain readable; their frozen tool schemas and records are unchanged. Configurations without `agents.json` retain the previous v1
 personality/v7 execution path; their `personality` argument, schemas and authored
 prompts remain unchanged. Historical readers are retained, but no existing run

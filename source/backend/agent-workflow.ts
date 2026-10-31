@@ -205,7 +205,7 @@ export class AgentWorkflow {
       agent.status = "waiting";
       this.state.pendingAction = { kind: "assign", parentId: id, childId };
       this.state.phase = "dispatching";
-      result = { saved: true, childId, yield: true };
+      result = { agentID: childId, title };
     } else if (name === "update_goal") {
       if (agent.parentId !== null || Object.keys(args).length !== 1 ||
           !["complete", "blocked", "paused"].includes(String(args.status))) throw new Error("Only the root can update the goal");

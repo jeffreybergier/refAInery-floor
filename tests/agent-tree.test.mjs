@@ -92,6 +92,12 @@ test('nested delegation persists an ordered tree, scoped plans, parent reviews a
     const userText = native.filter(entry => entry.message?.role === 'user').map(entry => JSON.stringify(entry.message.content)).join('\n');
     if (agent.agent === 'implementer') assert.match(userText, /Verification evidence/);
     if (agent.agent === 'coordinator') assert.match(userText, /Implementation and tests complete/);
+    for (const entry of native.filter(entry => entry.message?.role === 'toolResult' && entry.message.toolName === 'spawn_agent')) {
+      const result = JSON.parse(entry.message.content[0].text);
+      const child = state.agents.find(child => child.parentId === agent.id);
+      assert.deepEqual(result, { agentID: child.id, title: child.title });
+      assert.deepEqual(entry.message.details, result);
+    }
     const tools = native.filter(entry => entry.message?.role === 'system').flatMap(entry => entry.message.toolsAdded ?? []).map(tool => tool.name);
     assert.equal(tools.includes('update_goal'), agent.parentId === null);
   }
@@ -202,8 +208,10 @@ test('backend enforces frozen permissions, active identity, root authority and i
     await assert.rejects(flow.action('agent-001', 'session-root', 'bad', 'spawn_agent', { ...action, ...extra }));
     assert.equal(flow.state.agents.length, 1);
   }
-  action.title = '😀'.repeat(128);
+  action.title = ' ' + '😀'.repeat(126) + ' ';
   const result = await flow.action('agent-001', 'session-root', 'spawn', 'spawn_agent', action);
+  assert.deepEqual(result, { agentID: 'agent-002', title: action.title });
+  assert.deepEqual(flow.state.receipts['session-root:spawn'].result, result);
   assert.deepEqual(await flow.action('agent-001', 'session-root', 'spawn', 'spawn_agent', action), result);
   assert.equal(flow.state.agents.length, 2);
   await assert.rejects(flow.action('agent-001', 'session-root', 'spawn', 'spawn_agent', { ...action, title: 'Other' }), /identity reused/);

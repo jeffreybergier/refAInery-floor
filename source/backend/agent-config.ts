@@ -77,5 +77,5 @@ export async function loadAgentConfiguration(root: string): Promise<AgentConfigu
     extensions.push({ name, code, sha256: createHash("sha256").update(code).digest("hex") });
   }
   return { schemaVersion: 2, rootAgent: manifest.rootAgent, agents, runtime, skills,
-    extensions, sdkVersion: "1.4.0", toolCatalogVersion: "refainery-tools-v9" };
+    extensions, sdkVersion: "1.4.0", toolCatalogVersion: "refainery-tools-v10" };
 }

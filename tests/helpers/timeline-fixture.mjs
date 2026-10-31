@@ -17,7 +17,7 @@ const config = () => ({ schemaVersion: 2, id: identity('config'), rootAgent: 'or
     allowedAgents: ['orchestrator', 'implementer', 'tester', 'specialist'], allowedSkills: [],
     prompts: { firstPrompt: '', firstReply: '', finalAnswer: '', childReview: '' },
   })), skills: [], extensions: [], runtime: { schemaVersion: 1, maxInferenceCalls: 0, promptTimeoutMs: 0 },
-  sdkVersion: '1.4.0', toolCatalogVersion: 'refainery-tools-v9',
+  sdkVersion: '1.4.0', toolCatalogVersion: 'refainery-tools-v10',
   models: [{ id: 'default', provider: 'faux', modelId: 'offline-ui-fixture', contextWindow: 250000 }] });
 
 /** Writes real validated workflow journals and native Pi JSONL, not API mocks.
@@ -153,7 +153,7 @@ export async function timelineFixture(root, { interrupted = false, padding = 0 }
     const result = await action(parentId, 'spawn_agent', { agent: definition, title: `Depth ${depth} verification`,
       task: 'Synthetic nested delegation.' });
     await flow.dispatch();
-    const id = result.childId;
+    const id = result.agentID;
     const child = await start(id);
     child.appendMessage(assistant(`Depth ${depth}: same neutral palette, distinct instance label.`));
     await flow.flushSessions();
@@ -175,7 +175,7 @@ export async function timelineFixture(root, { interrupted = false, padding = 0 }
   // A second invocation of an existing definition is a different instance.
   const sibling = await action(rootId, 'spawn_agent', { agent: 'tester', title: 'Independent final review',
     task: 'Verify the synthetic gallery.' });
-  await flow.dispatch(); await start(sibling.childId); await finish(sibling.childId, 'Independent review passed.');
+  await flow.dispatch(); await start(sibling.agentID); await finish(sibling.agentID, 'Independent review passed.');
   await action(rootId, 'update_goal', { status: 'complete' });
   await finish(rootId, 'Synthetic gallery complete. No tools, model calls or live services were executed.');
   return { store, flow, request };
