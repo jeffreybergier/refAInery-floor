@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Type } from '@earendil-works/pi-ai';
 import { Ajv2020 } from 'ajv/dist/2020.js';
-import { loadConfiguration } from '../source/backend/config.ts';
 import disabled, { createWorkflowExtension } from '../source/extensions/workflow.ts';
 
 const names = ['get_goal', 'update_goal', 'spawn_agent'];
@@ -12,15 +11,12 @@ function register(allowed = names, host = async () => ({ saved: true }), ids = [
   return tools;
 }
 
-test('personalities expose only their goal and delegation tools', async () => {
-  const config = await loadConfiguration(new URL('./fixtures/legacy-config/', import.meta.url).pathname);
-  for (const agent of config.personalities) {
-    const tools = register(agent.availableTools, undefined, config.subagentIds);
-    assert.deepEqual(tools.map(t => t.name), agent.role === 'subagent' ? ['get_goal'] : names);
-    if (agent.role === 'orchestrator') {
-      const selection = tools.find(t => t.name === 'spawn_agent').parameters.properties.personality;
-      assert.deepEqual(selection.anyOf.map(item => item.const), ['implementer', 'tester']);
-    }
+test('agents expose only configured workflow tools and delegation choices', () => {
+  for (const available of [['get_goal'], names]) {
+    const tools = register(available, undefined, ['implementer', 'tester']);
+    assert.deepEqual(tools.map(t => t.name), available);
+    const spawn = tools.find(t => t.name === 'spawn_agent');
+    if (spawn) assert.deepEqual(spawn.parameters.properties.agent.anyOf.map(item => item.const), ['implementer', 'tester']);
     assert.ok(tools.every(t => t.executionMode === 'sequential'));
   }
 });
@@ -47,13 +43,13 @@ test('goal schemas reject old completion arguments and retired tools stay absent
   assert(!update({ status: 'complete', summary: 'Not part of the API' }));
   assert.equal(register(['update_plan', 'finish_task', 'finish_request', 'create_goal', 'spawn_subagent']).length, 0);
   const retired = [];
-  createWorkflowExtension(Type, ['update_plan'], async () => ({}), ['tester'], true)({ registerTool: tool => retired.push(tool) });
+  createWorkflowExtension(Type, ['update_plan'], async () => ({}), ['tester'])({ registerTool: tool => retired.push(tool) });
   assert.deepEqual(retired, []);
 });
 
 test('catalog spawn accepts only an allowed agent, a 128-character title and a task', () => {
   const tools = [];
-  createWorkflowExtension(Type, names, async () => ({}), ['tester'], true)({ registerTool: tool => tools.push(tool) });
+  createWorkflowExtension(Type, names, async () => ({}), ['tester'])({ registerTool: tool => tools.push(tool) });
   const tool = tools.find(tool => tool.name === 'spawn_agent');
   const validate = new Ajv2020({ strict: true }).compile(tool.parameters);
   assert.deepEqual(Object.keys(tool.parameters.properties), ['agent', 'title', 'task']);

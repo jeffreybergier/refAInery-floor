@@ -46,6 +46,20 @@ async function records(options) {
   return { result, store, run: await loadRun(store, result.runId), data: await loadProduction(store) };
 }
 
+test('missing catalogs and v1 personality configs never fall back to implicit roles', async t => {
+  const { config, options, storage } = await setup(t);
+  await rm(join(config, 'agents.json'));
+  await json(join(config, 'agents/orchestrator.json'), {
+    schemaVersion: 1, id: 'orchestrator', name: 'Old role', role: 'orchestrator',
+  });
+  await json(join(config, 'subagents.json'), { schemaVersion: 1, allowed: ['worker'] });
+  await assert.rejects(loadAgentConfiguration(config), /Configuration error.*agents.json/);
+  await assert.rejects(runOnce(options), /Configuration error.*agents.json/);
+  const data = await loadProduction(new Store(storage));
+  assert.deepEqual(data.requests, []); assert.deepEqual(data.runs, []);
+  await assert.rejects(readFile(join(storage, '.writer-lock/owner.json')), { code: 'ENOENT' });
+});
+
 test('catalog defines every agent, tools and delegation without reserved roles', async t => {
   const { config } = await setup(t);
   const value = await loadAgentConfiguration(config);

@@ -5,7 +5,6 @@ import { createHash } from "node:crypto";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { safeRead } from "./storage.ts";
 import { loadSkills } from "./skills.ts";
-import { systemPrompt } from "../agents/shared.ts";
 import { emptyPrompts, lifecycleNames, validateLifecycleTools, type LifecyclePrompts } from "./lifecycle-tools.ts";
 
 interface AgentFields {
@@ -32,10 +31,6 @@ export interface AgentConfiguration {
   sdkVersion: string; toolCatalogVersion: string;
 }
 export class AgentConfigurationError extends Error {}
-export async function hasAgentCatalog(root: string) {
-  try { await lstat(join(root, "agents.json")); return true; }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
-}
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 
 /** Resolve a single explicit parent. Strings/arrays replace; prompt members merge.
@@ -97,6 +92,9 @@ async function load(root: string): Promise<AgentConfiguration> {
   const validateAgent = await compile("agent");
   const resolve = inheritedResolver(root, validateAgent);
   const skills = await loadSkills(root);
+  // Preserve v2 catalog guidance as JSON data, not executable role defaults.
+  const shared = version === 2 ? JSON.parse(await readFile(
+    new URL("../../config/catalog-v2.json", import.meta.url), "utf8")).instructions : "";
   const agents: AgentDefinition[] = [];
   for (const id of manifest.agents) {
     let agent: AgentDefinition;
@@ -109,7 +107,7 @@ async function load(root: string): Promise<AgentConfiguration> {
       if (!validateAgent(value) || value.id !== id) throw new Error(`Invalid agent: ${id}`);
       agent = { ...value, availableTools: [...new Set([...value.availableTools, "skill_list", "skill_read"])],
         allowedAgents: value.allowedAgents ?? [], allowedSkills: value.allowedSkills ?? [],
-        instructions: systemPrompt(value.instructions),
+        instructions: [value.instructions, shared].join("\n\n"),
         prompts: { firstPrompt: "", firstReply: "", finalAnswer: "", childReview: "", ...value.prompts } };
     }
     if (agent.availableTools.some(tool => !agentTools.includes(tool)) ||

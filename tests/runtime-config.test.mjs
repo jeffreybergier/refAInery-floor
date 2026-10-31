@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadConfiguration } from '../source/backend/config.ts';
+import { loadAgentConfiguration as loadConfiguration } from '../source/backend/agent-config.ts';
+import { writeCatalog } from './helpers/catalog.mjs';
 
 async function root(t) {
   const path = await mkdtemp(join(tmpdir(), 'refainery-runtime-'));
   t.after(() => rm(path, { recursive: true, force: true }));
+  await writeCatalog(path);
   return path;
 }
 
@@ -62,7 +64,7 @@ for (const value of [
 test('malformed runtime JSON does not fall back to unlimited', async t => {
   const path = await root(t);
   await writeFile(join(path, 'runtime.json'), '{');
-  await assert.rejects(loadConfiguration(path), SyntaxError);
+  await assert.rejects(loadConfiguration(path), /Configuration error/);
 });
 
 test('dangling runtime symlink does not fall back to unlimited', async t => {

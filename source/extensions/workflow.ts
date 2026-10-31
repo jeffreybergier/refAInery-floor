@@ -21,7 +21,7 @@ type Host = (callId: string, name: Action, args: Record<string, unknown>) => Pro
  */
 export function createWorkflowExtension(
   Type: typeof SchemaType, availableTools: readonly string[], host: Host,
-  subagentIds: readonly string[] = ["worker"], agentCatalog = false,
+  allowedAgents: readonly string[] = [],
 ): (pi: ExtensionAPI) => void {
   const text = () => Type.String({ minLength: 1, maxLength: 65536 });
   const definitions = [
@@ -32,11 +32,9 @@ export function createWorkflowExtension(
         Type.Literal("complete"), Type.Literal("blocked"), Type.Literal("paused"),
       ]) }, { additionalProperties: false }) },
     { name: "spawn_agent", description: workflowText.spawn_agent,
-      parameters: Type.Object({ [agentCatalog ? "agent" : "personality"]: subagentIds.length
-        ? Type.Union(subagentIds.map((id) => Type.Literal(id))) : Type.Never(),
-        ...(agentCatalog
-          ? { title: Type.String({ minLength: 1, maxLength: 128 }), task: text() }
-          : { model: Type.Literal("default"), title: text(), assignment: text(), rationale: text() }),
+      parameters: Type.Object({ agent: allowedAgents.length
+        ? Type.Union(allowedAgents.map((id) => Type.Literal(id))) : Type.Never(),
+        title: Type.String({ minLength: 1, maxLength: 128 }), task: text(),
       }, { additionalProperties: false }) },
   ] as const;
   return (pi) => {

@@ -28,7 +28,7 @@ export function lifecycleTools(cwd: string, host: Parameters<typeof createWorkfl
   // Our extension executors do not use UI or session context. Capture the same
   // definitions registered with Pi, rather than duplicating schemas/operations.
   const capture = { registerTool: (tool: any) => tools.set(tool.name, tool) } as unknown as ExtensionAPI;
-  factories.workflow(Type, ["get_goal", "update_goal", "spawn_agent"], host, [], true)(capture);
+  factories.workflow(Type, ["get_goal", "update_goal", "spawn_agent"], host, [])(capture);
   factories.skills(Type, skills, allowedSkills)(capture);
   return tools;
 }

@@ -59,23 +59,23 @@ unverified; the deterministic first milestone deliberately avoids web calls.
 
 ## Workflow tools
 
-`workflow.ts` exports `createWorkflowExtension(Type, availableTools, host)`.
+`workflow.ts` exports `createWorkflowExtension(Type, availableTools, host, allowedAgents)`.
 The backend injects TypeBox from its pinned Pi SDK and a caller-bound persistence
 callback. This avoids runtime module resolution from the separate config repo.
 
-- `get_goal({})` reads the immutable objective and current status; both roles have it.
+- `get_goal({})` reads the immutable objective and current status when granted.
 - `update_goal({status})` accepts `complete`, `blocked`, or `paused`, only from
-  the orchestrator. After persistence it allows a final customer response, not
+  the root instance. After persistence it allows a final customer response, not
   further tools. This is not an independent correctness check.
 - `spawn_agent` saves the next task and yields. Catalog agents use only `agent`,
   `title` (1–128 characters), and `task`. Models belong to agent definitions;
   `allowedAgents` limits delegation choices. The result is `{agentID, title}`,
   echoing the exact supplied title alongside the new instance ID. Internal yield
-  signaling is unchanged. Legacy personality execution retains
-  its personality/model/title/assignment/rationale arguments.
+  signaling is unchanged. Retired personality/model/assignment/rationale
+  arguments are rejected; there is no two-role execution path.
 
-Inherited catalog execution uses `refainery-tools-v12`. Legacy v2 catalogs and
-personalities retain `refainery-tools-v11`. Configured lifecycle injections use
+Inherited catalog execution uses `refainery-tools-v12`. V2 JSON catalogs retain
+`refainery-tools-v11`; old personality runs are read-only history. Configured lifecycle injections use
 the same tool schemas/executors with `{}`, independently of model permissions;
 see `schemas/config/v3/README.md`.
 `update_plan` is removed, including its active bookkeeping; old records remain readable. `create_goal` is not exposed; intake

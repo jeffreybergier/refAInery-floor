@@ -3,27 +3,19 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadConfiguration } from '../source/backend/config.ts';
+import { testConfiguration, testWorkflow, boundAgent } from './helpers/catalog.mjs';
+import { agentProtocol } from '../source/backend/agent-prompts.ts';
 import { PiAdapter } from '../source/backend/pi.ts';
 import { Store } from '../source/backend/storage.ts';
-import { Workflow, enqueue, notDue, loadRun } from '../source/backend/workflow.ts';
+import { loadRun } from '../source/backend/workflow.ts';
 import { readSession } from '../source/backend/sessions.ts';
 
 async function setup(t, role = 'orchestrator', limits = { contextWindow: 300000 }) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-model-limits-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const store = new Store(root), config = await loadConfiguration(root);
-  const personality = config.personalities.find(p => p.role === role);
-  personality.resolvedPrompts = { ...config.agentText[role], firstReply: '', finalAnswer: '' };
-  const flow = new Workflow(store, await enqueue(store, 'Output-limit regression'), {
-    ...config, id: 'config-test',
-    models: [{ id: 'default', provider: 'openrouter', modelId: 'test', ...limits }],
-    orchestratorModel: 'default',
-  });
-  await flow.save();
-  for (const extension of config.extensions) {
-    await store.document(`${flow.prefix}/config/extensions/${extension.name}.ts`, extension.code);
-  }
+  const store = new Store(root), config = await testConfiguration(root);
+  const personality = config.agents.find(p => p.id === (role === 'orchestrator' ? role : 'worker'));
+  const flow = await testWorkflow(store, config, 'Output-limit regression', 'test', limits);
   const workspace = store.path(flow.prefix, 'workspace');
   await mkdir(workspace, { recursive: true });
   const registry = {
@@ -32,12 +24,7 @@ async function setup(t, role = 'orchestrator', limits = { contextWindow: 300000 
   };
   const adapter = new PiAdapter(store, flow, registry, 'test', 'offline-test-key', workspace);
   await adapter.initialize();
-  const agent = await adapter.create(personality);
-  if (role === 'orchestrator') {
-    flow.state.orchestrator.sessionId = agent.sessionId;
-    flow.state.orchestrator.sessionPath = agent.path;
-    await flow.save();
-  }
+  const agent = await boundAgent(adapter, flow, personality, role === 'orchestrator');
   t.after(() => agent.session.dispose());
   return { agent, flow, store, config };
 }
@@ -96,7 +83,6 @@ for (const role of ['orchestrator', 'subagent']) {
 
 test('long tool arguments survive the real provider adapter and reach the workflow intact', async t => {
   const { agent, flow } = await setup(t);
-  await flow.beginTurn();
   const markdown = '# Large assignment\n' + 'Detailed implementation instructions. '.repeat(1000);
   const original = agent.session.agent.streamFunction;
   let calls = 0;
@@ -106,31 +92,17 @@ test('long tool arguments survive the real provider adapter and reach the workfl
       const payload = JSON.parse(init.body);
       assert.equal('max_tokens' in payload || 'max_completion_tokens' in payload, false);
       if (calls++ === 0) return completion({ role: 'assistant', tool_calls: [{ index: 0,
-        id: 'large-task', type: 'function', function: { name: 'spawn_agent', arguments: JSON.stringify({ personality: 'worker', model: 'default', title: 'Large task', assignment: markdown, rationale: 'Test intact arguments' }) } }] }, 'tool_calls');
+        id: 'large-task', type: 'function', function: { name: 'spawn_agent', arguments: JSON.stringify({ agent: 'worker', title: 'Large task', task: markdown }) } }] }, 'tool_calls');
       return completion({ role: 'assistant', content: 'Task saved.' });
     },
   });
   await agent.prompt('Delegate the task.');
   assert.equal(calls, 1);
-  assert.equal(flow.state.tasks[0].assignment, markdown);
+  assert.equal(flow.state.agents[1].assignment, markdown);
 });
 
 async function startWorker(flow, agent) {
-  flow.state.orchestrator.sessionId = 'orchestrator-probe';
-  flow.state.orchestrator.sessionPath = 'sessions/orchestrator.jsonl';
-  await flow.save();
-  await flow.beginTurn();
-  await flow.action('orchestrator', 'orchestrator-probe', 'assignment', 'spawn_agent', {
-    personality: 'worker', model: 'default', title: 'Context test', assignment: 'Do useful work', rationale: 'Test handoff',
-  });
-  await flow.endTurn();
-  const task = flow.state.tasks.at(-1);
-  task.attempts.push({ id: `${task.id}-attempt-001`, title: task.title, number: 1, model: 'default', personality: 'worker',
-    sessionId: agent.sessionId, sessionPath: agent.path, status: 'running', startedAt: new Date().toISOString(), endedAt: null,
-    handover: null, transcript: notDue(), stopReason: null, review: 'not-submitted', reviewedAt: null, retryReason: null });
-  flow.state.pendingAction = null;
-  flow.state.phase = 'executing';
-  await flow.save();
+  assert.equal(flow.state.agents[1].sessions[0].sessionId, agent.sessionId);
 }
 const nearLimitUsage = { prompt_tokens: 27000, completion_tokens: 2000, total_tokens: 29000 };
 const usefulWork = 'Useful work progress. '.repeat(4500);
@@ -155,25 +127,25 @@ for (const initialStop of ['tool_calls']) {
         assert.equal(requests.length, 2, 'no compaction/repeated handoff inference');
         assert.deepEqual((payload.tools ?? []).map(tool => tool.function.name), []);
         assert(payload.messages.some(message => ['developer', 'system'].includes(message.role)
-          && JSON.stringify(message.content).includes('You have filled your context window.')));
+          && JSON.stringify(message.content).includes('Your conversation is near its context limit.')));
         return completion({ role: 'assistant', content: handover }, 'stop', nearLimitUsage);
       },
     });
     const reply = await agent.prompt('Work until a handoff is needed.');
-    await flow.handback(agent.sessionId, reply.text, reply.stopReason);
+    await flow.settle(flow.state.activeAgentId, reply.text, reply.stopReason);
     assert.equal(requests.length, 2);
-    const attempt = flow.state.tasks[0].attempts[0];
+    const attempt = flow.state.agents[1].sessions[0];
     assert.equal(attempt.stopReason, 'context-limit');
     assert.equal(flow.readDocument(attempt.handover), handover);
     const entries = agent.session.sessionManager.getEntries();
     assert.equal(entries.filter(e => e.type === 'custom' && e.customType === 'refainery-context-handback').length, 1);
     assert.equal(entries.filter(e => e.type === 'message' && e.message.role === 'system'
-      && e.message.content === config.agentText.subagent.contextHandback).length, 1);
+      && e.message.content === agentProtocol.contextHandback).length, 1);
     assert.equal(entries.some(e => ['compaction', 'context_edit'].includes(e.type)), false);
     const reloaded = await loadRun(store, flow.state.runId);
     const publication = reloaded.sessions.find(s => s.sessionId === agent.sessionId);
     const native = await readSession(store, flow.prefix, publication);
-    assert(native.entries.some(e => e.type === 'message' && e.message.content === config.agentText.subagent.contextHandback));
+    assert(native.entries.some(e => e.type === 'message' && e.message.content === agentProtocol.contextHandback));
   });
 }
 
@@ -192,8 +164,8 @@ test('Pi handoff also works below the old 250K requirement and its default retai
     },
   });
   const reply = await agent.prompt('Work.');
-  await flow.handback(agent.sessionId, reply.text, reply.stopReason);
-  assert.equal(flow.state.tasks[0].attempts[0].stopReason, 'context-limit');
+  await flow.settle(flow.state.activeAgentId, reply.text, reply.stopReason);
+  assert.equal(flow.state.agents[1].sessions[0].stopReason, 'context-limit');
   assert.equal(agent.session.sessionManager.getEntries().filter(e => e.customType === 'refainery-context-handback').length, 1);
 });
 
@@ -212,7 +184,7 @@ test('cancellation during the handoff does not retry or manufacture an accepted 
   });
   await assert.rejects(agent.prompt('Work.'), /Pi turn did not finish successfully/);
   assert.equal(calls, 2);
-  assert.equal(flow.state.tasks[0].attempts[0].handover, null);
+  assert.equal(flow.state.agents[1].sessions[0].handover, null);
   const entries = agent.session.sessionManager.getEntries();
   assert.equal(entries.filter(e => e.customType === 'refainery-context-handback').length, 1);
   assert.equal(entries.some(e => ['compaction', 'context_edit'].includes(e.type)), false);
@@ -233,9 +205,9 @@ test('handoff mode rejects tool calls without reissuing the reminder', async t =
     },
   });
   const reply = await agent.prompt('Work.');
-  await flow.handback(agent.sessionId, reply.text, reply.stopReason);
+  await flow.settle(flow.state.activeAgentId, reply.text, reply.stopReason);
   assert.equal(calls, 3);
-  assert.equal(flow.state.tasks[0].attempts[0].stopReason, 'context-limit');
+  assert.equal(flow.state.agents[1].sessions[0].stopReason, 'context-limit');
   const entries = agent.session.sessionManager.getEntries();
   assert.equal(entries.filter(e => e.customType === 'refainery-context-handback').length, 1);
   assert.equal(entries.some(e => e.type === 'compaction'), false);
@@ -253,8 +225,8 @@ test('a clean final handover is not followed by another threshold reminder', asy
     },
   });
   const reply = await agent.prompt('Work.');
-  await flow.handback(agent.sessionId, reply.text, reply.stopReason);
-  assert.equal(flow.state.tasks[0].attempts[0].stopReason, 'final-response');
+  await flow.settle(flow.state.activeAgentId, reply.text, reply.stopReason);
+  assert.equal(flow.state.agents[1].sessions[0].stopReason, 'final-response');
   assert.equal(agent.session.sessionManager.getEntries().some(e => e.type === 'compaction' || e.customType === 'refainery-context-handback'), false);
 });
 
@@ -269,7 +241,7 @@ test('orchestrator threshold produces one tool-free handover without changing th
       assert.equal(calls, 2);
       assert.deepEqual(payload.tools ?? [], []);
       assert(payload.messages.some(m => ['system', 'developer'].includes(m.role) &&
-        JSON.stringify(m.content).includes('fresh orchestrator session')));
+        JSON.stringify(m.content).includes('A fresh conversation')));
       return completion({ role: 'assistant', content: 'Preserve the plan; verify the outstanding build.' }, 'stop', nearLimitUsage);
     },
   });
@@ -280,7 +252,7 @@ test('orchestrator threshold produces one tool-free handover without changing th
   assert.equal(flow.state.pendingAction, null);
   const entries = agent.session.sessionManager.getEntries();
   assert.equal(entries.filter(e => e.customType === 'refainery-context-handback').length, 1);
-  assert(entries.some(e => e.message?.content === config.agentText.orchestrator.contextHandback));
+  assert(entries.some(e => e.message?.content === agentProtocol.contextHandback));
   assert.equal(entries.some(e => ['compaction', 'context_edit'].includes(e.type)), false);
 });
 

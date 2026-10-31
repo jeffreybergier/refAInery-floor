@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { Store, now, identity, requestIdentity, localIdentity, numbered, requireText, readJSON, names, safeRead } from "./storage.ts";
-import type { Configuration } from "./config.ts";
+import type { LegacyConfiguration } from "./legacy-config.ts";
 import type { Inference } from "./pi.ts";
 import { validateCheckpoint, validateRequest } from "./validation.ts";
 import { Journal, applyChanges, changes, digest, readJournal } from "./journal.ts";
@@ -43,7 +43,7 @@ export interface OrchestratorTurn extends Execution {
 export interface Checkpoint {
   schemaVersion: 2; runId: string; requestId: string; number: number; savedAt: string;
   status: string; phase: string; startedAt: string; endedAt: string | null;
-  configuration: Configuration & { id: string; models: { id: string; provider: string; modelId: string; contextWindow: number; compactionReserveTokens?: number }[]; orchestratorModel: string };
+  configuration: LegacyConfiguration & { id: string; models: { id: string; provider: string; modelId: string; contextWindow: number; compactionReserveTokens?: number }[]; orchestratorModel: string };
   /** Absent only in historical runs predating the goal protocol. */
   goal?: Goal;
   /** Read-only pre-v11 plan history. New runs omit these fields. */

@@ -3,15 +3,13 @@ import { RequestDispatcher, listenForActivation } from "./backend/web-dispatch.t
 import { createAppServer } from "./server.ts";
 import { Store, readJSON } from "./backend/storage.ts";
 import { Registry } from "./backend/registry.ts";
-import { loadConfiguration } from "./backend/config.ts";
-import { hasAgentCatalog, loadAgentConfiguration } from "./backend/agent-config.ts";
+import { loadAgentConfiguration } from "./backend/agent-config.ts";
 import { configRoot, storageRoot, environment, modelConfiguration } from "./environment.ts";
 
 async function main() {
   const mode = environment();
-  // Fail before registry work or opening the server; old config stays supported.
-  if (await hasAgentCatalog(configRoot)) await loadAgentConfiguration(configRoot);
-  else await loadConfiguration(configRoot);
+  // Require a catalog before registry work or opening the server.
+  await loadAgentConfiguration(configRoot);
   const model = await modelConfiguration();
   const store = new Store(storageRoot);
   const registry = mode === "test"

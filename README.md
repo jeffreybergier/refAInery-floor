@@ -310,8 +310,12 @@ workspaces, activation credentials and arbitrary files are not web routes.
 
 New catalog runs use [storage v3](schemas/storage/v3/README.md): one workflow
 journal, one frozen configuration, and native Pi JSONL per conversation. No
-storage migration is required. Older two-role configuration and v2 readers remain
-as compatibility paths, with regression fixtures isolated under
-`tests/fixtures/legacy-config/`; they do not define the catalog runtime.
+storage migration is required. Historical two-role runs remain readable, but
+v1 personality configuration and two-role execution are retired. Boot and intake
+require an `agents.json` catalog; missing catalogs never fall back to implicit
+roles. Both v2 and v3 JSON catalogs use the same generic runtime. V2 shared
+guidance lives in `config/catalog-v2.json`; v3 guidance comes solely from its
+resolved definitions. Generic prompt assembly lives in
+`source/backend/agent-prompts.ts`, not a second set of TypeScript agent configs.
 The existing [supervised milestone](docs/supervised-milestone.md) and
 [storage v2](schemas/storage/v2/README.md) documents describe that older protocol.

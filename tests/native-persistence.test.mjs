@@ -4,9 +4,9 @@ import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fauxAssistantMessage, fauxText, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
-import { loadConfiguration } from '../source/backend/config.ts';
+import { testConfiguration, testWorkflow, boundAgent } from './helpers/catalog.mjs';
 import { Store } from '../source/backend/storage.ts';
-import { Workflow, enqueue, loadRun } from '../source/backend/workflow.ts';
+import { loadRun } from '../source/backend/workflow.ts';
 import { PiAdapter } from '../source/backend/pi.ts';
 import { readSession } from '../source/backend/sessions.ts';
 import { readJournal } from '../source/backend/journal.ts';
@@ -14,13 +14,8 @@ import { readJournal } from '../source/backend/journal.ts';
 async function setup(t) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-native-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const config = await loadConfiguration(root), store = new Store(root);
-  config.agentText.orchestrator.firstReply = ''; config.agentText.orchestrator.finalAnswer = '';
-  const flow = new Workflow(store, await enqueue(store, 'Offline live persistence'), {
-    ...config, id: 'config-live', models: [{ id: 'default', provider: 'faux', modelId: 'probe', contextWindow: 250000 }], orchestratorModel: 'default',
-  });
-  await flow.save();
-  for (const extension of config.extensions) await store.document(`${flow.prefix}/config/extensions/${extension.name}.ts`, extension.code);
+  const config = await testConfiguration(root), store = new Store(root);
+  const flow = await testWorkflow(store, config, 'Offline live persistence', 'probe');
   const workspace = store.path('workspaces', flow.state.requestId); await mkdir(workspace, { recursive: true });
   let modelCalls = 0;
   const responses = [
@@ -31,10 +26,8 @@ async function setup(t) {
   const registry = { current: { models: [{ id: 'probe', context_length: 250000, supported_parameters: ['tools'] }] }, reference: () => ({ registrySnapshotId: null, registryFreshness: 'fresh' }) };
   const adapter = new PiAdapter(store, flow, registry, 'probe', '', workspace, 0, scripted);
   await adapter.initialize();
-  const agent = await adapter.create(config.personalities.find(p => p.role === 'orchestrator'));
+  const agent = await boundAgent(adapter, flow, config.agents[0]);
   t.after(() => agent.session.dispose());
-  flow.state.orchestrator.sessionId = agent.sessionId; flow.state.orchestrator.sessionPath = agent.path;
-  await flow.save(); await flow.beginTurn();
   return { flow, store, agent, adapter, calls: () => modelCalls };
 }
 
@@ -55,7 +48,7 @@ test('real Pi turn publication is awaited and readable while the overall prompt 
     await reached.promise;
     assert.equal(calls(), 1); assert.equal(publicBeforePersistence, true);
     const saved = await loadRun(store, flow.state.runId);
-    assert.equal(saved.state.status, 'running'); assert.equal(saved.state.orchestrator.transcript.state, 'not-due');
+    assert.equal(saved.state.status, 'running'); assert.equal(saved.state.agents[0].sessions[0].transcript.state, 'not-due');
     const transcript = await readSession(store, flow.prefix, saved.sessions[0]);
     assert(transcript.entries.some(e => e.message?.role === 'toolResult' && e.message.toolName === 'get_goal'));
     assert.deepEqual(saved.documents, []);
@@ -93,8 +86,8 @@ test('inference result persistence failure prevents the requested workflow tool 
 test('checkpoint Git publication failure poisons the workflow before a subsequent dispatch', async t => {
   const { flow } = await setup(t);
   flow.publishCheckpoint = async () => { throw new Error('injected Git failure'); };
-  await assert.rejects(flow.action('orchestrator', flow.state.orchestrator.sessionId, 'finish', 'update_goal', { status: 'complete' }), /Git failure/);
-  await assert.rejects(flow.action('orchestrator', flow.state.orchestrator.sessionId, 'assign', 'spawn_agent', {
-    personality: 'worker', model: 'default', title: 'Task', assignment: 'Task', rationale: 'Proceed',
+  await assert.rejects(flow.action(flow.state.rootAgentId, flow.state.agents[0].sessions[0].sessionId, 'finish', 'update_goal', { status: 'complete' }), /Git failure/);
+  await assert.rejects(flow.action(flow.state.rootAgentId, flow.state.agents[0].sessions[0].sessionId, 'assign', 'spawn_agent', {
+    agent: 'worker', title: 'Task', task: 'Task',
   }), /degraded/);
 });

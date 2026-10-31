@@ -148,7 +148,8 @@ a live context rollover is not a crash-resume feature.
 - `source/backend/agent-config.ts`: catalog validation and frozen definitions.
 - `config/agents/*.json`: inherited built-in guidance.
 - `source/backend/lifecycle-tools.ts`: real tool definitions and injection validation.
-- `source/agents/agent.ts`: task-data wrapper and legacy instance-position protocol.
+- `source/backend/agent-prompts.ts`: task-data/workspace helpers, tool-boundary
+  protocol and v2 catalog instance-position protocol.
 - `source/backend/agent-workflow.ts`: tree state, identity, actions and persistence.
 - `source/backend/agent-validation.ts`: tree/session/checkpoint invariants.
 - `source/backend/agent-runner.ts`: iterative sequential scheduling.
@@ -158,8 +159,10 @@ a live context rollover is not a crash-resume feature.
 Config v3 execution uses tool protocol v12 and storage v3. Historical v8–v11
 checkpoints remain readable, including plans and retired tool grants. Readers
 use frozen definitions, never today's inheritance sources. No run migration is
-required. The v2 catalog and v1 personality execution paths remain compatibility
-paths; their TypeScript prompts are not used by current v3 environments.
-Removing those paths is separate from this configuration migration.
+required. Both v2 and v3 JSON catalogs execute through the generic tree runtime.
+V2's shared guidance is data in `config/catalog-v2.json`; v3 does not append it.
+The v1 personality loader, implicit default roles and two-role runner are removed.
+Boot and intake require `agents.json`. Historical two-role storage remains
+readable without loading agent defaults or executing frozen code.
 
 Root selection is exposed in the CLI. Web submissions use the catalog default.

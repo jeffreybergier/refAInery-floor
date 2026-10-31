@@ -6,16 +6,13 @@ import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager
 import type { AgentSession, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Store, now, identity, publish, syncDirectory } from "./storage.ts";
 import type { Registry } from "./registry.ts";
-import type { Personality } from "./config.ts";
-import type { Workflow } from "./workflow.ts";
+import type { AgentDefinition } from "./agent-config.ts";
 import type { AgentWorkflow } from "./agent-workflow.ts";
 import { piExportDocument } from "./pi-export.ts";
 import { captureSession } from "./sessions.ts";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import type { ScriptedResponses } from "./scenario.ts";
-import { subagentText } from "../agents/subagent.ts";
-import { orchestratorText } from "../agents/orchestrator.ts";
-import { workflowMessages, resolveAgentText } from "../agents/shared.ts";
+import { workflowMessages } from "./agent-prompts.ts";
 import { resolveModelLimits } from "./model-limits.ts";
 import { lifecycleTools, hasMessage, type LifecyclePrompts, type LifecycleMessage, type LifecycleName } from "./lifecycle-tools.ts";
 
@@ -79,7 +76,7 @@ export class PiAdapter {
   private fatal = false;
   private sessions = new Set<AgentSession>();
   readonly store: Store;
-  readonly workflow: Workflow | AgentWorkflow;
+  readonly workflow: AgentWorkflow;
   readonly registry: Registry;
   readonly selected: string;
   private apiKey: string;
@@ -87,7 +84,7 @@ export class PiAdapter {
   readonly maxCalls: number;
   readonly promptTimeoutMs: number;
   readonly scripted?: ScriptedResponses;
-  constructor(store: Store, workflow: Workflow | AgentWorkflow, registry: Registry,
+  constructor(store: Store, workflow: AgentWorkflow, registry: Registry,
     selected: string, apiKey: string, workspace: string,
     maxCalls = 0,
     scripted?: ScriptedResponses, promptTimeoutMs = 0) {
@@ -145,25 +142,19 @@ export class PiAdapter {
     await this.runtime.setRuntimeApiKey("openrouter", this.apiKey);
     this.apiKey = "";
   }
-  async create(personality: Pick<Personality, "id" | "instructions" | "availableTools" | "allowedSkills"> & Partial<Personality>,
-    name = personality.id, binding?: AgentSessionBinding) {
-    if ((this.workflow.state.schemaVersion === 3) !== !!binding) throw new Error("Agent binding does not match workflow");
-    const legacy = this.workflow as Workflow;
-    const root = binding?.root ?? personality.role === "orchestrator";
-    const text = binding?.prompts ?? personality.resolvedPrompts
-      ?? legacy.state.configuration.agentText?.[personality.role ?? "subagent"]
-      ?? resolveAgentText(personality.role === "orchestrator" ? orchestratorText : subagentText);
-    const lifecycle = binding?.lifecycle;
+  async create(personality: Pick<AgentDefinition, "id" | "instructions" | "availableTools" | "allowedSkills">,
+    name: string, binding: AgentSessionBinding) {
+    if (this.workflow.state.schemaVersion !== 3 || !binding) throw new Error("Catalog agent binding required");
+    const root = binding.root;
+    const text = binding.prompts;
+    const lifecycle = binding.lifecycle;
     const firstReply = text.firstReply ?? "";
     const finalAnswer = text.finalAnswer ?? "";
     const contextHandbackPrompt = text.contextHandback ?? "";
     let contextHandback = false;
     let contextFailure: ContextCapacityError | undefined;
-    const yielded = binding?.yielded ?? (() => personality.role === "orchestrator"
-      ? !!legacy.state.pendingAction
-      : !!legacy.state.tasks.at(-1)?.attempts.at(-1)?.handover);
-    const action = binding?.action ?? ((sessionId: string, callId: string, name: string, args: Raw) =>
-      legacy.action(personality.role!, sessionId, callId, name, args));
+    const yielded = binding.yielded;
+    const action = binding.action;
     const runRoot = this.store.path(this.workflow.prefix);
     const agentDir = this.store.path(this.workflow.prefix, "pi-private", personality.id);
     await mkdir(agentDir, { recursive: true, mode: 0o700 });
@@ -180,9 +171,7 @@ export class PiAdapter {
     const workflow = await import(pathToFileURL(this.store.path(this.workflow.prefix, "config/extensions/workflow.ts")).href);
     const skills = await import(pathToFileURL(this.store.path(this.workflow.prefix, "config/extensions/skills.ts")).href);
     const configuration = this.workflow.state.configuration;
-    const selected = "agents" in configuration
-      ? configuration.agents.find(agent => agent.id === personality.id)?.model ?? this.selected
-      : this.selected;
+    const selected = configuration.agents.find(agent => agent.id === personality.id)?.model ?? this.selected;
     const model = this.runtime.getModel(this.scripted ? "faux" : "openrouter", selected);
     const limits = this.modelLimits.get(selected);
     if (!model || !limits) throw new Error("Configured model unavailable");
@@ -218,7 +207,7 @@ export class PiAdapter {
               }
               throw error;
             }
-          }, binding?.allowedAgents ?? legacy.state.configuration.subagentIds, !!binding),
+          }, binding.allowedAgents),
         (pi: ExtensionAPI) => {
           if (lifecycle) pi.on("before_agent_start", event => {
             // An explicitly empty base must not trigger Pi's default personality.
@@ -395,9 +384,9 @@ export class PiAdapter {
         throw new Error(`Inference budget exhausted (${this.calls}/${this.maxCalls} calls)`);
       }
       this.calls++;
-      current = { schemaVersion: binding ? 2 : 1, id: identity("call"), runId: this.workflow.state.runId,
-        sessionId, ...(binding ? { agentId: personality.id, agentInstanceId: binding.instanceId }
-          : { personalityId: personality.id }), revision: 1, startedAt: now(), endedAt: null,
+      current = { schemaVersion: 2, id: identity("call"), runId: this.workflow.state.runId,
+        sessionId, agentId: personality.id, agentInstanceId: binding.instanceId,
+        revision: 1, startedAt: now(), endedAt: null,
         status: "started", provider: requested.provider, requestedModel: requested.id,
         actualModel: null, actualModelSource: null, providerResponseId: null,
         ...this.registry.reference(), providerUsage: null, reportedCost: null, normalizedUsage: null };

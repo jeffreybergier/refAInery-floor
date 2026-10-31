@@ -5,11 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fauxAssistantMessage, fauxText, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { loadConfiguration } from '../source/backend/config.ts';
+import { testConfiguration, testWorkflow, boundAgent } from './helpers/catalog.mjs';
 import { PiAdapter, exportSession } from '../source/backend/pi.ts';
 import { Store } from '../source/backend/storage.ts';
 import { readJournal } from '../source/backend/journal.ts';
-import { Workflow, enqueue } from '../source/backend/workflow.ts';
 const calls = async (store, flow) => (await readJournal(store, flow.prefix)).entries
   .filter(e => e.type === 'inference' && e.data.revision === 2).map(e => e.data);
 const objective = 'Original goal with literal {{ GOAL }} and $&.\n';
@@ -19,15 +18,10 @@ const plainText = message => typeof message.content === 'string' ? message.conte
 async function setup(t, role, text, responses, maxCalls = 0, promptTimeoutMs = 0) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-prompt-slots-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const store = new Store(root), config = await loadConfiguration(root);
-  const personality = config.personalities.find(p => p.role === role);
-  personality.resolvedPrompts = { ...personality.resolvedPrompts, ...text };
-  const flow = new Workflow(store, await enqueue(store, objective), {
-    ...config, id: 'config-test', models: [{ id: 'default', provider: 'faux', modelId: 'test', contextWindow: 250000 }],
-    orchestratorModel: 'default',
-  });
-  await flow.save();
-  for (const extension of config.extensions) await store.document(`${flow.prefix}/config/extensions/${extension.name}.ts`, extension.code);
+  const store = new Store(root), config = await testConfiguration(root);
+  const personality = config.agents.find(p => p.id === (role === 'orchestrator' ? role : 'worker'));
+  personality.prompts = { ...personality.prompts, ...text };
+  const flow = await testWorkflow(store, config, objective);
   const workspace = store.path(flow.prefix, 'workspace');
   await mkdir(workspace, { recursive: true });
   const contexts = [];
@@ -48,12 +42,7 @@ async function setup(t, role, text, responses, maxCalls = 0, promptTimeoutMs = 0
   };
   const adapter = new PiAdapter(store, flow, registry, 'test', '', workspace, maxCalls, scripted, promptTimeoutMs);
   await adapter.initialize();
-  const agent = await adapter.create(personality);
-  if (role === 'orchestrator') {
-    flow.state.orchestrator.sessionId = agent.sessionId;
-    flow.state.orchestrator.sessionPath = agent.path;
-    await flow.beginTurn();
-  }
+  const agent = await boundAgent(adapter, flow, personality, role === 'orchestrator');
   t.after(() => agent.session.dispose());
   return { agent, adapter, store, flow, contexts };
 }

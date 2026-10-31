@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { Store, requestIdentity, localIdentity } from '../source/backend/storage.ts';
 import { enqueue } from '../source/backend/workflow.ts';
 import { createWorkspace } from '../source/backend/workspace.ts';
-import { instructions, resolveWorkspaceInstructions } from '../source/agents/shared.ts';
+import { resolveWorkspaceInstructions } from '../source/backend/agent-prompts.ts';
+const { instructions } = JSON.parse(await readFile(new URL('../config/catalog-v2.json', import.meta.url), 'utf8'));
 
 async function setup(t) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-workspace-'));

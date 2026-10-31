@@ -305,20 +305,15 @@ test('registry persistence failure never publishes a new current snapshot',async
 });
 
 test('SDK integration explicitly registers workflow tools without ambient defaults or model calls',async(t)=>{
-  const store=await setup(t), request=await enqueue(store,'offline');
-  const config=configuration();
-  const personality={schemaVersion:1,id:'orchestrator',name:'Orchestrator',role:'orchestrator',instructions:'Offline test',availableTools:['get_goal']};
-  config.personalities=[personality];const flow=new Workflow(store,request,config);
-  await store.document(`${flow.prefix}/config/extensions/web-search.ts`,'export const createWebSearchExtension = () => () => {};');
-  await store.document(`${flow.prefix}/config/extensions/skills.ts`,'export const createSkillsExtension = () => () => {};');
-  await store.document(`${flow.prefix}/config/extensions/workflow.ts`, `export const createWorkflowExtension = (Type, allowed, host) => pi => {
-    pi.registerTool({name:'get_goal',label:'Goal',description:'Read goal',parameters:Type.Object({}),
-      execute:async()=>({content:[{type:'text',text:'offline'}],details:undefined})});
-  };`);
+  const store=await setup(t);
+  const { testConfiguration, testWorkflow, boundAgent } = await import('./helpers/catalog.mjs');
+  const config=await testConfiguration(store.root);
+  const flow=await testWorkflow(store,config,'offline','requested-alias');
+  const personality={...config.agents[0],availableTools:['get_goal']};
   const {mkdir}=await import('node:fs/promises');const workspace=store.path(flow.prefix,'workspace');await mkdir(workspace,{recursive:true});
   const registry={current:{models:[{...catalog().data[0]}]}};
   const adapter=new PiAdapter(store,flow,registry,'requested-alias','not-a-real-key',workspace,0);
-  await adapter.initialize();const agent=await adapter.create(personality);t.after(()=>agent.session.dispose());
+  await adapter.initialize();const agent=await boundAgent(adapter,flow,personality);t.after(()=>agent.session.dispose());
   assert.deepEqual(agent.session.getActiveToolNames(),['get_goal']);
   for (const name of ['spawn_agent', 'update_goal']) {
     const toolCall = { type: 'toolCall', id: 'terminal', name, arguments: {} };
@@ -326,7 +321,7 @@ test('SDK integration explicitly registers workflow tools without ambient defaul
       assistantMessage: { content: [toolCall, { type: 'toolCall', id: 'goal', name: 'get_goal', arguments: {} }] },
     });
     assert.equal(blocked.block, true);
-    const { workflowMessages } = await import('../source/agents/shared.ts');
+    const { workflowMessages } = await import('../source/backend/agent-prompts.ts');
     assert.equal(blocked.reason, workflowMessages.terminalCallRequired);
   }
   adapter.fatal = true; // Zero now means unlimited; halt explicitly to stay offline.
