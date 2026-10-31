@@ -24,7 +24,7 @@ async function setup(t) {
   const workspace = store.path('workspaces', flow.state.requestId); await mkdir(workspace, { recursive: true });
   let modelCalls = 0;
   const responses = [
-    fauxAssistantMessage([fauxText('Saving the plan.'), fauxToolCall('update_plan', { explanation: 'Live plan', plan: [] }, { id: 'plan-probe' })], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxText('Reading the goal.'), fauxToolCall('get_goal', {}, { id: 'goal-probe' })], { stopReason: 'toolUse' }),
     fauxAssistantMessage([fauxText('Finished the second turn.')], { stopReason: 'stop' }),
   ];
   const scripted = { bind(faux) { faux.setResponses(responses.map(message => () => { modelCalls++; return message; })); } };
@@ -50,15 +50,15 @@ test('real Pi turn publication is awaited and readable while the overall prompt 
   agent.session.agent.subscribe(async event => {
     if (event.type === 'turn_end' && first) { first = false; reached.resolve(); await gate.promise; }
   });
-  const prompt = agent.prompt('Save a plan and then answer.');
+  const prompt = agent.prompt('Read the goal and then answer.');
   try {
     await reached.promise;
     assert.equal(calls(), 1); assert.equal(publicBeforePersistence, true);
     const saved = await loadRun(store, flow.state.runId);
     assert.equal(saved.state.status, 'running'); assert.equal(saved.state.orchestrator.transcript.state, 'not-due');
     const transcript = await readSession(store, flow.prefix, saved.sessions[0]);
-    assert(transcript.entries.some(e => e.message?.role === 'toolResult' && e.message.toolName === 'update_plan'));
-    assert.equal(saved.documents[0].text, '# Plan\n\nLive plan');
+    assert(transcript.entries.some(e => e.message?.role === 'toolResult' && e.message.toolName === 'get_goal'));
+    assert.deepEqual(saved.documents, []);
     assert.equal(saved.inferences[0].revision, 2);
     assert(!transcript.entries.some(e => e.message?.content?.some?.(b => b.text === 'Finished the second turn.')));
   } finally { gate.resolve(); await prompt; }
@@ -80,14 +80,20 @@ test('inference result persistence failure prevents the requested workflow tool 
   const { flow, agent, calls } = await setup(t);
   const original = flow.recordInference.bind(flow);
   flow.recordInference = async record => { if (record.revision === 2) throw new Error('injected result write failure'); await original(record); };
-  await assert.rejects(agent.prompt('Must not execute the proposed plan tool'));
-  assert.equal(calls(), 1); assert.equal(flow.state.plans.length, 0);
+  let executed = false;
+  const action = flow.action.bind(flow);
+  flow.action = async (...args) => {
+    if (args[2] === 'goal-probe') { executed = true; throw new Error('Tool must not execute'); }
+    return action(...args);
+  };
+  await assert.rejects(agent.prompt('Must not execute the proposed goal tool'));
+  assert.equal(calls(), 1); assert.equal(executed, false);
 });
 
 test('checkpoint Git publication failure poisons the workflow before a subsequent dispatch', async t => {
   const { flow } = await setup(t);
   flow.publishCheckpoint = async () => { throw new Error('injected Git failure'); };
-  await assert.rejects(flow.action('orchestrator', flow.state.orchestrator.sessionId, 'plan', 'update_plan', { explanation: 'Plan', plan: [] }), /Git failure/);
+  await assert.rejects(flow.action('orchestrator', flow.state.orchestrator.sessionId, 'finish', 'update_goal', { status: 'complete' }), /Git failure/);
   await assert.rejects(flow.action('orchestrator', flow.state.orchestrator.sessionId, 'assign', 'spawn_agent', {
     personality: 'worker', model: 'default', title: 'Task', assignment: 'Task', rationale: 'Proceed',
   }), /degraded/);

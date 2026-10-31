@@ -15,10 +15,18 @@ export function validateRequest(value: unknown): asserts value is RequestRecord 
 export function validateCheckpoint(value: unknown, previous?: Checkpoint): asserts value is Checkpoint {
   if (!checkpoint(value)) throw new Error("Invalid production checkpoint");
   const state = value;
+  const current = state.configuration.toolCatalogVersion === "refainery-tools-v11";
+  if (current && (["plan", "plans"].some(key => Object.hasOwn(state, key)) ||
+      state.decisions.some(decision => Object.hasOwn(decision, "plan")) ||
+      state.tasks.some(task => task.attempts.some(attempt => Object.hasOwn(attempt, "planRevision"))) ||
+      state.configuration.personalities.some(agent => agent.availableTools.includes("update_plan")) ||
+      Object.values(state.receipts).some(receipt => receipt.action === "update_plan"))) {
+    throw new Error("Retired plan bookkeeping in current protocol");
+  }
   if (state.configuration.models.some(model => model.compactionReserveTokens !== undefined &&
       model.compactionReserveTokens >= model.contextWindow)) throw new Error("Invalid model context reserve");
   const allowed = state.configuration.subagentIds;
-  if (["refainery-tools-v4", "refainery-tools-v5", "refainery-tools-v6", "refainery-tools-v7"].includes(state.configuration.toolCatalogVersion) && !allowed) {
+  if (["refainery-tools-v4", "refainery-tools-v5", "refainery-tools-v6", "refainery-tools-v7", "refainery-tools-v11"].includes(state.configuration.toolCatalogVersion) && !allowed) {
     throw new Error("Missing frozen subagent allowlist");
   }
   if (allowed) {
@@ -42,7 +50,7 @@ export function validateCheckpoint(value: unknown, previous?: Checkpoint): asser
       }
     }
   }
-  if (state.configuration.toolCatalogVersion === "refainery-tools-v7") {
+  if (current || state.configuration.toolCatalogVersion === "refainery-tools-v7") {
     if (!state.goal) throw new Error("Missing goal");
     if (["failed", "waiting-for-user"].includes(state.status) ||
         (["completed", "blocked", "paused"].includes(state.status) &&
@@ -57,7 +65,7 @@ export function validateCheckpoint(value: unknown, previous?: Checkpoint): asser
         (state.status === "running" && state.goal.status !== "active" && state.pendingAction?.kind !== "finish")) {
       throw new Error("Invalid goal boundary");
     }
-    if (state.configuration.toolCatalogVersion === "refainery-tools-v7" &&
+    if ((current || state.configuration.toolCatalogVersion === "refainery-tools-v7") &&
         (state.decisions.some(d => !["spawn_agent", "update_goal"].includes(d.action)) ||
          Object.values(state.receipts).some(r => !["spawn_agent", "update_goal", "update_plan"].includes(r.action)) ||
          state.tasks.some(t => t.attempts.some(a => a.stopReason !== null &&
@@ -110,8 +118,8 @@ export function validateCheckpoint(value: unknown, previous?: Checkpoint): asser
   if (state.phase === "rotating-orchestrator" && (!history || state.pendingAction || state.goal?.status !== "active" ||
       state.status !== "running" || (history.at(-1)!.stopReason !== "context-limit" &&
         !(history.length > 1 && history.at(-1)!.endedAt === null)))) throw new Error("Invalid orchestrator rotation boundary");
-  const paths = new Set(state.plans.map((plan) => plan.path));
-  if (paths.size !== state.plans.length || state.plan !== (state.plans.at(-1)?.path ?? null)) throw new Error("Invalid plan history");
+  const paths = new Set((state.plans ?? []).map((plan) => plan.path));
+  if (!current && (!state.plans || paths.size !== state.plans.length || state.plan !== (state.plans.at(-1)?.path ?? null))) throw new Error("Invalid plan history");
   const attempts = state.tasks.flatMap((task) => task.attempts);
   const executions = [...state.orchestrator.turns, ...attempts].sort((a, b) => a.startedAt.localeCompare(b.startedAt));
   const sessions = [...orchestrators, ...attempts].filter(record => record.sessionId);
@@ -132,7 +140,7 @@ export function validateCheckpoint(value: unknown, previous?: Checkpoint): asser
         (transcript.path !== null && transcript.path !== record.sessionPath)) throw new Error("Invalid transcript state");
   }
   for (const a of attempts) {
-    if ((a.planRevision !== null && !paths.has(a.planRevision)) ||
+    if ((a.planRevision != null && !paths.has(a.planRevision)) ||
         (a.status === "completed" && (!a.handover || !a.stopReason || a.transcript.state === "not-due")) ||
         (a.review !== "not-submitted" && (!a.handover || !a.endedAt || a.transcript.state !== "saved")) ||
         (a.review === "decided") !== (a.reviewedAt !== null) ||
@@ -191,7 +199,7 @@ export function validateCheckpoint(value: unknown, previous?: Checkpoint): asser
       const current = executions.find((e) => e.id === old.id);
       if (!current || current.startedAt !== old.startedAt || (old.endedAt && (current.endedAt !== old.endedAt || current.status !== old.status))) throw new Error("Lost execution history");
     }
-    if (previous.plans.some((plan, i) => JSON.stringify(plan) !== JSON.stringify(state.plans[i]))) throw new Error("Lost plan history");
+    if ((previous.plans ?? []).some((plan, i) => JSON.stringify(plan) !== JSON.stringify(state.plans?.[i]))) throw new Error("Lost plan history");
     if (previous.decisions.some((decision, i) => JSON.stringify(decision) !== JSON.stringify(state.decisions[i])) ||
         Object.entries(previous.receipts).some(([key, receipt]) => JSON.stringify(receipt) !== JSON.stringify(state.receipts[key]))) throw new Error("Lost decision or receipt history");
   }

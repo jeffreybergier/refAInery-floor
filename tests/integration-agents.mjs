@@ -52,7 +52,7 @@ await writeFile(join(root, 'unrelated.txt'), 'Operator-staged work\n'); await gi
 const staged = await git('diff', '--cached');
 const nested = await loadScenario(configRoot, 'nested-agents');
 const scenario = { ...nested, responses: [
-  { agent: 'orchestrator', text: 'Context observations for handoff. '.repeat(6000), tool: 'update_plan', arguments: { plan: [] } },
+  { agent: 'orchestrator', text: 'Context observations for handoff. '.repeat(6000), tool: 'get_goal', arguments: {} },
   { agent: 'orchestrator', text: 'Continue the same goal and preserve the recorded workflow.' }, ...nested.responses,
 ] };
 const result = await runOnce({ ...options, storage: join(root, 'test'), prompt: scenario.prompt, scenario,

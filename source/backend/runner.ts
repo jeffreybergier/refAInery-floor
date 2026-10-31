@@ -131,7 +131,7 @@ export async function runOnce(options: RunOptions) {
       }
     };
     let orchestratorReply = await orchestrate(orchestratorFirstPrompt(request.prompt,
-      config.agentText.orchestrator.firstPrompt, config.agentText.orchestrator.planTemplate));
+      config.agentText.orchestrator.firstPrompt));
     while (engine.state.pendingAction?.kind === "assign") {
       stage("worker-starting");
       // Each worker gets a fresh Pi conversation in the same container/workspace.
@@ -148,14 +148,13 @@ export async function runOnce(options: RunOptions) {
       task.attempts.push({ id: `${task.id}-${localIdentity("attempt", attemptNumber)}`, title: task.title, number: attemptNumber, model: "default", personality: personality.id,
         sessionId: worker.sessionId, sessionPath: worker.path, status: "running", startedAt: now(), endedAt: null,
         handover: null, transcript: notDue(), stopReason: null, review: "not-submitted", reviewedAt: null,
-        retryReason: null, planRevision: engine.state.plan });
+        retryReason: null });
       engine.state.pendingAction = null;
       engine.state.phase = "executing";
       await engine.save(); // Dispatch intent saved before calling Pi.
       stage("worker-executing");
-      const plan = engine.state.plan === null ? "" : engine.readDocument(engine.state.plan);
       const handoverReply = await worker.prompt(subagentFirstPrompt(assignment, workerText.firstPrompt, {
-        request: request.prompt, plan, handoverTemplate: workerText.handover,
+        request: request.prompt, handoverTemplate: workerText.handover,
       }));
       if (!handoverReply.text?.trim()) throw new Error("Worker stopped without a final handover");
       await engine.handback(worker.sessionId, handoverReply.text, handoverReply.stopReason);

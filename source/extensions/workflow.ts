@@ -9,12 +9,11 @@ import type { Type as SchemaType, TSchema } from "@earendil-works/pi-ai";
 export const workflowText = {
   get_goal: "Read the original objective and current goal status. This does not change the goal.",
   update_goal: "Update the goal status. Use complete only when the original objective is achieved and all required work is verified. Use blocked when progress requires user input or an external change, not merely because work is difficult or unfinished. Use paused only at the user's explicit request. After updating, stop goal work and give the user a final summary of results, evidence, and anything incomplete.",
-  update_plan: "Update the plan with an optional explanation and a list of steps. Each step has status pending, in_progress, or completed. At most one step may be in_progress. Completing a plan does not complete the goal.",
   spawn_agent: "Delegate a bounded TASK to a subagent. Execution is sequential: this call yields to the harness, which returns the worker's final response for your review. A handover is not proof of success.",
 };
 
 // ── Tool schemas and implementation ──────────────────────────────
-type Action = "get_goal" | "update_goal" | "update_plan" | "spawn_agent";
+type Action = "get_goal" | "update_goal" | "spawn_agent";
 type Host = (callId: string, name: Action, args: Record<string, unknown>) => Promise<unknown>;
 
 /** Thin Pi-facing definitions. The backend binds caller identity and owns every
@@ -32,10 +31,6 @@ export function createWorkflowExtension(
       parameters: Type.Object({ status: Type.Union([
         Type.Literal("complete"), Type.Literal("blocked"), Type.Literal("paused"),
       ]) }, { additionalProperties: false }) },
-    { name: "update_plan", description: workflowText.update_plan,
-      parameters: Type.Object({ explanation: Type.Optional(text()), plan: Type.Array(Type.Object({
-        step: text(), status: Type.Union([Type.Literal("pending"), Type.Literal("in_progress"), Type.Literal("completed")]),
-      }, { additionalProperties: false })) }, { additionalProperties: false }) },
     { name: "spawn_agent", description: workflowText.spawn_agent,
       parameters: Type.Object({ [agentCatalog ? "agent" : "personality"]: subagentIds.length
         ? Type.Union(subagentIds.map((id) => Type.Literal(id))) : Type.Never(),

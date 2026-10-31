@@ -25,7 +25,7 @@ const config = new URL('./fixtures/legacy-config/', import.meta.url).pathname,
   model = await modelConfiguration(config), originalScenario = await loadScenario(config, 'happy-path');
 const scenario = { ...originalScenario, responses: [
   { agent: 'orchestrator', text: 'Context observations for handoff. '.repeat(6000),
-    tool: 'update_plan', arguments: { plan: [] } },
+    tool: 'get_goal', arguments: {} },
   { agent: 'orchestrator', text: 'Continue the original goal and preserve the saved workflow.' },
   ...originalScenario.responses,
 ] };

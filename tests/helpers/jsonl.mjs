@@ -10,6 +10,8 @@ export async function jsonlFixture(root, content = 'Fixture request') {
   const configuration = { id: 'config-fixture', personalities: [], extensions: [], sdkVersion: '1.4.0',
     toolCatalogVersion: 'refainery-tools-v3', models: [{ id: 'default', provider: 'faux', modelId: 'fixture', contextWindow: 250000 }], orchestratorModel: 'default' };
   const flow = new Workflow(store, request, configuration);
+  // This fixture represents a historical v3 tool-catalog run.
+  flow.state.plan = null; flow.state.plans = [];
   await mkdir(store.path(flow.prefix, 'sessions'), { recursive: true });
   const manager = SessionManager.create(root, store.path(flow.prefix, 'sessions'));
   manager.setSessionFile(store.path(flow.prefix, 'sessions/orchestrator.jsonl'));

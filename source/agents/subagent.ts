@@ -20,7 +20,7 @@ asking for help. You MUST do the following:
 - Complete your TASK and nothing more
 - Use the original GOAL, the TASK, and project AGENTS.md files as context
 - Use get_goal if you need to reread the original objective or its current status
-- Do not change the overall goal or plan, or delegate further work
+- Do not change the overall goal or delegate further work
 - When finished or unable to continue, return your handover as your final response
 - Describe results, verification, remaining work, and blockers honestly. Stopping
   means ready for review, not verified successful. No completion tool is needed.
@@ -38,16 +38,11 @@ Complete the following TASK from the orchestrator:
 
 {{ ASSIGNMENT }}
 
-Use the original GOAL from the Factory Owner and current PLAN from the
-Orchestrator as context for your assignment:
+Use the original GOAL from the Factory Owner as context for your assignment:
 
 <!-- BEGIN ORIGINAL GOAL -->
 {{ GOAL }}
 <!-- END ORIGINAL GOAL -->
-
-<!-- BEGIN ORIGINAL PLAN -->
-{{ PLAN }}
-<!-- END ORIGINAL PLAN -->
 
 {{ OPTIONAL_PERSONALITY_ADDITION }}
 `,
@@ -55,7 +50,7 @@ Orchestrator as context for your assignment:
   firstReply: `
 Ok, I will dutifully complete the TASK and nothing more. I will explore the
 environment I am working in to understand how to operate the factory floor. 
-I will use the PLAN and GOAL as context but I will not do more than I am
+I will use the GOAL as context but I will not do more than I am
 instructed in the task. After I finish the TASK or cannot continue, I will
 return my HANDOVER as my final response for the orchestrator to review.
 
@@ -122,16 +117,15 @@ export function instructionsPrompt(text: string, handover: string): string {
 
 export function firstPrompt(assignment: string,
   text = composePrompt(subagentText.firstPrompt),
-  context: { request?: string; plan?: string; handoverTemplate?: string } = {}): string {
+  context: { request?: string; handoverTemplate?: string } = {}): string {
   const values: Record<string, string | undefined> = {
     ASSIGNMENT: assignment,
     GOAL: context.request,
     REQUEST: context.request, // Compatibility for existing custom templates.
-    PLAN: context.plan,
     HANDOVER_TEMPLATE: context.handoverTemplate ?? subagentText.handover,
   };
   // One pass: markers inside inserted task, context, or template stay literal.
-  const rendered = text.replace(/\{\{ (ASSIGNMENT|GOAL|REQUEST|PLAN|HANDOVER_TEMPLATE) \}\}/g,
+  const rendered = text.replace(/\{\{ (ASSIGNMENT|GOAL|REQUEST|HANDOVER_TEMPLATE) \}\}/g,
     (_match, name: string) => {
       const value = values[name];
       if (value === undefined) throw new Error(`Missing subagent prompt context: ${name}`);

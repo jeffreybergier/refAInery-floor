@@ -15,12 +15,12 @@ import { createAppServer } from '../source/server.ts';
 import { PiAdapter } from '../source/backend/pi.ts';
 
 const json = (path, value) => writeFile(path, JSON.stringify(value));
-const plan = agent => ({ agent, tool: 'update_plan', arguments: { plan: [{ step: `${agent} plan`, status: 'in_progress' }] } });
+const goal = agent => ({ agent, tool: 'get_goal', arguments: {} });
 const spawn = (agent, child) => ({ agent, tool: 'spawn_agent', arguments: {
   agent: child, title: 'Delegation', task: `Assignment for ${child}`,
 } });
 const done = agent => [{ agent, tool: 'update_goal', arguments: { status: 'complete' } }, { agent, text: 'Verified request.' }];
-const nested = [plan('coordinator'), spawn('coordinator', 'implementer'), plan('implementer'),
+const nested = [goal('coordinator'), spawn('coordinator', 'implementer'), goal('implementer'),
   spawn('implementer', 'tester'), { agent: 'tester', text: 'Verification evidence.' },
   { agent: 'implementer', text: 'Implementation and tests complete.' }, ...done('coordinator')];
 async function setup(t) {
@@ -32,7 +32,7 @@ async function setup(t) {
   for (const [id, allowedAgents] of [['coordinator', ['implementer', 'tester']], ['implementer', ['tester', 'implementer']], ['tester', []]]) {
     await json(join(config, `agents/${id}.json`), { schemaVersion: 2, id, name: id,
       instructions: `Specialized ${id} instructions.`, allowedAgents,
-      availableTools: ['get_goal', 'update_goal', 'update_plan', 'read', 'write', 'edit', 'bash', ...(allowedAgents.length ? ['spawn_agent'] : [])],
+      availableTools: ['get_goal', 'update_goal', 'read', 'write', 'edit', 'bash', ...(allowedAgents.length ? ['spawn_agent'] : [])],
     });
   }
   const model = JSON.parse(await readFile('/config-repo/test/model.json', 'utf8'));
@@ -55,7 +55,7 @@ test('catalog defines every agent, tools and delegation without reserved roles',
   const path = join(config, 'agents/implementer.json');
   const original = JSON.parse(await readFile(path, 'utf8'));
   for (const mutate of [a => { a.role = 'orchestrator'; }, a => { a.allowedAgents = ['missing']; },
-    a => { a.availableTools = ['unknown']; }, a => { a.availableTools = ['read']; },
+    a => { a.availableTools = ['unknown']; }, a => { a.availableTools.push('update_plan'); }, a => { a.availableTools = ['read']; },
     a => { a.allowedSkills = ['missing.md']; }, a => { a.id = 'different'; },
     a => { a.model = ''; }, a => { a.model = 'two models'; }, a => { a.model = 42; }]) {
     const invalid = structuredClone(original); mutate(invalid); await json(path, invalid);
@@ -67,7 +67,7 @@ test('catalog defines every agent, tools and delegation without reserved roles',
   assert.equal((await loadAgentConfiguration(config)).agents.length, 3);
 });
 
-test('nested delegation persists an ordered tree, scoped plans, parent reviews and native sessions', async t => {
+test('nested delegation persists an ordered tree, parent reviews and native sessions without plans', async t => {
   const { options } = await setup(t);
   const { run, data, store } = await records(options), state = run.state;
   assert.equal(state.schemaVersion, 3);
@@ -76,9 +76,10 @@ test('nested delegation persists an ordered tree, scoped plans, parent reviews a
     ['agent-001', null, 'coordinator'], ['agent-002', 'agent-001', 'implementer'], ['agent-003', 'agent-002', 'tester'],
   ]);
   assert.equal(data.requests[0].rootAgent, 'coordinator');
-  assert.equal(state.agents[1].parentPlan, state.agents[0].plan);
-  assert.equal(state.agents[2].parentPlan, state.agents[1].plan);
-  assert.notEqual(state.agents[0].plan, state.agents[1].plan);
+  for (const agent of state.agents) {
+    for (const key of ['plan', 'plans', 'parentPlan']) assert(!Object.hasOwn(agent, key));
+  }
+  assert(!run.documents.some(document => document.path.startsWith('plans/')));
   assert.equal(run.inferences.length, nested.length);
   for (const inference of run.inferences) {
     assert.equal(inference.schemaVersion, 2);
@@ -111,6 +112,28 @@ test('nested delegation persists an ordered tree, scoped plans, parent reviews a
   } finally { await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }); }
   await archiveRun(store, state.runId);
   assert.equal((await loadRun(store, state.runId)).metadata.isArchived, true);
+});
+
+test('historical catalog plans and retired tool grants remain readable without execution', async t => {
+  const { config, storage } = await setup(t);
+  const value = await loadAgentConfiguration(config), store = new Store(storage);
+  const flow = new AgentWorkflow(store, await enqueue(store, 'Historical plan', 'coordinator'), {
+    ...value, id: 'historical-config', toolCatalogVersion: 'refainery-tools-v10',
+    models: [{ id: 'default', provider: 'faux', modelId: 'test', contextWindow: 250000 }],
+  });
+  flow.state.configuration.agents[0].availableTools.push('update_plan');
+  Object.assign(flow.state.agents[0], { plan: null, plans: [], parentPlan: null });
+  await flow.save();
+  const path = 'plans/agent-001-001.md';
+  await flow.document(path, '# Historical plan\n\n- [in_progress] Original work');
+  Object.assign(flow.state.agents[0], { plan: path, plans: [path], parentPlan: null });
+  await flow.save();
+  const saved = await loadRun(store, flow.state.runId);
+  assert.equal(saved.state.agents[0].plan, path);
+  assert.equal(saved.documents.find(document => document.path === path).text, '# Historical plan\n\n- [in_progress] Original work');
+  const invalid = structuredClone(saved.state);
+  invalid.agents[0].parentPlan = path;
+  assert.throws(() => validateAgentCheckpoint(invalid), /instance/);
 });
 
 test('agent definitions select frozen models for nested sessions and parent resumption', async t => {
@@ -201,6 +224,9 @@ test('backend enforces frozen permissions, active identity, root authority and i
   });
   await flow.save(); await flow.startSession('agent-001', 'session-root', 'sessions/root.jsonl');
   const action = spawn('coordinator', 'implementer').arguments;
+  await assert.rejects(flow.action('agent-001', 'session-root', 'retired', 'update_plan', { plan: [] }), /authorized/);
+  assert(!Object.hasOwn(flow.context('agent-001'), 'plan'));
+  assert(!Object.hasOwn(flow.context('agent-001'), 'parentPlan'));
   await assert.rejects(flow.action('agent-001', 'wrong-session', 'bad', 'spawn_agent', action), /authorized/);
   await assert.rejects(flow.action('agent-001', 'session-root', 'bad', 'spawn_agent', { ...action, agent: 'missing' }), /allowlist/);
   for (const extra of [{ model: 'default' }, { assignment: 'Old input' }, { rationale: 'Old input' },
@@ -225,7 +251,7 @@ test('backend enforces frozen permissions, active identity, root authority and i
   await assert.rejects(flow.action('agent-001', 'session-root', 'read', 'get_goal', {}), /authorized/);
 });
 
-test('reader validation rejects changed parents, catalog, plans and conversation history', async t => {
+test('reader validation rejects changed parents, catalog, retired plans and conversation history', async t => {
   const { options } = await setup(t);
   const { run } = await records(options), state = run.state;
   for (const mutate of [s => { s.agents[1].parentId = 'agent-003'; },

@@ -30,7 +30,9 @@ test('history reads saved requests newest first, without dispatch or frozen conf
   const old = await enqueue(store, 'first <script>prompt</script>');
   const config = { id: identity('config'), personalities: [], extensions: [], sdkVersion: '1.4.0',
     toolCatalogVersion: 'refainery-tools-v3', models: [{ id: 'default', provider: 'faux', modelId: 'test-model', contextWindow: 250000 }], orchestratorModel: 'default' };
-  const flow = new Workflow(store, old, config); await flow.save();
+  const flow = new Workflow(store, old, config);
+  flow.state.plan = null; flow.state.plans = []; // Historical catalog fixture.
+  await flow.save();
   await new Promise(resolve => setTimeout(resolve, 5));
   const newer = await enqueue(store, 'second');
   const response = await fetch(origin + '/api/requests');

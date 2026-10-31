@@ -96,7 +96,7 @@ And one `agents/<id>.json` per listed definition:
   "name": "Implementer",
   "instructions": "Implement focused changes and obtain independent verification.",
   "availableTools": [
-    "get_goal", "update_goal", "update_plan", "spawn_agent",
+    "get_goal", "update_goal", "spawn_agent",
     "read", "write", "edit", "bash"
   ],
   "allowedAgents": ["tester"],
@@ -138,9 +138,10 @@ python3 refinery.py prod run --prompt-file request.md --root-agent tester
 
 Only the root instance can update the request's goal. Child instances do not
 receive `update_goal`, even if their definition includes it for root use.
-Children return final responses to their immediate parent. Each instance owns
-its own plan, while the original goal and assignment context remain available
-throughout the tree. Handovers are evidence for review, not proof of success.
+Children return final responses to their immediate parent. The original goal
+and assignment context remain available throughout the tree. There is no
+`update_plan` tool or separate plan bookkeeping; task results and continuation
+handovers preserve progress. Handovers are evidence for review, not proof of success.
 
 Definitions, skill contents, runtime settings, model selection and extension
 sources are frozen for each run. Invalid catalogs, missing references, invalid
@@ -210,7 +211,7 @@ context. Without a context override, each model uses its own catalog capacity.
 
 Pi detects context pressure; actual compaction is always cancelled. The agent
 returns a tool-free continuation handover, which is published before a successor
-conversation starts **on the same agent instance**. Parent relationships, plans,
+conversation starts **on the same agent instance**. Parent relationships, assignments,
 results, workspace, and run-wide inference accounting survive rollover.
 Provider overflow, empty handovers, cancellation, and failed publication stop
 explicitly rather than silently replaying uncertain work.
@@ -247,7 +248,7 @@ python3 refinery.py test check
 ```
 
 Docker checks include TypeScript, Node and Python contracts, native Pi tools,
-nested delegation, root selection, scoped plans, context rollover, cancellation,
+nested delegation, root selection, historical plan readability, context rollover, cancellation,
 run-wide budgets, persistence failures, frozen config, and independently
 reconstructed Git checkpoints. Chromium checks cover submission, snapshot request history, error states,
 keyboard/mobile behavior, no polling, and sandboxed Pi exports. Checks use disposable storage under `test/.checks/`.

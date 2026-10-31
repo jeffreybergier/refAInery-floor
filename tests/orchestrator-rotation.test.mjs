@@ -12,9 +12,8 @@ import { validateCheckpoint } from '../source/backend/validation.ts';
 
 const objective = 'Continue the original goal; do not lose work across conversations.';
 const pressure = 'Context observations for handoff. '.repeat(6000);
-const plan = [{ step: 'Implement the result', status: 'in_progress' }];
-const update = { agent: 'orchestrator', text: pressure, tool: 'update_plan', arguments: { plan } };
-const handover = { agent: 'orchestrator', text: 'Keep the plan. Investigate the remaining work; this is not the customer summary.' };
+const update = { agent: 'orchestrator', text: pressure, tool: 'get_goal', arguments: {} };
+const handover = { agent: 'orchestrator', text: 'Preserve progress. Investigate the remaining work; this is not the customer summary.' };
 const finish = [
   { agent: 'orchestrator', tool: 'update_goal', arguments: { status: 'complete' } },
   { agent: 'orchestrator', text: 'Customer summary: independently verified the result.' },
@@ -68,19 +67,17 @@ async function interrupted(fixture, pattern) {
   return { data, state };
 }
 
-test('multiple rotations preserve goal, plans, reviews, budget identity, native history and per-turn viewer links', async t => {
+test('multiple rotations preserve goal, reviews, budget identity, native history and per-turn viewer links', async t => {
   const fixture = await setup(t, [update, handover, spawn,
     { agent: 'worker', text: 'Implemented the result; needs independent verification.' },
-    { agent: 'orchestrator', text: pressure, tool: 'update_plan', arguments: {
-      plan: [{ step: 'Verify the result', status: 'in_progress' }], explanation: 'Review the existing task, not a duplicate assignment.',
-    } }, handover, ...finish]);
+    { agent: 'orchestrator', text: pressure, tool: 'get_goal', arguments: {} }, handover, ...finish]);
   const result = await runOnce(fixture.options);
   assert.equal(result.outcome, 'completed');
   const loaded = await loadRun(fixture.store, result.runId), state = loaded.state;
   assert.deepEqual(state.goal, { objective, status: 'complete' });
   assert.equal(state.tasks.length, 1); assert.equal(state.tasks[0].attempts.length, 1);
   assert.equal(state.tasks[0].attempts[0].review, 'decided');
-  assert.equal(state.decisions.length, 2); assert.equal(state.plans.length, 2);
+  assert.equal(state.decisions.length, 2); assert.equal(Object.hasOwn(state, 'plans'), false);
   assert.equal(state.pendingAction, null);
   assert.equal(state.resultSummary, finish[1].text);
   const sessions = state.orchestrator.sessions;
@@ -118,7 +115,8 @@ test('multiple rotations preserve goal, plans, reviews, budget identity, native 
   });
   assert.equal(resumes[0].previousOrchestratorHandover, handover.text);
   assert.equal(resumes[0].workflow.goal.objective, objective);
-  assert.match(resumes[0].workflow.plan.text, /Implement the result/);
+  assert.equal(Object.hasOwn(resumes[0].workflow, 'plan'), false);
+  assert.equal(Object.hasOwn(resumes[0].workflow, 'plans'), false);
   assert.equal(resumes[1].workflow.tasks[0].attempts[0].review, 'pending');
   assert.equal(resumes[1].workflow.latestWorkerHandover.attemptId, state.tasks[0].attempts[0].id);
   assert.match(resumes[1].workflow.latestWorkerHandover.text, /independent verification/);
@@ -266,7 +264,7 @@ test('replacement creation failure and cancellation after durable handoff do not
       assert.equal(state.orchestrator.sessions[0].stopReason, 'context-limit');
       assert.equal(state.orchestrator.sessions[0].transcript.state, 'saved');
       assert.equal(state.orchestrator.turns[0].stopReason, 'context-limit');
-      assert.equal(state.plans.length, 1);
+      assert.equal(Object.hasOwn(state, 'plans'), false);
     });
   }
 });

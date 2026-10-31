@@ -9,7 +9,7 @@
     "name": {"type": "string", "pattern": "\\S"},
     "instructions": {"type": "string", "pattern": "\\S"},
     "model": {"type": "string", "pattern": "^\\S+$", "description": "Operator-selected model ID. Omission inherits model.json; spawn_agent cannot override it."},
-    "availableTools": {"type": "array", "uniqueItems": true, "items": {"enum": ["get_goal", "update_goal", "update_plan", "spawn_agent", "read", "write", "edit", "bash", "skill_list", "skill_read", "web_search", "web_fetch"]}},
+    "availableTools": {"type": "array", "uniqueItems": true, "items": {"enum": ["get_goal", "update_goal", "spawn_agent", "read", "write", "edit", "bash", "skill_list", "skill_read", "web_search", "web_fetch"]}},
     "allowedAgents": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
     "allowedSkills": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*\\.md$"}},
     "prompts": {

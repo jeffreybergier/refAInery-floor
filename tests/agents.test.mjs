@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfiguration } from '../source/backend/config.ts';
-import { orchestratorText, planTemplate, firstPrompt as orchestratorFirstPrompt, instructionsPrompt as orchestratorInstructionsPrompt, subagentReview } from '../source/agents/orchestrator.ts';
+import { orchestratorText, firstPrompt as orchestratorFirstPrompt, instructionsPrompt as orchestratorInstructionsPrompt, subagentReview } from '../source/agents/orchestrator.ts';
 import { subagentText, firstPrompt as subagentFirstPrompt, handoverSections, instructionsPrompt } from '../source/agents/subagent.ts';
 import { instructions, workflowMessages, composePrompt, resolveAgentText, personalityAdditionMarker as marker } from '../source/agents/shared.ts';
 import { Store } from '../source/backend/storage.ts';
@@ -180,20 +180,15 @@ test('invalid or unreadable overlays fail closed rather than using defaults', as
   await assert.rejects(loadConfiguration(root), /ENOENT/);
 });
 
-test('orchestrator request and plan markers expand literally in one pass', () => {
-  const request = 'Literal $& $1 {{ PLAN_TEMPLATE }} {{ REQUEST }}';
-  const template = '# Custom plan\n{{ REQUEST }} $&';
-  assert.equal(orchestratorFirstPrompt(request,
-    'Plan: {{ PLAN_TEMPLATE }}\nRequest: {{ REQUEST }}\n{{ REQUEST }}', template),
-    `Plan: ${template}\nRequest: ${request}\n${request}`);
+test('orchestrator request markers expand literally without plan templates', () => {
+  const request = 'Literal $& $1 {{ REQUEST }}';
+  assert.equal(orchestratorFirstPrompt(request, 'Request: {{ REQUEST }}\n{{ GOAL }}'),
+    `Request: ${request}\n${request}`);
   const prompt = orchestratorFirstPrompt('Do the work');
   assert.ok(prompt.includes('initial get_goal exchange'));
-  assert.ok(prompt.includes(planTemplate));
   assert.ok(!prompt.includes('{{ REQUEST }}'));
-  assert.ok(!prompt.includes('{{ PLAN_TEMPLATE }}'));
-  assert.equal(orchestratorText.planTemplate, planTemplate);
-  assert.equal(orchestratorFirstPrompt('Task', '{{ PLAN_TEMPLATE }}', '# Plan'), '# Plan');
-  assert.equal(orchestratorFirstPrompt(request, '{{ GOAL }}', template), request);
+  assert.ok(!JSON.stringify(orchestratorText).includes('update_plan'));
+  assert.equal('planTemplate' in orchestratorText, false);
 });
 
 test('subagent system handover marker expands inline once with a legacy fallback', async t => {
@@ -219,22 +214,22 @@ test('subagent system handover marker expands inline once with a legacy fallback
   }
 });
 
-test('subagent markers expand assignment, request, plan and frozen handover literally', () => {
+test('subagent markers expand assignment, request and frozen handover literally', () => {
   const assignment = 'Task $& {{ REQUEST }}';
-  const context = { request: 'Original {{ PLAN }}', plan: '# Plan\n{{ ASSIGNMENT }}',
+  const context = { request: 'Original {{ ASSIGNMENT }}',
     handoverTemplate: '## Frozen handover\n{{ HANDOVER_TEMPLATE }} $1' };
-  const text = '{{ PLAN }}\n{{ ASSIGNMENT }}\n{{ REQUEST }}\n{{ HANDOVER_TEMPLATE }}\n{{ ASSIGNMENT }}';
+  const text = '{{ ASSIGNMENT }}\n{{ REQUEST }}\n{{ HANDOVER_TEMPLATE }}\n{{ ASSIGNMENT }}';
   assert.equal(subagentFirstPrompt(assignment, text, context),
-    `${context.plan}\n${assignment}\n${context.request}\n${context.handoverTemplate}\n${assignment}`);
+    `${assignment}\n${context.request}\n${context.handoverTemplate}\n${assignment}`);
   const prompt = subagentFirstPrompt('Delegated task', undefined,
-    { request: 'Original request', plan: '# Saved plan' });
-  for (const value of ['Delegated task', 'Original request', '# Saved plan']) {
+    { request: 'Original request' });
+  for (const value of ['Delegated task', 'Original request']) {
     assert.ok(prompt.includes(value));
   }
   assert.ok(!/\{\{ (ASSIGNMENT|REQUEST|PLAN|HANDOVER_TEMPLATE) \}\}/.test(prompt));
   assert.equal(subagentFirstPrompt('Task', '{{ HANDOVER_TEMPLATE }}', context),
     context.handoverTemplate + '\n\n' + JSON.stringify({ assignment: 'Task' }, null, 2));
-  for (const name of ['REQUEST', 'PLAN']) {
+  for (const name of ['REQUEST', 'GOAL']) {
     assert.throws(() => subagentFirstPrompt('Task', `{{ ${name} }}`),
       new RegExp(`Missing subagent prompt context: ${name}`));
   }

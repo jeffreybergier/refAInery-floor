@@ -3,7 +3,7 @@
   "title": "refAInery workflow journal state projection v2",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "runId", "requestId", "number", "savedAt", "status", "phase", "startedAt", "endedAt", "configuration", "plan", "plans", "orchestrator", "tasks", "decisions", "receipts", "pendingAction", "failure", "resultSummary"],
+  "required": ["schemaVersion", "runId", "requestId", "number", "savedAt", "status", "phase", "startedAt", "endedAt", "configuration", "orchestrator", "tasks", "decisions", "receipts", "pendingAction", "failure", "resultSummary"],
   "properties": {
     "schemaVersion": { "const": 2 },
     "runId": { "$ref": "#/$defs/id" },
@@ -70,7 +70,7 @@
           "type": "object", "additionalProperties": false, "required": ["name", "code", "sha256"],
           "properties": { "name": { "enum": ["workflow", "web-search", "skills"] }, "code": { "$ref": "#/$defs/text" }, "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
         } },
-        "sdkVersion": { "const": "1.4.0" }, "toolCatalogVersion": { "enum": ["refainery-tools-v1", "refainery-tools-v2", "refainery-tools-v3", "refainery-tools-v4", "refainery-tools-v5", "refainery-tools-v6", "refainery-tools-v7"] }
+        "sdkVersion": { "const": "1.4.0" }, "toolCatalogVersion": { "enum": ["refainery-tools-v1", "refainery-tools-v2", "refainery-tools-v3", "refainery-tools-v4", "refainery-tools-v5", "refainery-tools-v6", "refainery-tools-v7", "refainery-tools-v11"] }
       }
     },
     "plan": { "anyOf": [{ "$ref": "#/$defs/markdown" }, { "type": "null" }] },
@@ -103,7 +103,7 @@
       }
     } },
     "decisions": { "type": "array", "items": {
-      "type": "object", "additionalProperties": false, "required": ["attemptId", "at", "action", "summary", "plan"],
+      "type": "object", "additionalProperties": false, "required": ["attemptId", "at", "action", "summary"],
       "properties": {
         "attemptId": { "anyOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
         "at": { "$ref": "#/$defs/time" }, "action": { "enum": ["assign_subagent", "finish_run", "spawn_subagent", "finish_request", "spawn_agent", "update_goal"] },
@@ -168,7 +168,7 @@
     "attempt": {
       "allOf": [{ "$ref": "#/$defs/execution" }],
       "type": "object", "unevaluatedProperties": false,
-      "required": ["number", "model", "personality", "sessionId", "sessionPath", "handover", "transcript", "stopReason", "review", "reviewedAt", "retryReason", "planRevision"],
+      "required": ["number", "model", "personality", "sessionId", "sessionPath", "handover", "transcript", "stopReason", "review", "reviewedAt", "retryReason"],
       "properties": {
         "number": { "const": 1 }, "model": { "const": "default" }, "personality": { "$ref": "#/$defs/id" },
         "sessionId": { "$ref": "#/$defs/id" }, "sessionPath": { "type": "string", "pattern": "^sessions/[a-zA-Z0-9_.-]+\\.jsonl$" },

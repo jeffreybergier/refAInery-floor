@@ -13,11 +13,11 @@ const config = () => ({ schemaVersion: 2, id: identity('config'), rootAgent: 'or
   agents: ['orchestrator', 'implementer', 'tester', 'specialist'].map(id => ({
     schemaVersion: 2, id, name: id[0].toUpperCase() + id.slice(1),
     instructions: `Synthetic ${id} instructions. Do not execute tools or contact services; this is a saved UI fixture.`,
-    availableTools: ['get_goal', 'update_goal', 'update_plan', 'spawn_agent', 'read', 'write', 'edit', 'bash'],
+    availableTools: ['get_goal', 'update_goal', 'spawn_agent', 'read', 'write', 'edit', 'bash'],
     allowedAgents: ['orchestrator', 'implementer', 'tester', 'specialist'], allowedSkills: [],
     prompts: { firstPrompt: '', firstReply: '', finalAnswer: '', childReview: '' },
   })), skills: [], extensions: [], runtime: { schemaVersion: 1, maxInferenceCalls: 0, promptTimeoutMs: 0 },
-  sdkVersion: '1.4.0', toolCatalogVersion: 'refainery-tools-v10',
+  sdkVersion: '1.4.0', toolCatalogVersion: 'refainery-tools-v11',
   models: [{ id: 'default', provider: 'faux', modelId: 'offline-ui-fixture', contextWindow: 250000 }] });
 
 /** Writes real validated workflow journals and native Pi JSONL, not API mocks.
@@ -51,11 +51,11 @@ export async function timelineFixture(root, { interrupted = false, padding = 0 }
     manager.appendModelChange('faux', 'offline-ui-fixture');
     manager.appendThinkingLevelChange('medium');
     manager.appendMessage(message('system', '', { sections: { preamble: 'Synthetic saved system instructions.', tools: 'Read-only fixture tool declarations.' },
-      toolsAdded: ['read', 'write', 'edit', 'bash', 'get_goal', 'update_plan', 'spawn_agent'].map((name, index) => ({
+      toolsAdded: ['read', 'write', 'edit', 'bash', 'get_goal', 'spawn_agent'].map((name, index) => ({
         name, description: index === 1 ? '<img src="https://invalid.example/table" onerror="window.fixturePwned=true">'
           : index === 2 ? 'https://invalid.example/fixture' : `Synthetic ${name} tool`,
         parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
-        ...(index === 6 ? { availability: 'Synthetic optional column' } : {}),
+        ...(index === 5 ? { availability: 'Synthetic optional column' } : {}),
       })) }));
     manager.appendMessage(message('user', `Controller-generated assignment for ${id}; not a second human request.`));
     manager.appendMessage(assistant(`Starting ${flow.instance(id).title}.`));
@@ -148,7 +148,6 @@ export async function timelineFixture(root, { interrupted = false, padding = 0 }
   manager.appendMessage(assistant('Responsive wrapping example. ' + 'This line wraps differently on a narrow screen. '.repeat(6)));
   for (let i = 0; i < padding; i++) manager.appendMessage(assistant(`Pagination item ${i + 1}.`));
   await flow.flushSessions();
-  await action(rootId, 'update_plan', { plan: [{ step: 'Inspect the timeline styles', status: 'in_progress' }] });
   async function delegate(parentId, definition, depth) {
     const result = await action(parentId, 'spawn_agent', { agent: definition, title: `Depth ${depth} verification`,
       task: 'Synthetic nested delegation.' });

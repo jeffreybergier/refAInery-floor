@@ -12,7 +12,8 @@ export interface AgentInstance {
   status: "pending" | "running" | "waiting" | "completed" | "interrupted";
   startedAt: string; endedAt: string | null;
   sessions: OrchestratorSession[];
-  plan: string | null; plans: string[]; parentPlan: string | null;
+  /** Read-only compatibility with pre-v11 saved instances. Never created now. */
+  plan?: string | null; plans?: string[]; parentPlan?: string | null;
   result: string | null;
 }
 export interface AgentCheckpoint {
@@ -28,7 +29,7 @@ export interface AgentCheckpoint {
 }
 export const agentSessions = (state: AgentCheckpoint) => state.agents.flatMap(agent => agent.sessions);
 export const agentDocuments = (state: AgentCheckpoint) => state.agents.flatMap(agent =>
-  [...agent.plans, agent.result, ...agent.sessions.map(session => session.handover)]).filter((path): path is string => path !== null);
+  [...(agent.plans ?? []), agent.result, ...agent.sessions.map(session => session.handover)]).filter((path): path is string => path !== null);
 
 /** One sequential agent tree. A session rollover never creates an instance. */
 export class AgentWorkflow {
@@ -49,7 +50,7 @@ export class AgentWorkflow {
       configuration, goal: { objective: request.prompt, status: "active" },
       rootAgentId: id, activeAgentId: id, agents: [{ id, agent: request.rootAgent!, parentId: null,
         title: "Request", assignment: request.prompt, status: "pending", startedAt: at,
-        endedAt: null, sessions: [], plan: null, plans: [], parentPlan: null, result: null }],
+        endedAt: null, sessions: [], result: null }],
       receipts: {}, pendingAction: null, failure: null, resultSummary: null };
     this.journal = new Journal(store, this.prefix);
   }
@@ -152,8 +153,6 @@ export class AgentWorkflow {
     const agent = this.instance(id);
     return { instanceId: id, parentId: agent.parentId, goal: this.state.goal,
       assignment: agent.assignment,
-      parentPlan: agent.parentPlan ? this.readDocument(agent.parentPlan) : null,
-      plan: agent.plan ? this.readDocument(agent.plan) : null,
       children: this.state.agents.filter(child => child.parentId === id).map(child => ({
         id: child.id, agent: child.agent, assignment: child.assignment, status: child.status,
         result: child.result ? this.readDocument(child.result) : null })) };
@@ -200,8 +199,7 @@ export class AgentWorkflow {
       const title = requireText(args.title), assignment = requireText(args.task);
       const childId = localIdentity("agent", this.state.agents.length + 1);
       this.state.agents.push({ id: childId, agent: args.agent, parentId: id, title, assignment,
-        status: "pending", startedAt: now(), endedAt: null, sessions: [], plan: null,
-        plans: [], parentPlan: agent.plan, result: null });
+        status: "pending", startedAt: now(), endedAt: null, sessions: [], result: null });
       agent.status = "waiting";
       this.state.pendingAction = { kind: "assign", parentId: id, childId };
       this.state.phase = "dispatching";
@@ -213,23 +211,6 @@ export class AgentWorkflow {
       this.state.pendingAction = { kind: "finish", outcome: String(args.status) };
       this.state.phase = "finalizing";
       result = { saved: true, goal: structuredClone(this.state.goal), next: "Return your final customer-facing summary." };
-    } else if (name === "update_plan") {
-      if (Object.keys(args).some(key => !["plan", "explanation"].includes(key)) || !Array.isArray(args.plan)) throw new Error("Invalid plan");
-      let inProgress = 0;
-      const steps = args.plan.map((step: unknown) => {
-        if (!step || typeof step !== "object" || Array.isArray(step)) throw new Error("Invalid plan step");
-        const item = step as Record<string, unknown>;
-        if (Object.keys(item).some(key => !["step", "status"].includes(key)) ||
-            !["pending", "in_progress", "completed"].includes(String(item.status))) throw new Error("Invalid plan status");
-        if (item.status === "in_progress") inProgress++;
-        return `- [${item.status}] ${requireText(item.step)}`;
-      });
-      if (inProgress > 1) throw new Error("At most one plan step may be in_progress");
-      const explanation = args.explanation === undefined ? "" : requireText(args.explanation);
-      const path = `plans/${id}-${String(agent.plans.length + 1).padStart(3, "0")}.md`;
-      await this.document(path, ["# Plan", explanation, ...steps].filter(Boolean).join("\n\n"));
-      agent.plans.push(path); agent.plan = path;
-      result = { saved: true, agentId: id, planRevision: path };
     } else throw new Error("Unknown workflow tool");
     this.state.receipts[key] = { action: name, argsHash, result };
     await this.save();

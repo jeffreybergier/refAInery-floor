@@ -15,7 +15,7 @@ export interface Personality {
   resolvedPrompts?: Record<string, string>;
 }
 export const SDK_VERSION = "1.4.0";
-export const CATALOG_VERSION = "refainery-tools-v7";
+export const CATALOG_VERSION = "refainery-tools-v11";
 interface PersonalityOverlay {
   schemaVersion: 1; id: string; name: string; role: Personality["role"];
   prompts?: PersonalityPrompts; availableTools?: string[]; allowedSkills?: string[];

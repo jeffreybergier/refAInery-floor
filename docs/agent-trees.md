@@ -57,7 +57,7 @@ original goal in their assignment context.
 ## Tree and scheduler
 
 Every spawn creates a new `AgentInstance` with an immutable instance ID,
-definition ID, parent ID, title, assignment and inherited parent-plan reference.
+definition ID, parent ID, title and assignment.
 The stored tree cannot contain cycles: a parent always predates its child.
 Recursive *definitions* are not cyclic *instances*.
 
@@ -80,21 +80,21 @@ final response, its result and native session are published before its immediate
 parent resumes. The parent reviews that evidence and may continue, delegate
 again, or finish its own assignment. Workspace files and processes remain shared.
 
-Each instance has an independent plan history. `update_plan` does not overwrite
-an ancestor's plan. Children receive the parent's saved plan at dispatch,
-original goal, and delegated assignment. A parent receives its direct children's
-results; context does not implicitly copy every descendant conversation.
+Children receive the original goal and delegated assignment. A parent receives
+its direct children's results; context does not implicitly copy every descendant
+conversation. There is no `update_plan` tool, plan revision history, or inherited
+parent-plan field. Continuation handovers and task/result context preserve progress.
 
 Only the root can update the request goal. A child final response completes only
 its assignment. Root goal updates (`complete`, `blocked`, `paused`) are followed
-by a final summary with tools disabled. Completing a plan is not completing a goal.
+by a final summary with tools disabled.
 
 ## Sessions are not child instances
 
 An instance owns an ordered list of native Pi conversations. At context pressure,
 Pi's compaction hook is cancelled and tools are disabled. A clean continuation
 handover is persisted with `context-limit`; only then may the harness open the
-next conversation for the **same** instance. Original objective, parent, plans,
+next conversation for the **same** instance. Original objective, assignment, parent,
 completed children, and accounting are preserved. The previous handover is
 supplied as untrusted notes alongside authoritative control state.
 
@@ -134,10 +134,12 @@ a live context rollover is not a crash-resume feature.
 - `source/backend/pi.ts`: shared native Pi integration, with an instance binding.
 - `source/extensions/workflow.ts`: schemas and Pi-facing workflow tools.
 
-New catalog execution uses tool protocol v10 and storage v3. Historical v8/v9
-checkpoints remain readable; their frozen tool schemas and records are unchanged. Configurations without `agents.json` retain the previous v1
-personality/v7 execution path; their `personality` argument, schemas and authored
-prompts remain unchanged. Historical readers are retained, but no existing run
+New catalog execution uses tool protocol v11 and storage v3. Historical v8–v10
+checkpoints remain readable, including their plans and retired tool grants;
+their frozen tool schemas and records are unchanged. New execution has no plan
+fields or tool. Configurations without `agents.json` retain the v1 personality
+execution path with tool protocol v11; plan exposure and bookkeeping are removed
+there too. Their legacy `personality` delegation argument remains unchanged. Historical readers are retained, but no existing run
 migration or retention is required for rollout. Current test and production
 catalogs are v2; legacy integration fixtures are checked in separately so future
 config edits cannot silently redefine regression tests.

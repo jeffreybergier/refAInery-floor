@@ -23,7 +23,7 @@ export interface Execution {
 export interface Attempt extends Execution {
   number: number; model: string; personality: string; sessionId: string; sessionPath: string;
   handover: string | null; transcript: TranscriptState; stopReason: string | null;
-  review: string; reviewedAt: string | null; retryReason: null; planRevision: string | null;
+  review: string; reviewedAt: string | null; retryReason: null; planRevision?: string | null;
 }
 export interface Goal {
   objective: string;
@@ -46,11 +46,12 @@ export interface Checkpoint {
   configuration: Configuration & { id: string; models: { id: string; provider: string; modelId: string; contextWindow: number; compactionReserveTokens?: number }[]; orchestratorModel: string };
   /** Absent only in historical runs predating the goal protocol. */
   goal?: Goal;
-  plan: string | null; plans: { path: string; turnId: string; at: string }[];
+  /** Read-only pre-v11 plan history. New runs omit these fields. */
+  plan?: string | null; plans?: { path: string; turnId: string; at: string }[];
   orchestrator: { sessionId: string; sessionPath: string; transcript: TranscriptState;
     turns: OrchestratorTurn[]; sessions?: OrchestratorSession[] };
   tasks: { id: string; title: string; model: string; personality?: string; assignment: string; attempts: Attempt[] }[];
-  decisions: { attemptId: string | null; at: string; action: string; summary: string; plan: string | null }[];
+  decisions: { attemptId: string | null; at: string; action: string; summary: string; plan?: string | null }[];
   receipts: Record<string, { action: string; argsHash: string; result: unknown }>;
   pendingAction: { kind: "assign" | "finish"; outcome?: string; summary?: string } | null;
   failure: string | null; resultSummary: string | null;
@@ -78,7 +79,7 @@ export class Workflow {
     this.state = { schemaVersion: 2, runId, requestId: request.id, number: 0, savedAt: at,
       status: "running", phase: "created", startedAt: at, endedAt: null, configuration,
       goal: { objective: request.prompt, status: "active" },
-      plan: null, plans: [], orchestrator: { sessionId: "", sessionPath: "", transcript: notDue(), turns: [] },
+      orchestrator: { sessionId: "", sessionPath: "", transcript: notDue(), turns: [] },
       tasks: [], decisions: [], receipts: {}, pendingAction: null, failure: null, resultSummary: null };
     this.journal = new Journal(store, this.prefix);
   }
@@ -168,8 +169,7 @@ export class Workflow {
     const state = this.state, attempt = state.tasks.at(-1)?.attempts.at(-1);
     return structuredClone({ runId: state.runId, requestId: state.requestId,
       checkpoint: state.number, status: state.status, phase: state.phase, goal: state.goal,
-      plan: state.plan ? { path: state.plan, text: this.readDocument(state.plan) } : null,
-      plans: state.plans, tasks: state.tasks, decisions: state.decisions,
+      tasks: state.tasks, decisions: state.decisions,
       receipts: state.receipts, pendingAction: state.pendingAction,
       orchestratorSessions: state.orchestrator.sessions,
       latestWorkerHandover: attempt?.handover
@@ -246,27 +246,7 @@ export class Workflow {
       const turn = this.state.orchestrator.turns.at(-1);
       if (sessionId !== this.state.orchestrator.sessionId || this.state.phase !== "planning" ||
           !turn || turn.endedAt || this.state.pendingAction) throw new Error("Not an active planning turn");
-      if (name === "update_plan") {
-        const path = `plans/${numbered(this.state.plans.length + 1)}.md`;
-        if (Object.keys(args).some(key => !["plan", "explanation"].includes(key)) || !Array.isArray(args.plan)) {
-          throw new Error("Expected a plan array and optional explanation");
-        }
-        let inProgress = 0;
-        const steps = args.plan.map((item: unknown) => {
-          if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("Invalid plan step");
-          const step = item as Record<string, unknown>;
-          if (Object.keys(step).some(key => !["step", "status"].includes(key)) ||
-              !["pending", "in_progress", "completed"].includes(String(step.status))) throw new Error("Invalid plan status");
-          if (step.status === "in_progress") inProgress++;
-          return `- [${step.status}] ${requireText(step.step)}`;
-        });
-        if (inProgress > 1) throw new Error("At most one plan step may be in_progress");
-        const explanation = args.explanation === undefined ? "" : requireText(args.explanation);
-        await this.document(path, ["# Plan", explanation, ...steps].filter(Boolean).join("\n\n"));
-        this.state.plan = path;
-        this.state.plans.push({ path, turnId: turn.id, at: now() });
-        result = { saved: true, planRevision: path };
-      } else if (name === "spawn_agent" || name === "update_goal") {
+      if (name === "spawn_agent" || name === "update_goal") {
         if (this.state.goal?.status !== "active") throw new Error("Goal is not active");
         const summary = name === "spawn_agent" ? requireText(args.rationale) : `Goal marked ${String(args.status)}`;
         const last = this.state.tasks.at(-1)?.attempts.at(-1);
@@ -283,9 +263,10 @@ export class Workflow {
           this.state.pendingAction = { kind: "finish", outcome: String(args.status) };
         }
         if (last) { last.review = "decided"; last.reviewedAt = now(); }
-        this.state.decisions.push({ attemptId: last?.id ?? null, at: now(), action: name, summary, plan: this.state.plan });
-        result = { saved: true, action: name, planRevision: this.state.plan,
-          ...(name === "update_goal" ? { goal: structuredClone(this.state.goal), next: "Return your final customer-facing summary." } : { yield: true }) };
+        this.state.decisions.push({ attemptId: last?.id ?? null, at: now(), action: name, summary });
+        result = { saved: true, action: name,
+          // Preserve the legacy update_goal response shape without maintaining plan state.
+          ...(name === "update_goal" ? { planRevision: null, goal: structuredClone(this.state.goal), next: "Return your final customer-facing summary." } : { yield: true }) };
       } else throw new Error("Tool not authorized for orchestrator");
     } else throw new Error("Tool not authorized for this attempt");
     this.state.receipts[key] = { action: name, argsHash, result };
@@ -379,9 +360,9 @@ export async function loadRun(store: Store, id: string) {
     }
   }
   if (!state) throw new Error("Missing committed checkpoint");
-  const referenced = new Set(state.schemaVersion === 3 ? agentDocuments(state) : [state.plan, ...state.plans.map(p => p.path),
+  const referenced = new Set(state.schemaVersion === 3 ? agentDocuments(state) : [state.plan, ...(state.plans ?? []).map(p => p.path),
     ...(state.orchestrator.sessions ?? []).map(session => session.handover),
-    ...state.tasks.flatMap(t => t.attempts.map(a => a.handover))].filter((p): p is string => p !== null));
+    ...state.tasks.flatMap(t => t.attempts.map(a => a.handover))].filter((p): p is string => typeof p === "string"));
   for (const path of referenced) if (!documents.has(path)) throw new Error("Missing accepted document");
   const identities = runSessions(state);
   for (const publication of sessions.values()) {

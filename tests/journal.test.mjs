@@ -57,10 +57,17 @@ test('journal write failure poisons all later writes instead of continuing with 
   await assert.rejects(journal.append('document', { third: true }), /degraded/);
 });
 
-test('runtime v2 freezes config once and reconstructs plans without checkpoint/document files', async t => {
+test('historical v2 plan journals remain readable without checkpoint/document files', async t => {
   const { flow, store } = await jsonlFixture(await directory(t));
   await flow.beginTurn();
-  for (let i = 0; i < 5; i++) await flow.action('orchestrator', flow.state.orchestrator.sessionId, `plan-${i}`, 'update_plan', { explanation: `Plan ${i}`, plan: [] });
+  // Reconstruct the old stored shape, without reviving the removed tool.
+  for (let i = 0; i < 5; i++) {
+    const path = `plans/00000${i + 1}.md`;
+    await flow.document(path, `# Plan\n\nPlan ${i}`);
+    flow.state.plan = path;
+    flow.state.plans.push({ path, turnId: flow.state.orchestrator.turns.at(-1).id, at: new Date().toISOString() });
+    await flow.save();
+  }
   const saved = await loadRun(store, flow.state.runId);
   assert.deepEqual(saved.state, flow.state); assert.equal(saved.history.length, 7);
   assert.equal(saved.documents.length, 5); assert.equal(saved.documents.find(document => document.path === saved.state.plan).text, '# Plan\n\nPlan 4');

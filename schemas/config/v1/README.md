@@ -91,18 +91,18 @@ run configurations are not reinterpreted using the new input schema.
 ## Tools and enforcement
 
 `availableTools` remains an optional compatibility field. If omitted, the
-orchestrator gets `get_goal`, `update_goal`, `update_plan`, `spawn_agent`, `read`,
+orchestrator gets `get_goal`, `update_goal`, `spawn_agent`, `read`,
 `web_search`, and `web_fetch`; subagents get `get_goal`, `read`, `write`, `edit`,
 `bash`, `web_search`, and `web_fetch`. Both roles
 also always receive `skill_list` and `skill_read`, including when an explicit
 `availableTools` list omits them. `allowedSkills` controls their accessible data.
 
 Explicit lists must contain unique role-authorized IDs and retain all required
-workflow tools. Orchestrators require all four goal/plan/delegation tools;
+workflow tools. Orchestrators require all three goal/delegation tools;
 workers require only `get_goal`. Lists can restrict optional tools. Production
 uses provider-native web capabilities; the faux transport omits them to remain
 offline. Unsupported production transport/capability combinations still fail.
-New configs reject `finish_task`, `finish_request`, and `spawn_subagent`; use
+New configs reject `update_plan`, `finish_task`, `finish_request`, and `spawn_subagent`; use
 final-response handovers, `update_goal`, and `spawn_agent` instead.
 
 The frozen `subagentIds` list drives both the `spawn_agent` personality enum
@@ -153,11 +153,11 @@ Review behavior in the marked text sections at the top of:
 
 - `source/agents/shared.ts`: shared instructions and corrective guidance.
 - `source/agents/orchestrator.ts`: `instructions`, `firstPrompt`, `firstReply`,
-  `finalAnswer`, and `subagentReview`, plus the editable `planTemplate` constant.
+  `finalAnswer`, and `subagentReview`.
 - `source/agents/subagent.ts`: `instructions`, `firstPrompt`, `firstReply`, and
   `finalAnswer`, plus the handover format and context-handback prompt. The format
   guides the agent but is not enforced as a submission prerequisite.
-- `source/extensions/workflow.ts`: goal, plan and delegation tool descriptions.
+- `source/extensions/workflow.ts`: goal and delegation tool descriptions.
   Schemas and handlers follow the text section.
 - `source/backend/workflow.ts`: workflow state and persistence logic. Diagnostic
   errors stay near their checks.
@@ -170,21 +170,20 @@ not a validated live-model prompting strategy. Do not add inline behavioral pros
 | Slot | Role and timing |
 | --- | --- |
 | `instructions` | System-role guidance, composed with shared harness instructions and optional personality. Orchestrator marker: `{{ AVAILABLE_SUBAGENTS }}`. |
-| `firstPrompt` | Initial user-role guidance. Orchestrator markers: `{{ GOAL }}`, `{{ PLAN_TEMPLATE }}`. Subagent markers: `{{ ASSIGNMENT }}`, `{{ GOAL }}`, `{{ PLAN }}`, `{{ HANDOVER_TEMPLATE }}`. `{{ REQUEST }}` remains a compatibility alias. |
+| `firstPrompt` | Initial user-role guidance. Orchestrator marker: `{{ GOAL }}`. Subagent markers: `{{ ASSIGNMENT }}`, `{{ GOAL }}`, `{{ HANDOVER_TEMPLATE }}`. `{{ REQUEST }}` remains a compatibility alias. |
 | `firstReply` | Assistant-role history seeded once immediately after that initial user message, before the first model call. Blank means no seed. |
 | `finalAnswer` | Orchestrator continuation after a clean text-only stop while the goal is active; worker reminder only after an empty final response. Blank disables it. |
 | `subagentReview` | Orchestrator-only user-role guidance after a handover, followed by attempt ID, stop reason, and handover as JSON. |
 
-Orchestrator request and plan markers expand in one pass when building the initial
-message. Inserted request and plan content is not recursively substituted. The plan
-guidance comes from `planTemplate` at the top of `source/agents/orchestrator.ts`
-and is saved in the run snapshot. The default prompt relies on the seeded
-`get_goal` exchange rather than repeating the objective. Even empty guidance
-retains that exchange; there is no appended request-JSON fallback. Subagent markers likewise expand in one
-pass: the delegated assignment, original user request, saved plan at dispatch,
-and snapshotted handover format. With no saved plan, the runner supplies an empty
-plan string. Missing request or plan context for a referenced
-marker is an error. Without an assignment marker, assignment JSON is appended.
+Orchestrator request markers expand in one pass when building the initial
+message. Inserted request content is not recursively substituted. The default
+prompt relies on the seeded `get_goal` exchange rather than repeating the
+objective. Even empty guidance retains that exchange; there is no appended
+request-JSON fallback. Subagent markers likewise expand in one pass: the
+delegated assignment, original user request, and snapshotted handover format.
+Missing request context for a referenced marker is an error. Plan tools,
+bookkeeping and prompt markers were removed in tool protocol v11; historical
+saved records remain readable. Without an assignment marker, assignment JSON is appended.
 These data markers are supported in `firstPrompt`. The subagent also supports
 `{{ HANDOVER_TEMPLATE }}` in `instructions`, substituting the snapshotted format
 inline in one pass instead of appending it again. Without that marker, the format

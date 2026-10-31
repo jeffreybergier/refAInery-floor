@@ -5,7 +5,7 @@ import { Ajv2020 } from 'ajv/dist/2020.js';
 import { loadConfiguration } from '../source/backend/config.ts';
 import disabled, { createWorkflowExtension } from '../source/extensions/workflow.ts';
 
-const names = ['get_goal', 'update_goal', 'update_plan', 'spawn_agent'];
+const names = ['get_goal', 'update_goal', 'spawn_agent'];
 function register(allowed = names, host = async () => ({ saved: true }), ids = ['worker']) {
   const tools = [];
   createWorkflowExtension(Type, allowed, host, ids)({ registerTool: tool => tools.push(tool) });
@@ -36,19 +36,19 @@ test('only delegation terminates; goal updates allow the final customer response
   }
 });
 
-test('goal and plan schemas reject old completion arguments and unknown fields', () => {
+test('goal schemas reject old completion arguments and retired tools stay absent', () => {
   const tools = register();
   const validate = name => new Ajv2020({ strict: true }).compile(tools.find(t => t.name === name).parameters);
-  const get = validate('get_goal'), update = validate('update_goal'), plan = validate('update_plan');
+  const get = validate('get_goal'), update = validate('update_goal');
   assert(get({}));
   assert(!get({ objective: 'Replacement' }));
   for (const status of ['complete', 'blocked', 'paused']) assert(update({ status }));
   for (const status of ['completed', 'success', 'failure', 'active', 'context-limit']) assert(!update({ status }));
   assert(!update({ status: 'complete', summary: 'Not part of the API' }));
-  assert(plan({ plan: [{ step: 'Verify', status: 'pending' }], explanation: 'Next step' }));
-  assert(!plan({ markdown: '# Old format' }));
-  assert(!plan({ plan: [{ step: 'Verify', status: 'complete' }] }));
-  assert.equal(register(['finish_task', 'finish_request', 'create_goal', 'spawn_subagent']).length, 0);
+  assert.equal(register(['update_plan', 'finish_task', 'finish_request', 'create_goal', 'spawn_subagent']).length, 0);
+  const retired = [];
+  createWorkflowExtension(Type, ['update_plan'], async () => ({}), ['tester'], true)({ registerTool: tool => retired.push(tool) });
+  assert.deepEqual(retired, []);
 });
 
 test('catalog spawn accepts only an allowed agent, a 128-character title and a task', () => {

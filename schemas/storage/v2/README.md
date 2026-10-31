@@ -1,6 +1,10 @@
 # Storage v2: native sessions and a workflow journal
 
-New runs use this format exclusively. There is no v1 runtime reader or migration.
+Legacy-personality runs use this format; catalog runs use storage v3. There is
+no v1 runtime reader or migration. Tool protocol v11 omits `plan`, `plans`,
+decision `plan`, and attempt `planRevision` fields and creates no plan documents.
+Plan-related descriptions below apply only to historical records, which remain
+readable. `update_goal` and durable finalization remain unchanged.
 `../v1/request.schema.json` still defines immutable intake. The historical v1
 checkpoint schema and design fixtures are not runtime storage.
 

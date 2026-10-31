@@ -22,7 +22,7 @@ runs/<run-id>/
 - `activeAgentId`: instance currently executing/dispatching, or null when stopped.
 - `agents`: ordered instances, each referencing a config definition via `agent`
   and its immediate parent via `parentId`.
-- Per-instance plans, parent-plan reference, result document and ordered sessions.
+- Per-instance assignment, result document and ordered sessions.
 - A single pending dispatch/finalization action and durable tool-call receipts.
 
 Each instance is `pending`, `running`, `waiting`, `completed`, or `interrupted`.
@@ -30,10 +30,11 @@ At most one branch is unfinished while running: waiting ancestors and one active
 instance, plus its pending child at the dispatch boundary. Definitions may recurse,
 but immutable parent links always point to earlier instances, forming a tree.
 
-Accepted plans/results/handoffs are immutable Markdown documents inside the
-journal, not independently mutable files. `plans/agent-002-001.md` belongs to the
-second instance; `handovers/agent-002-001.md` is its first conversation's result
-or context handover. Only referenced documents are exposed by the read API.
+Accepted results/handoffs are immutable Markdown documents inside the journal,
+not independently mutable files. `handovers/agent-002-001.md` is the second
+instance's first conversation result or context handover. Only referenced
+documents are exposed by the read API. Historical plan documents remain readable;
+new instances omit `plan`, `plans`, and `parentPlan` entirely.
 
 Session publications describe synced, checksummed native JSONL prefixes. A child
 cannot start before the parent's dispatch is published, and a parent cannot
@@ -41,12 +42,12 @@ resume before its child's final response/session/checkpoint is durable. Context
 rollover publishes the old conversation before starting its successor; rollover
 never changes instance identity or completes the assignment.
 
-Frozen catalog sources use config schema v2 and tool protocol v10 (historical v8/v9
-remains readable). Definitions may select model IDs; `models` contains the frozen
+Frozen catalog sources use config schema v2 and tool protocol v11 (historical v8–v10
+remain readable). Definitions may select model IDs; `models` contains the frozen
 default plus any distinct definition-selected models and their resolved limits.
 The tool's `task` input remains stored as `assignment`. Every checkpoint
 references the same configuration hash. Validation enforces immutable instance
-identity/assignment/parent, append-only plans and conversations, unique session
+identity/assignment/parent, append-only conversations, unique session
 IDs and paths, terminal boundaries and frozen delegation grants. Inference
 records use schema v2 with `agentId` (definition) and `agentInstanceId` (invocation),
 not `personalityId`, and must reference a conversation owned by that instance. The reader does not load Pi or execute extensions.

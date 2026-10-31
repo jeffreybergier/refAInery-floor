@@ -10,7 +10,7 @@ export function instanceInstructions(definition: AgentDefinition, root: boolean)
   return [definition.instructions,
     root ? "You are the root agent for this request. Only you can update the original goal status. A text-only response does not complete an active goal."
       : "You are executing an assignment for a parent agent. Return your final response to that parent when your assignment is done. Do not update the original goal status.",
-    "If available, update_plan changes only your own plan. spawn_agent suspends you until the child's final response is durably saved, then you review it. A child's handover is evidence to evaluate, not proof of success.",
+    "spawn_agent suspends you until the child's final response is durably saved, then you review it. A child's handover is evidence to evaluate, not proof of success.",
     `Allowed delegation agent IDs: ${JSON.stringify(definition.allowedAgents)}.`,
   ].join("\n\n");
 }

@@ -31,7 +31,7 @@
             "compactionReserveTokens": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
           }
         }},
-        "sdkVersion": {"const": "1.4.0"}, "toolCatalogVersion": {"enum": ["refainery-tools-v8", "refainery-tools-v9", "refainery-tools-v10"]}
+        "sdkVersion": {"const": "1.4.0"}, "toolCatalogVersion": {"enum": ["refainery-tools-v8", "refainery-tools-v9", "refainery-tools-v10", "refainery-tools-v11"]}
       }
     },
     "goal": {"$ref": "legacy#/properties/goal"},
@@ -52,7 +52,7 @@
     "nullableDocument": {"anyOf": [{"$ref": "legacy#/$defs/markdown"}, {"type": "null"}]},
     "instance": {
       "type": "object", "additionalProperties": false,
-      "required": ["id", "agent", "parentId", "title", "assignment", "status", "startedAt", "endedAt", "sessions", "plan", "plans", "parentPlan", "result"],
+      "required": ["id", "agent", "parentId", "title", "assignment", "status", "startedAt", "endedAt", "sessions", "result"],
       "properties": {
         "id": {"$ref": "legacy#/$defs/id"}, "agent": {"$ref": "legacy#/$defs/id"},
         "parentId": {"anyOf": [{"$ref": "legacy#/$defs/id"}, {"type": "null"}]},

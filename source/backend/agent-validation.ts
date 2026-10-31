@@ -7,7 +7,11 @@ const ajv = new Ajv2020({ strict: true });
 (addFormatsModule as unknown as (instance: Ajv2020) => void)(ajv);
 const schema = (path: string) => JSON.parse(readFileSync(new URL(`../../schemas/${path}`, import.meta.url), "utf8"));
 ajv.addSchema(schema("storage/v2/state.schema.json"), "legacy");
-ajv.addSchema(schema("config/v2/agent.schema.json"), "agent-definition");
+// Historical frozen definitions may contain the retired tool. New config loading
+// uses the current schema, and current checkpoints reject it below.
+const historicalDefinition = schema("config/v2/agent.schema.json");
+historicalDefinition.properties.availableTools.items.enum.push("update_plan");
+ajv.addSchema(historicalDefinition, "agent-definition");
 const validate = ajv.compile<AgentCheckpoint>(schema("storage/v3/state.schema.json"));
 const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const before = (a: string, b: string) => Date.parse(a) <= Date.parse(b);
@@ -30,11 +34,16 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
       state.configuration.models.some(model => model.compactionReserveTokens !== undefined && model.compactionReserveTokens >= model.contextWindow)) {
     throw new Error("Invalid frozen agent catalog");
   }
+  const current = state.configuration.toolCatalogVersion === "refainery-tools-v11";
+  if (current && (definitions.some(agent => agent.availableTools.includes("update_plan")) ||
+      state.agents.some(agent => ["plan", "plans", "parentPlan"].some(key => Object.hasOwn(agent, key))))) {
+    throw new Error("Retired plan bookkeeping in current protocol");
+  }
   const root = state.agents[0]!;
   if (root.id !== state.rootAgentId || root.parentId !== null || root.assignment !== state.goal.objective ||
       !definitions.find(agent => agent.id === root.agent)?.availableTools.includes("update_goal") ||
       new Set(state.agents.map(agent => agent.id)).size !== state.agents.length) throw new Error("Invalid agent tree root");
-  if (Object.values(state.receipts).some(receipt => !["spawn_agent", "update_plan", "update_goal"].includes(receipt.action))) {
+  if (Object.values(state.receipts).some(receipt => !(current ? ["spawn_agent", "update_goal"] : ["spawn_agent", "update_plan", "update_goal"]).includes(receipt.action))) {
     throw new Error("Legacy action in agent protocol");
   }
   const seen = new Map<string, typeof root>();
@@ -43,15 +52,16 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
     const parent = agent.parentId ? seen.get(agent.parentId) : null;
     if (!definitionIds.has(agent.agent) || (agent !== root && !parent) ||
         (parent && !definitions.find(definition => definition.id === parent.agent)!.allowedAgents.includes(agent.agent)) ||
-        (agent.parentPlan !== null && !parent?.plans.includes(agent.parentPlan)) ||
-        agent.plan !== (agent.plans.at(-1) ?? null) ||
+        (!current && (agent.parentPlan === undefined || !agent.plans || agent.plan === undefined ||
+          (agent.parentPlan !== null && !parent?.plans?.includes(agent.parentPlan)) ||
+          agent.plan !== (agent.plans.at(-1) ?? null))) ||
         !before(state.startedAt, agent.startedAt) || !before(agent.startedAt, state.savedAt) ||
         (agent.endedAt !== null && (!before(agent.startedAt, agent.endedAt) || !before(agent.endedAt, state.savedAt))) ||
         (["completed", "interrupted"].includes(agent.status) !== (agent.endedAt !== null)) ||
         ((agent.status === "completed") !== (agent.result !== null))) throw new Error("Invalid agent instance");
     if (agent.status === "pending" && agent.sessions.length) throw new Error("Pending agent has sessions");
     if (["running", "waiting", "completed"].includes(agent.status) && !agent.sessions.length) throw new Error("Missing agent conversation");
-    for (const path of agent.plans) {
+    for (const path of agent.plans ?? []) {
       if (documents.has(path)) throw new Error("Duplicate agent document");
       documents.add(path);
     }
@@ -129,7 +139,7 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
     if (["id", "agent", "parentId", "title", "assignment", "startedAt", "parentPlan"].some(key =>
       !equal(old[key as keyof typeof old], next[key as keyof typeof next])) ||
       (old.endedAt && !equal(old, next)) || old.sessions.length > next.sessions.length ||
-      next.sessions.length > old.sessions.length + 1 || old.plans.some((plan, i) => next.plans[i] !== plan)) throw new Error("Changed agent history");
+      next.sessions.length > old.sessions.length + 1 || (old.plans ?? []).some((plan, i) => next.plans?.[i] !== plan)) throw new Error("Changed agent history");
     for (const [i, session] of old.sessions.entries()) {
       const current = next.sessions[i]!;
       if (session.sessionId !== current.sessionId || session.sessionPath !== current.sessionPath ||

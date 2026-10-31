@@ -97,7 +97,7 @@ for (const role of ['orchestrator', 'subagent']) {
 test('long tool arguments survive the real provider adapter and reach the workflow intact', async t => {
   const { agent, flow } = await setup(t);
   await flow.beginTurn();
-  const markdown = '# Large plan\n' + 'Detailed implementation instructions. '.repeat(1000);
+  const markdown = '# Large assignment\n' + 'Detailed implementation instructions. '.repeat(1000);
   const original = agent.session.agent.streamFunction;
   let calls = 0;
   agent.session.agent.streamFunction = (model, context, options) => original(model, context, {
@@ -106,13 +106,13 @@ test('long tool arguments survive the real provider adapter and reach the workfl
       const payload = JSON.parse(init.body);
       assert.equal('max_tokens' in payload || 'max_completion_tokens' in payload, false);
       if (calls++ === 0) return completion({ role: 'assistant', tool_calls: [{ index: 0,
-        id: 'large-plan', type: 'function', function: { name: 'update_plan', arguments: JSON.stringify({ explanation: markdown, plan: [] }) } }] }, 'tool_calls');
-      return completion({ role: 'assistant', content: 'Plan saved.' });
+        id: 'large-task', type: 'function', function: { name: 'spawn_agent', arguments: JSON.stringify({ personality: 'worker', model: 'default', title: 'Large task', assignment: markdown, rationale: 'Test intact arguments' }) } }] }, 'tool_calls');
+      return completion({ role: 'assistant', content: 'Task saved.' });
     },
   });
-  await agent.prompt('Save the plan.');
-  assert.equal(calls, 2);
-  assert.equal(flow.readDocument(flow.state.plan), '# Plan\n\n' + markdown);
+  await agent.prompt('Delegate the task.');
+  assert.equal(calls, 1);
+  assert.equal(flow.state.tasks[0].assignment, markdown);
 });
 
 async function startWorker(flow, agent) {
@@ -127,7 +127,7 @@ async function startWorker(flow, agent) {
   const task = flow.state.tasks.at(-1);
   task.attempts.push({ id: `${task.id}-attempt-001`, title: task.title, number: 1, model: 'default', personality: 'worker',
     sessionId: agent.sessionId, sessionPath: agent.path, status: 'running', startedAt: new Date().toISOString(), endedAt: null,
-    handover: null, transcript: notDue(), stopReason: null, review: 'not-submitted', reviewedAt: null, retryReason: null, planRevision: null });
+    handover: null, transcript: notDue(), stopReason: null, review: 'not-submitted', reviewedAt: null, retryReason: null });
   flow.state.pendingAction = null;
   flow.state.phase = 'executing';
   await flow.save();

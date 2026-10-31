@@ -67,9 +67,6 @@ callback. This avoids runtime module resolution from the separate config repo.
 - `update_goal({status})` accepts `complete`, `blocked`, or `paused`, only from
   the orchestrator. After persistence it allows a final customer response, not
   further tools. This is not an independent correctness check.
-- `update_plan({plan, explanation?})` takes `{step, status}` entries using
-  `pending`, `in_progress`, or `completed`, with at most one in progress. It
-  stores a rendered Markdown revision without ending the turn.
 - `spawn_agent` saves the next task and yields. Catalog agents use only `agent`,
   `title` (1–128 characters), and `task`. Models belong to agent definitions;
   `allowedAgents` limits delegation choices. The result is `{agentID, title}`,
@@ -77,8 +74,8 @@ callback. This avoids runtime module resolution from the separate config repo.
   signaling is unchanged. Legacy personality execution retains
   its personality/model/title/assignment/rationale arguments.
 
-The catalog tool protocol is `refainery-tools-v10`; legacy execution uses
-`refainery-tools-v7`. `create_goal` is not exposed; intake
+New execution uses `refainery-tools-v11` for both catalog and legacy personalities.
+`update_plan` is removed, including its active bookkeeping; old records remain readable. `create_goal` is not exposed; intake
 creates the goal. Workers use ordinary final responses, not `finish_task`.
 The harness records their stop reason as `final-response` or `context-limit`.
 No `finish_request` remains. A goal update plus a durable final summary/session
@@ -87,12 +84,12 @@ retain phase `waiting-for-user` and block fresh intake until recovery/archive.
 There is no automatic resume or user-answer ingestion. Old calls are rejected
 for new execution, but saved historical runs remain readable.
 
-All four tools execute sequentially. `spawn_agent` alone returns Pi's termination
+All three tools execute sequentially. `spawn_agent` alone returns Pi's termination
 flag, after the backend acknowledges durable state. Delegation and goal updates
 cannot share a batch with another tool. Errors become failed tool results, never
 fabricated success. Default file loading registers no tools. Role checks,
 mutation idempotency, sequential scheduling and publication remain backend-owned.
-There is no plan-before-action requirement or single-assignment limit; handover
+There is no separate plan state or single-assignment limit; handover
 headings and completion verification are instructions, not validation gates.
 The startup goal exchange uses the same goal-read handler but is harness-seeded
 assistant/tool history, visibly marked as such, not an extra inference.

@@ -13,7 +13,7 @@ export interface AgentDefinition {
   availableTools: string[]; allowedAgents: string[]; allowedSkills: string[];
   prompts: { firstPrompt: string; firstReply: string; finalAnswer: string; childReview: string };
 }
-export const agentTools = ["get_goal", "update_goal", "update_plan", "spawn_agent",
+export const agentTools = ["get_goal", "update_goal", "spawn_agent",
   "read", "write", "edit", "bash", "skill_list", "skill_read", "web_search", "web_fetch"];
 export interface AgentConfiguration {
   schemaVersion: 2; rootAgent: string; agents: AgentDefinition[];
@@ -77,5 +77,5 @@ export async function loadAgentConfiguration(root: string): Promise<AgentConfigu
     extensions.push({ name, code, sha256: createHash("sha256").update(code).digest("hex") });
   }
   return { schemaVersion: 2, rootAgent: manifest.rootAgent, agents, runtime, skills,
-    extensions, sdkVersion: "1.4.0", toolCatalogVersion: "refainery-tools-v10" };
+    extensions, sdkVersion: "1.4.0", toolCatalogVersion: "refainery-tools-v11" };
 }

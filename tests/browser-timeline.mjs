@@ -121,10 +121,10 @@ try {
   assert.deepEqual(await rootTable.locator(':scope > thead > tr > th').allTextContents(), ['name', 'description', 'parameters']);
   const rows = rootTable.locator(':scope > tbody > tr');
   assert.equal(await rows.count(), 5);
-  assert.match(await tools.locator('.structured-host > .structured-collection > .structured-status').textContent(), /5 of 7 Items/);
+  assert.match(await tools.locator('.structured-host > .structured-collection > .structured-status').textContent(), /5 of 6 Items/);
   await rootToggle.focus(); await page.keyboard.press('Enter');
-  await rows.nth(6).waitFor();
-  assert.equal(await rows.count(), 7);
+  await rows.nth(5).waitFor();
+  assert.equal(await rows.count(), 6);
   assert.deepEqual(await rootTable.locator(':scope > thead > tr > th').allTextContents(), ['name', 'description', 'parameters', 'availability']);
   await rootToggle.click();
   assert.equal(await rows.count(), 5);

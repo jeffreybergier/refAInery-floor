@@ -130,8 +130,8 @@ test('actual server boot rejects missing skills, unknown tools, and role-forbidd
     [overlay('worker', ['missing.md']), /worker allows missing skill: missing.md/],
     [{ ...overlay('worker'), availableTools: ['unknown_tool', 'get_goal'] }, /Unauthorized tool.*worker.*unknown_tool/],
     [{ ...overlay('worker'), availableTools: ['spawn_agent', 'get_goal'] }, /Unauthorized tool.*worker.*spawn_agent/],
-    [{ ...overlay('orchestrator'), availableTools: ['unknown_tool', 'get_goal', 'update_goal', 'update_plan', 'spawn_agent'] }, /Unauthorized tool.*unknown_tool/],
-    [{ ...overlay('orchestrator'), availableTools: ['bash', 'get_goal', 'update_goal', 'update_plan', 'spawn_agent'] }, /Unauthorized tool.*bash/],
+    [{ ...overlay('orchestrator'), availableTools: ['unknown_tool', 'get_goal', 'update_goal', 'spawn_agent'] }, /Unauthorized tool.*unknown_tool/],
+    [{ ...overlay('orchestrator'), availableTools: ['bash', 'get_goal', 'update_goal', 'spawn_agent'] }, /Unauthorized tool.*bash/],
     [{ ...overlay('orchestrator'), availableTools: [] }, /Missing workflow tool/],
   ]) {
     for (const id of ['orchestrator', 'worker']) await save(root, id, overlay(id));
@@ -149,7 +149,7 @@ test('real Pi sessions call skill tools without workspace tools and preserve the
   const root = await setup(t);
   for (const id of ['orchestrator', 'worker']) await save(root, id, {
     ...overlay(id, ['review.md']),
-    availableTools: id === 'worker' ? ['get_goal'] : ['get_goal', 'update_goal', 'update_plan', 'spawn_agent'],
+    availableTools: id === 'worker' ? ['get_goal'] : ['get_goal', 'update_goal', 'spawn_agent'],
   });
   const config = await loadConfiguration(root), store = new Store(root);
   const flow = new Workflow(store, await enqueue(store, 'Test skills'), {

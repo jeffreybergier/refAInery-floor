@@ -67,9 +67,9 @@ for (const id of ['implementer', 'tester']) {
 }
 const tools = entries.filter(e => e.type === 'message' && e.message.role === 'toolResult');
 assert.equal(entries.filter(e => e.customType === 'refainery-seeded-get-goal').length, 1);
-assert.equal(tools.filter(e => e.message.toolName === 'get_goal').length, 1);
-assert(!tools.some(e => ['finish_task', 'finish_request', 'spawn_subagent'].includes(e.message.toolName)));
-for (const name of ['get_goal', 'update_plan', 'spawn_agent', 'write', 'read', 'edit', 'bash', 'update_goal']) {
+assert.equal(tools.filter(e => e.message.toolName === 'get_goal').length, 3);
+assert(!tools.some(e => ['update_plan', 'finish_task', 'finish_request', 'spawn_subagent'].includes(e.message.toolName)));
+for (const name of ['get_goal', 'spawn_agent', 'write', 'read', 'edit', 'bash', 'update_goal']) {
   assert.ok(tools.some(e => e.message.toolName === name && !e.message.isError), name);
 }
 for (const mode of ['test', 'prod']) {
@@ -194,9 +194,9 @@ for (const [name, status, beforeDispatch] of [
   assert.equal(state.orchestrator.transcript.state, 'saved');
   assert.equal(state.tasks.length, beforeDispatch ? 0 : 1);
   if (beforeDispatch) {
-    assert.equal(state.plan, null);
-    assert.deepEqual(state.plans, []);
-    assert.equal(state.decisions[0].plan, null);
+    assert.equal(Object.hasOwn(state, 'plan'), false);
+    assert.equal(Object.hasOwn(state, 'plans'), false);
+    assert.equal(Object.hasOwn(state.decisions[0], 'plan'), false);
   }
   assert.equal(data.inferences.length, responses.length);
   if (!beforeDispatch) assert.equal(state.tasks[0].attempts[0].stopReason, 'final-response');
@@ -236,10 +236,9 @@ for (const [name, status, beforeDispatch] of [
     entry.message.content === state.configuration.agentText.subagent.contextHandback).length, 1);
   assert.equal(native.some(entry => ['compaction', 'context_edit'].includes(entry.type)), false);
 }
-// Sequential verification workers share a container and files. Plans are
-// optional and an existing revision may be reused across every review turn.
-for (const withPlan of [false, true]) {
-  const root = join(storage, withPlan ? 'reused-plan-workers' : 'no-plan-workers');
+// Sequential verification workers share a container and files without plan state.
+{
+  const root = join(storage, 'no-plan-workers');
   await mkdir(root);
   const assign = (personality, title) => ({ agent: 'orchestrator', tool: 'spawn_agent', arguments: {
     personality, model: 'default', title, assignment: title, rationale: 'Continue the work',
@@ -263,17 +262,17 @@ for (const withPlan of [false, true]) {
     { agent: 'orchestrator', tool: 'update_goal', arguments: { status: 'complete' } },
     { agent: 'orchestrator', text: 'Artifact created and verified.' },
   ];
-  const responses = withPlan ? [scenario.responses[0], ...workerSteps] : workerSteps;
+  const responses = workerSteps;
   const result = await runOnce({ ...options, storage: root, scenario: { ...scenario, responses } });
   assert.equal(result.outcome, 'completed');
   const store = new Store(root), saved = await loadProduction(store);
   const state = saved.runs[0].checkpoints.at(-1);
   assert.equal(state.tasks.length, 3);
   assert.equal(state.orchestrator.turns.length, 4);
-  assert.equal(state.plans.length, withPlan ? 1 : 0);
+  assert.equal(Object.hasOwn(state, 'plans'), false);
   assert.equal(saved.inferences.length, responses.length);
   assert.equal(state.decisions.length, 4);
-  for (const decision of state.decisions) assert.equal(decision.plan, state.plan);
+  for (const decision of state.decisions) assert.equal(Object.hasOwn(decision, 'plan'), false);
   const attempts = state.tasks.flatMap(task => task.attempts);
   assert.deepEqual(state.configuration.subagentIds, ['implementer', 'tester']);
   assert.deepEqual(state.tasks.map(task => task.personality), ['implementer', 'tester', 'implementer']);
@@ -284,7 +283,7 @@ for (const withPlan of [false, true]) {
     const taskId = `task-${String(index + 1).padStart(3, '0')}`;
     assert.equal(state.tasks[index].id, taskId);
     assert.equal(attempt.id, `${taskId}-attempt-001`);
-    assert.equal(attempt.planRevision, state.plan);
+    assert.equal(Object.hasOwn(attempt, 'planRevision'), false);
     assert.equal(attempt.review, 'decided');
     assert.equal(attempt.transcript.state, 'saved');
     const session = (await readFile(store.path('runs', result.runId, attempt.sessionPath), 'utf8'))
@@ -298,7 +297,6 @@ for (const withPlan of [false, true]) {
     assert.equal(text, subagentFirstPrompt(state.tasks[index].assignment,
       personality.resolvedPrompts.firstPrompt, {
         request: scenario.prompt,
-        plan: withPlan ? saved.documents.find(d => d.path === state.plan).text : '',
         handoverTemplate: personality.resolvedPrompts.handover,
       }));
   }
@@ -306,8 +304,8 @@ for (const withPlan of [false, true]) {
   assert.equal(saved.runs[0].sessions.length, 4);
   assert.equal(state.tasks.length, 3);
   assert.equal(state.tasks.filter(task => task.attempts.at(-1).review === 'decided').length, 3);
-  assert.equal(state.plan === null, !withPlan);
-  if (!withPlan) {
+  assert.equal(Object.hasOwn(state, 'plan'), false);
+  {
     const interruptedRoot = join(storage, 'second-worker-error');
     await mkdir(interruptedRoot);
     await assert.rejects(runOnce({ ...options, storage: interruptedRoot, scenario: { ...scenario,
@@ -370,10 +368,9 @@ for (const withPlan of [false, true]) {
       const firstUser = messages.findIndex(message => message.role === 'user');
       const task = state.tasks[0];
       const expectedPrompt = text === orchestratorText
-        ? orchestratorFirstPrompt(scenario.prompt, text.firstPrompt, text.planTemplate)
+        ? orchestratorFirstPrompt(scenario.prompt, text.firstPrompt)
         : subagentFirstPrompt(task.assignment, text.firstPrompt, {
           request: scenario.prompt,
-          plan: saved.documents.find(document => document.path === task.attempts[0].planRevision).text,
           handoverTemplate: text.handover,
         });
       assert.equal(content(messages[firstUser]), expectedPrompt);
@@ -409,8 +406,8 @@ for (const limit of [0, 15]) {
   await mkdir(runtimeStorage);
   await writeFile(join(runtimeConfig, 'runtime.json'), JSON.stringify({ schemaVersion: 1, maxInferenceCalls: limit }));
   const responses = [
-    ...Array.from({ length: 16 }, (_, i) => ({ agent: 'orchestrator',
-      tool: 'update_plan', arguments: { explanation: `Revision ${i}`, plan: [] } })),
+    ...Array.from({ length: 16 }, () => ({ agent: 'orchestrator',
+      tool: 'get_goal', arguments: {} })),
     { agent: 'orchestrator', tool: 'update_goal', arguments: { status: 'complete' } },
     { agent: 'orchestrator', text: 'Completed beyond the old cap.' },
   ];
@@ -447,7 +444,7 @@ for (const [name, responses, goalStatus] of [
 // completed dataset used by the browser checks.
 for (const [name, responses] of [
   ['provider-error', [{agent:'orchestrator', error:'Scripted inference failure'}]],
-  ['exhausted', [{agent:'orchestrator', tool:'update_plan', arguments:{plan:[]}}]],
+  ['exhausted', [{agent:'orchestrator', tool:'get_goal', arguments:{}}]],
   ['tool-error', scenario.responses.map((step, index) => index === 5
     ? {...step, arguments:{command:'exit 7'}} : step)],
 ]) {
