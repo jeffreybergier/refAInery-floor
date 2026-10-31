@@ -43,7 +43,7 @@ function scalar(value) {
 
 // Inspired by Strappy-Cocoa's toolJSONHTML family: normal document tables,
 // not editor widgets. Recorded keys and values are always inert text nodes.
-function render(value, depth = 0) {
+function render(value, depth = 0, rootExpanded) {
   if (value === null || typeof value !== 'object') return scalar(value);
   const array = Array.isArray(value);
   const entries = array ? value : Object.entries(value);
@@ -61,8 +61,8 @@ function render(value, depth = 0) {
   const scroll = node('div', 'structured-table-wrap');
   const status = node('p', 'structured-status');
   const toggle = node('button', 'preview-toggle', 'Show More');
-  toggle.type = 'button'; toggle.hidden = entries.length <= 5;
-  let expanded = false;
+  toggle.type = 'button'; toggle.hidden = rootExpanded !== undefined || entries.length <= 5;
+  let expanded = rootExpanded ?? false;
   function update() {
     const shown = expanded ? entries : entries.slice(0, 5);
     const records = array && value.every(object);
@@ -109,6 +109,24 @@ function render(value, depth = 0) {
 export function structuredPreview(value, _text, id) {
   const wrapper = node('div', 'structured-preview');
   const host = node('div', 'structured-host'); host.id = id;
-  host.append(render(value)); wrapper.append(host);
+  const toggle = node('button', 'preview-toggle', 'Show More');
+  toggle.type = 'button'; toggle.setAttribute('aria-controls', id);
+  let expanded = false;
+  function update() {
+    host.replaceChildren(render(value, 0, expanded));
+    // A clipped sample must not leave invisible controls in the tab order.
+    // Expansion rebuilds the interactive nested disclosures from the same data.
+    if (!expanded) {
+      for (const button of host.querySelectorAll('button')) button.remove();
+      for (const details of host.querySelectorAll('details')) {
+        details.replaceWith(node('span', 'structured-muted', details.querySelector('summary').textContent));
+      }
+    }
+    wrapper.classList.toggle('is-expanded', expanded);
+    toggle.textContent = expanded ? 'Show Less' : 'Show More';
+    toggle.setAttribute('aria-expanded', String(expanded));
+  }
+  toggle.addEventListener('click', () => { expanded = !expanded; update(); });
+  update(); wrapper.append(host, toggle);
   return wrapper;
 }

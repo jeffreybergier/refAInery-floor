@@ -29,14 +29,16 @@ There are three information levels:
 1. **Preview:** every sub-block shows useful readable content immediately,
    including tool arguments and result output. Plain text is limited to five
    visible lines or 1,600 Unicode characters, whichever comes first. Structured
-   JSON shows the first five root items/fields in a read-only table or tree.
+   JSON shows the first five root items/fields in read-only tables, clipped by
+   CSS to `min(240px, 30vh)` without an internal vertical scrollbar.
    Safe raster images appear as thumbnails. All sub-blocks remain visible so
    long reasoning cannot hide a subsequent tool call.
-2. **Show more / Show less:** appears only when the readable text is truncated.
-   Plain-text limits account for wrapped lines and are remeasured locally on
-   resize. Structured views disclose how many root items/fields are included;
-   Show More reveals additional rows in the document. Nested collections and
-   long values have their own local disclosures.
+2. **Show more / Show less:** for plain text, appears only when truncated;
+   wrapped lines are remeasured locally on resize. Structured samples always
+   have a button outside the clipped area, with no JavaScript height measurement.
+   Show More removes the height cap and reveals all top-level rows in the page.
+   Nested collections and long values then have their own local disclosures.
+   Collapsed samples contain no hidden interactive controls.
    These are local layout/data operations, never live storage refreshes.
 3. **JSON payload:** one disclosure per outer card, containing the complete,
    unfiltered parsed source record, pretty-printed as text only when opened.
@@ -53,9 +55,10 @@ Nested values appear inline, with lazy disclosures after three nesting levels.
 Each collection initially shows five rows; strings initially show 1,600 Unicode
 code points. Show More / Show Less operates locally without reading storage.
 
-Tables use the timeline's typography, neutral colors and borders. They grow with
-the page rather than occupying fixed-height editor viewports; wide tables can
-scroll horizontally. All values and keys are assigned as text nodes, never HTML
+Tables use the timeline's typography, neutral colors and borders. Expanded tables
+grow with the page rather than occupying fixed-height editor viewports; wide
+tables can scroll horizontally. CSS automatically adjusts the collapsed height
+cap as the viewport changes. All values and keys are assigned as text nodes, never HTML
 or links. There are no editors, dialogs, external rendering dependencies or
 injected styles. Ordinary text, reasoning, shell output and **JSON Payload**
 remain source text. Malformed JSON, primitive values, or JSON whose parse/stringify

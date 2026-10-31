@@ -34,6 +34,9 @@
 .preview-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .875rem; line-height: 1.6; margin: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; overflow: hidden; }
 .preview-code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: .78rem; }
 .structured-preview, .structured-host, .structured-collection { min-width: 0; max-width: 100%; }
+/* CSS alone sizes collapsed samples, including wrapped and nested values. */
+.structured-preview > .structured-host { max-height: min(240px, 30vh); overflow: hidden; }
+.structured-preview.is-expanded > .structured-host { max-height: none; overflow: visible; }
 .structured-table-wrap { max-width: 100%; overflow-x: auto; }
 .structured-table { border-collapse: collapse; width: 100%; font-size: .78rem; line-height: 1.5; }
 .structured-table th, .structured-table td { border: 1px solid #ffffff18; padding: .4rem .55rem; text-align: left; vertical-align: top; overflow-wrap: anywhere; min-width: 5rem; }

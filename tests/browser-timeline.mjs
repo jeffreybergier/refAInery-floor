@@ -88,7 +88,7 @@ try {
   assert.match(await shortCall.locator('.structured-host').textContent(), /path.*example\.txt/);
   assert(await shortCall.locator('.structured-host').isVisible());
   assert.equal(await shortCall.locator('[contenteditable=true]').count(), 0);
-  assert.equal(await shortCall.locator('.preview-toggle:visible').count(), 0);
+  assert.equal(await shortCall.locator('.preview-toggle:visible').count(), 1, 'outer toggle is always available without measuring overflow');
   await shortCall.locator('.related-item').click();
   const firstResult = page.locator(`#${expectedMixed.blocks[3].relatedItemId}`);
   assert.equal(await firstResult.getAttribute('data-kind'), 'tool-result');
@@ -117,7 +117,7 @@ try {
   const tools = page.locator('.record-block').filter({ has: page.getByRole('heading', { name: 'Tools Added', exact: true }) }).first();
   await tools.scrollIntoViewIfNeeded();
   const rootTable = tools.locator('.structured-host > .structured-collection > .structured-table-wrap > table');
-  const rootToggle = tools.locator('.structured-host > .structured-collection > .preview-toggle');
+  const rootToggle = tools.locator('.structured-preview > .preview-toggle');
   assert.deepEqual(await rootTable.locator(':scope > thead > tr > th').allTextContents(), ['name', 'description', 'parameters']);
   const rows = rootTable.locator(':scope > tbody > tr');
   assert.equal(await rows.count(), 5);
@@ -129,6 +129,8 @@ try {
   await rootToggle.click();
   assert.equal(await rows.count(), 5);
   assert.match(await rows.first().textContent(), /properties.*path/);
+  assert.equal(await tools.locator('.structured-host button, .structured-host summary').count(), 0, 'clipped content has no hidden focusable controls');
+  await rootToggle.click();
   const nested = rows.first().locator('.structured-nested').first();
   await nested.locator('summary').click();
   await nested.locator('table').waitFor();
@@ -142,7 +144,7 @@ try {
   const jsonResult = page.locator('.item-tool-result').filter({ has: page.locator('.block-call-id', { hasText: 'json-preview-result' }) });
   await jsonResult.scrollIntoViewIfNeeded();
   await jsonResult.locator('.structured-preview').waitFor();
-  const resultToggle = jsonResult.locator('.structured-host > .structured-collection > .preview-toggle');
+  const resultToggle = jsonResult.locator('.structured-preview > .preview-toggle');
   assert.match(await jsonResult.locator('.structured-host > .structured-collection > .structured-status').textContent(), /5 of 6 Fields/);
   await resultToggle.click();
   await jsonResult.getByText('html', { exact: true }).waitFor();
@@ -176,11 +178,12 @@ try {
     let deep = { leaf: 'deep value' };
     for (let i = 0; i < 1000; i++) deep = { child: deep };
     const deepView = view(deep);
+    deepView.querySelector(':scope > button').click();
     return {
       mixed: headers(mixed), matrix: headers(matrix),
       missing: matrix.textContent.includes('—'),
       records: headers(records), nullAndFalse: /null.*false/.test(records.textContent),
-      empty: [view({}).textContent, view([]).textContent],
+      empty: [view({}), view([])].map(element => element.querySelector('.structured-host').textContent),
       emptyRows: view([{}, {}]).querySelectorAll('tbody > tr').length,
       deepTables: deepView.querySelectorAll('table').length,
       deepDisclosure: deepView.querySelectorAll('details').length,
@@ -192,6 +195,36 @@ try {
     empty: ['Empty object', 'Empty array'], emptyRows: 2,
     deepTables: 3, deepDisclosure: 1, unsafeElements: 0,
   });
+
+  // Height, not row/character count, bounds collapsed structured samples.
+  await page.evaluate(async () => {
+    const { structuredPreview } = await import('/assets/json-preview.js');
+    const sample = structuredPreview({ preamble: 'line\n'.repeat(120), tools: 'Short text.' }, '', 'height-sample');
+    sample.id = 'height-regression';
+    document.querySelector('#timeline').append(sample);
+  });
+  const heightSample = page.locator('#height-regression');
+  const heightHost = heightSample.locator('.structured-host');
+  const heightToggle = heightSample.locator(':scope > button');
+  for (const viewport of [{ width: 1280, height: 1000 }, { width: 375, height: 600 }]) {
+    await page.setViewportSize(viewport);
+    const cap = Math.min(240, viewport.height * .3);
+    assert.equal(await heightHost.evaluate(e => e.clientHeight), cap);
+    assert.equal(await heightHost.evaluate(e => getComputedStyle(e).overflowY), 'hidden');
+    assert(await heightHost.evaluate(e => e.scrollHeight > e.clientHeight));
+    assert.equal(await heightToggle.getAttribute('aria-controls'), 'height-sample');
+    assert.equal(await heightToggle.getAttribute('aria-expanded'), 'false');
+    assert(await heightToggle.evaluate(e => e.getBoundingClientRect().top >= e.previousElementSibling.getBoundingClientRect().bottom));
+    await heightToggle.focus(); await page.keyboard.press('Enter');
+    assert.equal(await heightToggle.getAttribute('aria-expanded'), 'true');
+    assert.equal(await heightHost.evaluate(e => getComputedStyle(e).maxHeight), 'none');
+    assert(await heightHost.evaluate(e => e.clientHeight > 240));
+    await heightToggle.click();
+    assert.equal(await heightHost.evaluate(e => e.clientHeight), cap);
+    assert.equal(await heightHost.locator('button, summary').count(), 0);
+  }
+  await heightSample.evaluate(e => e.remove());
+  await page.setViewportSize({ width: 1280, height: 1000 });
 
   // Plain-text previews keep the five-visible-line / 1600-character limit.
   const blockWith = text => page.locator('.record-block').filter({ has: page.locator('.preview-text', { hasText: text }) });

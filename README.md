@@ -262,9 +262,12 @@ backgrounds, explicit handoffs/returns and context rollover. Each native record 
 one card: assistant text, reasoning and tool calls stay together as ordered
 sub-blocks; tool results remain separate cards. Plain text has five-line/1,600-
 character previews. Structured JSON uses simple read-only HTML tables styled
-like the timeline, initially showing five items/fields per collection. Nested
-values appear inline; Show More reveals additional rows or long text. Each card has one complete, unfiltered JSON Payload disclosure
-as source text. Workflow annotations are labeled separately.
+like the timeline, initially showing five items/fields per collection. CSS caps
+collapsed samples at the smaller of 240px or 30% of viewport height, without
+JavaScript height measurement or vertical scrolling. An always-available Show
+More button removes the cap and reveals all top-level rows; nested values and
+long text expand inline. Each card has one complete, unfiltered JSON Payload
+disclosure as source text. Workflow annotations are labeled separately.
 See [saved job timelines](docs/job-timeline.md) for coverage, provenance and safety.
 
 Generate comprehensive offline visual examples without replacing existing test data:
