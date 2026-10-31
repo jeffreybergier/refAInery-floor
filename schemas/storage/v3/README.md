@@ -25,7 +25,10 @@ runs/<run-id>/
 - Per-instance assignment, result document and ordered sessions.
 - A single pending dispatch/finalization action and durable tool-call receipts.
 
-Each instance is `pending`, `running`, `waiting`, `completed`, or `interrupted`.
+Each instance is `pending`, `running`, `waiting`, `completed`, `interrupted`, or
+`stopped`. A nested goal finalizer completes its own assignment; suspended callers
+become `stopped`, with `goal-finalized` session endings, saved transcripts, and no
+fabricated result documents. The finalizer's response is the run summary.
 At most one branch is unfinished while running: waiting ancestors and one active
 instance, plus its pending child at the dispatch boundary. Definitions may recurse,
 but immutable parent links always point to earlier instances, forming a tree.
@@ -42,9 +45,13 @@ resume before its child's final response/session/checkpoint is durable. Context
 rollover publishes the old conversation before starting its successor; rollover
 never changes instance identity or completes the assignment.
 
-New frozen catalogs use config schema v3 and tool protocol v12, with fully
-resolved message objects and ordered inheritance source hashes. Historical
-config v2 / tool protocols v8–v11 remain readable without resolving current files. Definitions may select model IDs; `models` contains the frozen
+New frozen catalogs use config schema v3 and tool protocol v13, with fully
+resolved message objects, expanded SUPER composition, and ordered inheritance
+source hashes. V13 records explicit context injection and capability-based goal
+finalization; tree position does not grant or remove tools. The request-local
+latest-response cache is derived during execution only after native response
+and inference publication; saved messages remain the durable history. Historical
+config v2/v3 and tool protocols v8–v12 remain readable without resolving current files. Definitions may select model IDs; `models` contains the frozen
 default plus any distinct definition-selected models and their resolved limits.
 The tool's `task` input remains stored as `assignment`. Every checkpoint
 references the same configuration hash. Validation enforces immutable instance

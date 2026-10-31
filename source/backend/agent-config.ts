@@ -21,7 +21,7 @@ export interface InheritedAgentDefinition extends AgentFields {
   sources: { reference: string; sha256: string }[];
 }
 export type AgentDefinition = LegacyAgentDefinition | InheritedAgentDefinition;
-export const agentTools = ["get_goal", "update_goal", "spawn_agent",
+export const agentTools = ["get_goal", "update_goal", "spawn_agent", "context_get", "assignment_get", "agent_type_list",
   "read", "write", "edit", "bash", "skill_list", "skill_read", "web_search", "web_fetch"];
 export interface AgentConfiguration {
   schemaVersion: 2 | 3; rootAgent: string; agents: AgentDefinition[];
@@ -33,8 +33,25 @@ export interface AgentConfiguration {
 export class AgentConfigurationError extends Error {}
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 
-/** Resolve a single explicit parent. Strings/arrays replace; prompt members merge.
- * Resolved sources are frozen as provenance, never used by historical readers.
+/** Compose only authored fields, never recursively expand inserted parent text. */
+function inheritText(value: string | undefined, parent: string, hasParent: boolean) {
+  if (value === undefined) return parent;
+  return value.replace(/\{\{\s*SUPER\s*\}\}/g, () => {
+    if (!hasParent) throw new Error("{{ SUPER }} requires extends");
+    return parent;
+  });
+}
+function inheritList(value: string[] | undefined, parent: string[], hasParent: boolean, set = false) {
+  const result = value === undefined ? [...parent] : value.flatMap(item => {
+    if (!/^\{\{\s*SUPER\s*\}\}(?![\s\S])/.test(item)) return [item];
+    if (!hasParent) throw new Error("{{ SUPER }} requires extends");
+    return parent;
+  });
+  return set ? [...new Set(result)] : result;
+}
+
+/** Resolve a single explicit parent. Omission inherits, values replace, SUPER
+ * composes. Resolved sources are frozen, never reloaded by historical readers.
  */
 function inheritedResolver(root: string, validate: ReturnType<Ajv2020["compile"]>) {
   const builtin = fileURLToPath(new URL("../../config/agents/", import.meta.url));
@@ -62,10 +79,20 @@ function inheritedResolver(root: string, validate: ReturnType<Ajv2020["compile"]
       instructions: "", availableTools: [], allowedAgents: [], allowedSkills: [],
       prompts: emptyPrompts(), sources: [],
     };
+    const hasParent = !!value.extends;
     const prompts = structuredClone(base.prompts);
-    for (const name of lifecycleNames) prompts[name] = { ...prompts[name], ...value.prompts?.[name] };
+    for (const name of lifecycleNames) {
+      prompts[name] = {
+        text: inheritText(value.prompts?.[name]?.text, base.prompts[name].text, hasParent),
+        tools: inheritList(value.prompts?.[name]?.tools, base.prompts[name].tools, hasParent),
+      };
+    }
     const result: InheritedAgentDefinition = {
       ...base, ...value, schemaVersion: 3, id: value.id, name: value.name ?? "",
+      instructions: inheritText(value.instructions, base.instructions, hasParent),
+      availableTools: inheritList(value.availableTools, base.availableTools, hasParent, true),
+      allowedAgents: inheritList(value.allowedAgents, base.allowedAgents, hasParent, true),
+      allowedSkills: inheritList(value.allowedSkills, base.allowedSkills, hasParent, true),
       prompts, sources: [...base.sources, { reference, sha256: hash(text) }],
     };
     delete (result as any).extends;
@@ -120,8 +147,9 @@ async function load(root: string): Promise<AgentConfiguration> {
     }
     agents.push(agent);
   }
-  if (!agents.some(agent => agent.id === manifest.rootAgent && agent.availableTools.includes("update_goal"))) {
-    throw new Error("Default root agent must exist and have update_goal");
+  if (!agents.some(agent => agent.id === manifest.rootAgent &&
+      (version === 3 || agent.availableTools.includes("update_goal")))) {
+    throw new Error(version === 3 ? "Default root agent must exist" : "Default root agent must exist and have update_goal");
   }
   let runtime = { schemaVersion: 1 as const, maxInferenceCalls: 0, promptTimeoutMs: 0 };
   let hasRuntime = true;
@@ -140,5 +168,5 @@ async function load(root: string): Promise<AgentConfiguration> {
     extensions.push({ name, code, sha256: hash(code) });
   }
   return { schemaVersion: version, rootAgent: manifest.rootAgent, agents, runtime, skills,
-    extensions, sdkVersion: "1.4.0", toolCatalogVersion: version === 3 ? "refainery-tools-v12" : "refainery-tools-v11" };
+    extensions, sdkVersion: "1.4.0", toolCatalogVersion: version === 3 ? "refainery-tools-v13" : "refainery-tools-v11" };
 }

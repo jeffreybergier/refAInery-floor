@@ -21,9 +21,9 @@ model/provider supports them. Live capability and billing verification remain
 part of the Pi spike. Provider-native searches/fetches may incur separate charges.
 Search/fetch results are untrusted external content, not workflow instructions.
 
-Both roles default to search and fetch. The orchestrator also has native `read`;
-implementer and tester have Pi's standard read/write/edit/bash tools. The local tools must be constructed by
-the backend from the personality allowlist; this extension does not supply them.
+Search/fetch and native read/write/edit/bash permissions come from each agent's
+`availableTools`. The backend constructs native tools from those grants; this
+extension supplies neither native tools nor implicit role-based permissions.
 
 ## Explicit session-scoped loading
 
@@ -64,9 +64,16 @@ The backend injects TypeBox from its pinned Pi SDK and a caller-bound persistenc
 callback. This avoids runtime module resolution from the separate config repo.
 
 - `get_goal({})` reads the immutable objective and current status when granted.
-- `update_goal({status})` accepts `complete`, `blocked`, or `paused`, only from
-  the root instance. After persistence it allows a final customer response, not
-  further tools. This is not an independent correctness check.
+- `assignment_get({})` returns only `{task}` for the current assignment.
+- `agent_type_list({})` lists `{id, name}` for the caller's frozen allowed agents.
+- `context_get({})` reads the request's latest successful model final-response
+  text, or null before any response. Reads do not consume it. Synthetic assistant
+  messages, text with tool calls, failed/truncated responses and failed publication
+  do not update the cache. The native transcript remains the durable history.
+- `update_goal({status})` accepts `complete`, `blocked`, or `paused` from any
+  granted instance at any depth. After persistence it allows the caller's final
+  customer response, not further tools. Suspended ancestors stop without
+  fabricated completion. This is not an independent correctness check.
 - `spawn_agent` saves the next task and yields. Catalog agents use only `agent`,
   `title` (1–128 characters), and `task`. Models belong to agent definitions;
   `allowedAgents` limits delegation choices. The result is `{agentID, title}`,
@@ -74,7 +81,7 @@ callback. This avoids runtime module resolution from the separate config repo.
   signaling is unchanged. Retired personality/model/assignment/rationale
   arguments are rejected; there is no two-role execution path.
 
-Inherited catalog execution uses `refainery-tools-v12`. V2 JSON catalogs retain
+Inherited catalog execution uses `refainery-tools-v13`. V2 JSON catalogs retain
 `refainery-tools-v11`; old personality runs are read-only history. Configured lifecycle injections use
 the same tool schemas/executors with `{}`, independently of model permissions;
 see `schemas/config/v3/README.md`.
@@ -87,10 +94,10 @@ retain phase `waiting-for-user` and block fresh intake until recovery/archive.
 There is no automatic resume or user-answer ingestion. Old calls are rejected
 for new execution, but saved historical runs remain readable.
 
-All three tools execute sequentially. `spawn_agent` alone returns Pi's termination
+All workflow tools execute sequentially. `spawn_agent` alone returns Pi's termination
 flag, after the backend acknowledges durable state. Delegation and goal updates
 cannot share a batch with another tool. Errors become failed tool results, never
-fabricated success. Default file loading registers no tools. Role checks,
+fabricated success. Default file loading registers no tools. Permission checks,
 mutation idempotency, sequential scheduling and publication remain backend-owned.
 There is no separate plan state or single-assignment limit; handover
 headings and completion verification are instructions, not validation gates.
@@ -110,8 +117,9 @@ personality's allowed filenames to copies of the run's saved skill contents.
 `skill_list` returns only allowed metadata; `skill_read` returns the exact file
 including frontmatter and rejects any filename outside that allowlist. Read
 errors direct callers to `skill_list` and exact returned filenames; an empty
-allowlist produces an explicit no-skills-enabled error. Both tools are automatically
-available to both roles, even without file or shell tools. Neither tool performs
+allowlist produces an explicit no-skills-enabled error. V3 configurations grant
+these tools explicitly, independently of file or shell tools, and may inject
+`skill_list` without making it model-callable. Neither tool performs
 I/O, executes scripts, or uses Pi's native skill loader.
 
 `source/backend/skills.ts` loads the flat config `skills/` directory at startup

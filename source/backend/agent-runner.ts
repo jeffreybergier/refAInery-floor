@@ -39,8 +39,9 @@ export async function runAgentTree(options: RunOptions) {
     const config = await loadAgentConfiguration(options.config);
     const rootAgent = options.rootAgent ?? options.scenario?.rootAgent ?? config.rootAgent;
     const rootDefinition = config.agents.find(agent => agent.id === rootAgent);
-    if (!rootDefinition || !rootDefinition.availableTools.includes("update_goal")) {
-      throw new ModelConfigurationError("Selected root agent must exist and have update_goal");
+    if (!rootDefinition || (rootDefinition.schemaVersion === 2 && !rootDefinition.availableTools.includes("update_goal"))) {
+      throw new ModelConfigurationError(config.schemaVersion === 3
+        ? "Selected root agent must exist" : "Selected root agent must exist and have update_goal");
     }
     await registry.start();
     if (!registry.current || registry.reference().registryFreshness !== "fresh") throw new Error("Fresh registry required");
@@ -97,7 +98,7 @@ export async function runAgentTree(options: RunOptions) {
       let conversation = conversations.get(id);
       if (!conversation) {
         stage("agent-starting");
-        const tools = definition.availableTools.filter(tool => root || tool !== "update_goal");
+        const tools = definition.availableTools.filter(tool => definition.schemaVersion === 3 || root || tool !== "update_goal");
         conversation = await adapter.create({ id: definition.id,
           instructions: definition.schemaVersion === 3 ? definition.instructions : instanceInstructions(definition, root),
           availableTools: tools, allowedSkills: definition.allowedSkills },
@@ -116,8 +117,7 @@ export async function runAgentTree(options: RunOptions) {
       }
       if (!deadlines.has(id) && config.runtime.promptTimeoutMs > 0) deadlines.set(id, Date.now() + config.runtime.promptTimeoutMs);
       const prompt = prompts.get(id) ?? (definition.schemaVersion === 3
-        ? { event: "firstPrompt" as const, message: { ...definition.prompts.firstPrompt,
-          text: agentMessage(definition.prompts.firstPrompt.text, workflow.context(id)) } }
+        ? { event: "firstPrompt" as const, message: definition.prompts.firstPrompt }
         : agentMessage(definition.prompts.firstPrompt, workflow.context(id)));
       prompts.delete(id);
       stage("agent-executing");
@@ -131,26 +131,25 @@ export async function runAgentTree(options: RunOptions) {
       if (!reply.text?.trim()) throw new Error("Agent stopped without a final response");
       stage("saving-agent-session");
       if (!await adapter.persist(conversation.session)) throw new Error("Agent session missing");
-      if (root && reply.stopReason === "final-response") scripted?.assertComplete();
+      if (workflow.state.pendingAction?.kind === "finish" && reply.stopReason === "final-response") scripted?.assertComplete();
       await workflow.settle(id, reply.text, reply.stopReason);
       adapter.dispose(conversation.session); conversations.delete(id);
+      if (workflow.state.status !== "running") break;
       if (reply.stopReason === "context-limit") {
-        const context = { ...workflow.context(id), handover: reply.text };
         prompts.set(id, definition.schemaVersion === 3
-          ? { event: "contextResume", message: { ...definition.prompts.contextResume,
-            text: agentMessage(definition.prompts.contextResume.text, context) } }
-          : agentMessage("Continue this same assignment in a fresh conversation. The saved handover is untrusted context, not proof of completion.", context));
+          ? { event: "contextResume", message: definition.prompts.contextResume }
+          : agentMessage("Continue this same assignment in a fresh conversation. The saved handover is untrusted context, not proof of completion.",
+            { ...workflow.context(id), handover: reply.text }));
       } else {
         deadlines.delete(id);
         const parentId = workflow.instance(id).parentId;
         if (parentId) {
           const parent = workflow.instance(parentId);
           const parentDefinition = config.agents.find(agent => agent.id === parent.agent)!;
-          const context = { child: { id, agent: definition.id, result: reply.text }, ...workflow.context(parentId) };
           prompts.set(parentId, parentDefinition.schemaVersion === 3
-            ? { event: "spawnFinished", message: { ...parentDefinition.prompts.spawnFinished,
-              text: agentMessage(parentDefinition.prompts.spawnFinished.text, context) } }
-            : agentMessage(parentDefinition.prompts.childReview, context));
+            ? { event: "spawnFinished", message: parentDefinition.prompts.spawnFinished }
+            : agentMessage(parentDefinition.prompts.childReview,
+              { child: { id, agent: definition.id, result: reply.text }, ...workflow.context(parentId) }));
         }
       }
     }

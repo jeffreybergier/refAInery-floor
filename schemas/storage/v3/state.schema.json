@@ -31,7 +31,7 @@
             "compactionReserveTokens": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
           }
         }},
-        "sdkVersion": {"const": "1.4.0"}, "toolCatalogVersion": {"enum": ["refainery-tools-v8", "refainery-tools-v9", "refainery-tools-v10", "refainery-tools-v11", "refainery-tools-v12"]}
+        "sdkVersion": {"const": "1.4.0"}, "toolCatalogVersion": {"enum": ["refainery-tools-v8", "refainery-tools-v9", "refainery-tools-v10", "refainery-tools-v11", "refainery-tools-v12", "refainery-tools-v13"]}
       }
     },
     "goal": {"$ref": "legacy#/properties/goal"},
@@ -49,6 +49,19 @@
     "failure": {"type": ["string", "null"]}, "resultSummary": {"type": ["string", "null"]}
   },
   "$defs": {
+    "session": {
+      "type": "object", "additionalProperties": false,
+      "required": ["sessionId", "sessionPath", "transcript", "startedAt", "endedAt", "stopReason", "handover"],
+      "properties": {
+        "sessionId": {"$ref": "legacy#/$defs/id"},
+        "sessionPath": {"type": "string", "pattern": "^sessions/[a-zA-Z0-9_-]+\\.jsonl$"},
+        "transcript": {"$ref": "legacy#/$defs/transcript"},
+        "startedAt": {"$ref": "legacy#/$defs/time"},
+        "endedAt": {"anyOf": [{"$ref": "legacy#/$defs/time"}, {"type": "null"}]},
+        "stopReason": {"enum": [null, "context-limit", "final-response", "interrupted", "goal-finalized"]},
+        "handover": {"$ref": "#/$defs/nullableDocument"}
+      }
+    },
     "nullableDocument": {"anyOf": [{"$ref": "legacy#/$defs/markdown"}, {"type": "null"}]},
     "instance": {
       "type": "object", "additionalProperties": false,
@@ -57,10 +70,10 @@
         "id": {"$ref": "legacy#/$defs/id"}, "agent": {"$ref": "legacy#/$defs/id"},
         "parentId": {"anyOf": [{"$ref": "legacy#/$defs/id"}, {"type": "null"}]},
         "title": {"$ref": "legacy#/$defs/text"}, "assignment": {"$ref": "legacy#/$defs/text"},
-        "status": {"enum": ["pending", "running", "waiting", "completed", "interrupted"]},
+        "status": {"enum": ["pending", "running", "waiting", "completed", "interrupted", "stopped"]},
         "startedAt": {"$ref": "legacy#/$defs/time"},
         "endedAt": {"anyOf": [{"$ref": "legacy#/$defs/time"}, {"type": "null"}]},
-        "sessions": {"type": "array", "items": {"$ref": "legacy#/$defs/orchestratorSession"}},
+        "sessions": {"type": "array", "items": {"$ref": "#/$defs/session"}},
         "plan": {"$ref": "#/$defs/nullableDocument"}, "parentPlan": {"$ref": "#/$defs/nullableDocument"},
         "result": {"$ref": "#/$defs/nullableDocument"},
         "plans": {"type": "array", "uniqueItems": true, "items": {"$ref": "legacy#/$defs/markdown"}}

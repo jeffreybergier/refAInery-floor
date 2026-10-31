@@ -96,7 +96,7 @@ And one `agents/<id>.json` per listed definition:
   "name": "Implementer",
   "extends": "builtin:worker",
   "availableTools": [
-    "get_goal", "update_goal", "spawn_agent",
+    "{{ SUPER }}", "get_goal", "update_goal", "spawn_agent",
     "read", "write", "edit", "bash", "skill_list", "skill_read"
   ],
   "allowedAgents": ["tester"],
@@ -108,7 +108,10 @@ There is no `role` field. Tool access, instructions, skills, and delegation choi
 come from config. The application ships `config/agents/agent.json` (empty guidance),
 `orchestrator.json`, and `worker.json`. Definitions inherit from `builtin:<id>` or
 `config:<id>` using `extends`. Omitted fields inherit; strings and arrays replace,
-including empty values. Resolved definitions and source hashes are frozen per run.
+including empty values. `{{ SUPER }}` inserts the resolved parent's value of the
+same field: inline in instructions/prompt text, or as a standalone array element
+for permissions and lifecycle tools. Permission overlaps deduplicate; repeated
+injections execute repeatedly. Resolved definitions and source hashes are frozen per run.
 See [inheritance and lifecycle messages](schemas/config/v3/README.md).
 
 Each prompt is `{ "text": "...", "tools": ["get_goal"] }`. Message names are
@@ -116,8 +119,23 @@ Each prompt is `{ "text": "...", "tools": ["get_goal"] }`. Message names are
 `contextResume`. Configured tools execute with `{}` independently of model tool
 permissions, including at context limits. Boot/intake validate that the tool has
 an executor and accepts `{}`; there is no additional approval list. Paired calls
-and actual results are saved as harness injections. Both specialized templates
-seed `get_goal` through configuration; the empty base seeds nothing.
+and actual results are saved as harness injections. No task/context JSON is
+silently appended. Both specialized templates inject `get_goal`, `assignment_get`,
+and `agent_type_list` in `firstReply`, and `context_get` in `contextResume` and
+`spawnFinished`. The empty base seeds nothing. Overridden lists replace these
+injections unless they include `{{ SUPER }}`.
+
+`assignment_get` returns only the current task. `agent_type_list` lists the caller's
+allowed agent IDs/names from frozen config. `context_get` returns the latest
+successful model final-response text in the request, or null before any response;
+reads do not clear it. It is one request-local latest-value slot, not an inbox or
+a full transcript. Lifecycle text explains whether it is a child result or a
+continuation handover. Native messages remain the durable history. Configuration
+alone selects whether each getter is injected, model-callable, or both.
+
+`firstReply` runs once in every fresh conversation. `contextResume` replaces
+`firstPrompt` on rollover. A configured `finalAnswer` reminder requests another
+turn at any depth; clearing it allows an assignment to return normally.
 
 `spawn_agent` requires a nonempty `allowedAgents` list, and
 only listed definitions can be spawned. Every spawn creates a new instance with
@@ -144,18 +162,21 @@ The current config repo enables this hierarchy in both environments.
 
 A request resolves its root from `--root-agent`, then the test scenario's
 `rootAgent`, then the catalog default. The resolved ID is saved on the immutable
-request. Any definition with `update_goal` can serve as root:
+request. Any catalog definition can start a request; tree position grants no tools:
 
 ```sh
 python3 refinery.py prod run --prompt-file request.md --root-agent tester
 ```
 
-Only the root instance can update the request's goal. Child instances do not
-receive `update_goal`, even if their definition includes it for root use.
-Children return final responses to their immediate parent. The original goal
-and assignment context remain available throughout the tree. There is no
-`update_plan` tool or separate plan bookkeeping; task results and continuation
-handovers preserve progress. Handovers are evidence for review, not proof of success.
+Any instance granted `update_goal` can finalize the entire original goal. The
+caller supplies the final summary; waiting ancestors stop without being falsely
+marked completed and do not resume. Ordinary child final responses return to
+their caller. Returning from the initial assignment without a goal update
+interrupts the unfinished run rather than declaring success. Goal and task data
+are available through explicit getters/injections, not implicit prompt additions.
+There is no `update_plan` tool or separate plan bookkeeping; task results and
+continuation handovers preserve progress. Handovers are evidence for review,
+not proof of success.
 
 Definitions, skill contents, runtime settings, model selection and extension
 sources are frozen for each run. Invalid catalogs, missing references, invalid
@@ -243,7 +264,7 @@ are no new depth, process, output, CPU, memory, or shell caps. Pi's native tool
 cancellation/timeouts and provider limits remain. Unlimited runs can incur
 unbounded costs.
 
-`complete`, `blocked`, and `paused` goal updates require a final root summary.
+`complete`, `blocked`, and `paused` goal updates require the caller's final summary.
 Blocked/paused and interrupted runs block new intake until explicit recovery or
 archiving. There is no automatic replay, queue draining, or resume API.
 

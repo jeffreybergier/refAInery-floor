@@ -85,6 +85,73 @@ test('single inheritance replaces strings/arrays and merges message members; fre
   assert.notEqual(changed.agents[1].sources.at(-1).sha256, child.sources.at(-1).sha256);
 });
 
+test('SUPER composes resolved parent fields in place; permissions deduplicate but injections do not', async t => {
+  const { config, definitions, save } = await setup(t);
+  await mkdir(join(config, 'skills'));
+  for (const file of ['one.md', 'two.md']) await writeFile(join(config, 'skills', file),
+    `---\nname: ${file}\ndescription: Test skill.\n---\nUse this skill.\n`);
+  await save('base', { schemaVersion: 3, id: 'base', extends: 'builtin:agent',
+    instructions: 'Base $& {{ CURRENT WORKING DIRECTORY }}',
+    availableTools: ['spawn_agent', 'read'], allowedAgents: ['child'], allowedSkills: ['one.md'],
+    prompts: { firstReply: { text: 'Base reply', tools: ['get_goal', 'get_goal'] } } });
+  await save('middle', { schemaVersion: 3, id: 'middle', extends: 'config:base',
+    instructions: '{{SUPER}}\nMiddle',
+    availableTools: ['agent_type_list', '{{ SUPER }}', 'read'],
+    allowedAgents: ['child', '{{ SUPER }}'], allowedSkills: ['{{ SUPER }}', 'two.md', 'one.md'],
+    prompts: { firstReply: { text: 'Before\n{{ SUPER }}\nAfter', tools: ['skill_list', '{{SUPER}}'] } } });
+  definitions.root = { schemaVersion: 3, id: 'root', name: 'Root', extends: 'config:middle',
+    instructions: '{{ SUPER }}\nLeaf', availableTools: ['{{ SUPER }}', 'update_goal'],
+    prompts: { firstReply: { tools: ['{{ SUPER }}', 'get_goal'] } } };
+  await save('root');
+  const resolved = (await loadAgentConfiguration(config)).agents[0];
+  assert.equal(resolved.instructions, 'Base $& {{ CURRENT WORKING DIRECTORY }}\nMiddle\nLeaf');
+  assert.equal(resolved.prompts.firstReply.text, 'Before\nBase reply\nAfter');
+  assert.deepEqual(resolved.prompts.firstReply.tools, ['skill_list', 'get_goal', 'get_goal', 'get_goal']);
+  assert.deepEqual(resolved.availableTools, ['agent_type_list', 'spawn_agent', 'read', 'update_goal']);
+  assert.deepEqual(resolved.allowedAgents, ['child']);
+  assert.deepEqual(resolved.allowedSkills, ['one.md', 'two.md']);
+  assert.deepEqual(resolved.sources.map(source => source.reference), ['builtin:agent', 'config:base', 'config:middle', 'config:root']);
+  definitions.root.instructions = ''; definitions.root.availableTools = []; definitions.root.allowedAgents = [];
+  definitions.root.allowedSkills = []; definitions.root.prompts.firstReply = { text: 'Replacement', tools: [] };
+  await save('root');
+  const cleared = (await loadAgentConfiguration(config)).agents[0];
+  assert.equal(cleared.instructions, ''); assert.deepEqual(cleared.availableTools, []);
+  assert.deepEqual(cleared.allowedSkills, []); assert.deepEqual(cleared.allowedAgents, []);
+  assert.deepEqual(cleared.prompts.firstReply, { text: 'Replacement', tools: [] });
+});
+
+test('SUPER injection order is frozen and executes without granting the inherited tools', async t => {
+  const { config, definitions, save, options } = await setup(t);
+  await save('template', { schemaVersion: 3, id: 'template', extends: 'builtin:agent',
+    prompts: { firstReply: { text: 'Parent seed', tools: ['get_goal', 'get_goal'] } } });
+  definitions.root.extends = 'config:template';
+  definitions.root.prompts = { firstReply: { text: '{{ SUPER }}\nChild seed', tools: ['assignment_get', '{{ SUPER }}', 'agent_type_list'] } };
+  await save('root');
+  const contexts = capture(t);
+  const { run: saved } = await run(options);
+  assert.deepEqual(injected(contexts[0].messages).map(message => message.toolName), ['assignment_get', 'get_goal', 'get_goal', 'agent_type_list']);
+  assert(contexts[0].messages.some(message => message.role === 'assistant' && plain(message) === 'Parent seed\nChild seed'));
+  assert.deepEqual(saved.state.configuration.agents[0].prompts.firstReply.tools, ['assignment_get', 'get_goal', 'get_goal', 'agent_type_list']);
+  assert(!saved.state.configuration.agents[0].availableTools.includes('get_goal'));
+  await rm(join(config, 'agents/template.json'));
+  assert.equal(saved.state.configuration.agents[0].prompts.firstReply.text, 'Parent seed\nChild seed');
+});
+
+test('SUPER requires a parent and standalone array elements; invalid inherited tools still fail before intake', async t => {
+  const { definitions, save, options, storage } = await setup(t);
+  for (const patch of [
+    { extends: undefined, instructions: '{{ SUPER }}' },
+    { availableTools: ['prefix{{ SUPER }}'] },
+    { allowedSkills: ['{{ SUPER }}.md'] },
+    { allowedAgents: ['{{ SUPER }}child'] },
+    { prompts: { firstReply: { tools: ['{{ SUPER }}', 'unknown_tool'] } } },
+  ]) {
+    await save('root', { ...definitions.root, ...patch });
+    await assert.rejects(runOnce(options), /Configuration error/);
+    assert.equal((await loadProduction(new Store(storage))).requests.length, 0);
+  }
+});
+
 test('invalid inheritance, identities, messages and tool schemas fail before intake', async t => {
   const { config, definitions, save, options, storage } = await setup(t);
   for (const patch of [

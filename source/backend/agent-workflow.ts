@@ -7,11 +7,14 @@ import type { AgentConfiguration } from "./agent-config.ts";
 import type { Inference } from "./pi.ts";
 import { notDue, type Goal, type RequestRecord, type OrchestratorSession } from "./workflow.ts";
 
+export interface AgentConversation extends Omit<OrchestratorSession, "stopReason"> {
+  stopReason: OrchestratorSession["stopReason"] | "goal-finalized";
+}
 export interface AgentInstance {
   id: string; agent: string; parentId: string | null; title: string; assignment: string;
-  status: "pending" | "running" | "waiting" | "completed" | "interrupted";
+  status: "pending" | "running" | "waiting" | "completed" | "interrupted" | "stopped";
   startedAt: string; endedAt: string | null;
-  sessions: OrchestratorSession[];
+  sessions: AgentConversation[];
   /** Read-only compatibility with pre-v11 saved instances. Never created now. */
   plan?: string | null; plans?: string[]; parentPlan?: string | null;
   result: string | null;
@@ -40,6 +43,11 @@ export class AgentWorkflow {
   private documents = new Map<string, string>();
   private committed?: AgentCheckpoint;
   private poisoned = false;
+  private latestResponse: string | null = null;
+  /** Called only after a real model final response and its inference record are
+   * durable. This request-local cache excludes synthetic assistant history.
+   */
+  recordFinalResponse(text: string) { this.latestResponse = text; }
   flushSessions: () => Promise<void> = async () => {};
   publishCheckpoint: () => Promise<void> = async () => {};
   constructor(store: Store, request: RequestRecord, configuration: AgentCheckpoint["configuration"]) {
@@ -126,6 +134,10 @@ export class AgentWorkflow {
         (this.state.pendingAction && (reason === "context-limit" || this.state.pendingAction.kind !== "finish"))) {
       throw new Error("Agent result is not durable");
     }
+    const finishing = this.state.pendingAction?.kind === "finish";
+    if (reason === "final-response" && !agent.parentId && !finishing) {
+      throw new Error("Assignment returned without closing the goal and no caller remains");
+    }
     const path = `handovers/${id}-${String(agent.sessions.length).padStart(3, "0")}.md`;
     await this.document(path, text);
     session.endedAt = now(); session.stopReason = reason; session.handover = path;
@@ -134,17 +146,28 @@ export class AgentWorkflow {
       this.state.phase = "rotating-agent";
     } else {
       agent.result = path; agent.status = "completed"; agent.endedAt = session.endedAt;
-      if (agent.parentId) {
-        this.state.activeAgentId = agent.parentId;
-        this.instance(agent.parentId).status = "running";
-        this.state.phase = "awaiting-review";
-      } else {
-        if (this.state.pendingAction?.kind !== "finish") throw new Error("Root has not updated the goal");
+      if (finishing) {
+        // Goal authority comes from tools, not tree position. Suspended callers
+        // did not finish their assignments; preserve that distinction in history.
+        for (const other of this.state.agents) {
+          if (other.status === "completed") continue;
+          other.status = "stopped"; other.endedAt = session.endedAt;
+          const suspended = other.sessions.at(-1);
+          if (suspended && !suspended.endedAt) {
+            if (!this.publications.has(suspended.sessionPath)) throw new Error("Caller session is not durable");
+            suspended.endedAt = session.endedAt; suspended.stopReason = "goal-finalized";
+            suspended.transcript = { state: "saved", path: suspended.sessionPath, error: null };
+          }
+        }
         this.state.resultSummary = text;
         this.state.status = this.state.goal.status === "complete" ? "completed" : this.state.goal.status as "blocked" | "paused";
         this.state.phase = this.state.status === "completed" ? "ended" : "waiting-for-user";
         this.state.endedAt = this.state.status === "completed" ? now() : null;
         this.state.pendingAction = null; this.state.activeAgentId = null;
+      } else {
+        this.state.activeAgentId = agent.parentId;
+        this.instance(agent.parentId!).status = "running";
+        this.state.phase = "awaiting-review";
       }
     }
     await this.save();
@@ -185,9 +208,15 @@ export class AgentWorkflow {
     if (this.state.status !== "running" || this.state.activeAgentId !== id || agent.status !== "running" ||
         agent.sessions.at(-1)?.sessionId !== sessionId || agent.sessions.at(-1)?.endedAt ||
         (!injected && (this.state.pendingAction || !definition.availableTools.includes(name)))) throw new Error("Agent tool not authorized");
-    if (name === "get_goal") {
-      if (Object.keys(args).length) throw new Error("get_goal takes no arguments");
-      return structuredClone(this.state.goal);
+    if (["get_goal", "context_get", "assignment_get", "agent_type_list"].includes(name)) {
+      if (Object.keys(args).length) throw new Error(`${name} takes no arguments`);
+      if (name === "get_goal") return structuredClone(this.state.goal);
+      if (name === "context_get") return this.latestResponse;
+      if (name === "assignment_get") return { task: agent.assignment };
+      return definition.allowedAgents.map(id => {
+        const allowed = this.state.configuration.agents.find(candidate => candidate.id === id)!;
+        return { id: allowed.id, name: allowed.name };
+      });
     }
     let result: unknown;
     if (name === "spawn_agent") {
@@ -206,8 +235,9 @@ export class AgentWorkflow {
       this.state.phase = "dispatching";
       result = { agentID: childId, title };
     } else if (name === "update_goal") {
-      if (agent.parentId !== null || Object.keys(args).length !== 1 ||
-          !["complete", "blocked", "paused"].includes(String(args.status))) throw new Error("Only the root can update the goal");
+      if (this.state.configuration.schemaVersion === 2 && agent.parentId !== null) throw new Error("Only the root can update the goal");
+      if (Object.keys(args).length !== 1 ||
+          !["complete", "blocked", "paused"].includes(String(args.status))) throw new Error("Invalid goal status");
       this.state.goal.status = args.status as Goal["status"];
       this.state.pendingAction = { kind: "finish", outcome: String(args.status) };
       this.state.phase = "finalizing";

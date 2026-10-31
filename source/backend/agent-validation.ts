@@ -13,6 +13,10 @@ const historicalDefinition = schema("config/v2/agent.schema.json");
 historicalDefinition.properties.availableTools.items.enum.push("update_plan");
 const resolvedDefinition = schema("config/v3/agent.schema.json");
 delete resolvedDefinition.properties.extends;
+for (const field of ["availableTools", "allowedAgents", "allowedSkills"]) {
+  // SUPER is authoring syntax, never a permission in frozen definitions.
+  resolvedDefinition.properties[field].items = resolvedDefinition.properties[field].items.anyOf[0];
+}
 resolvedDefinition.required = ["schemaVersion", "id", "name", "instructions", "availableTools", "allowedAgents", "allowedSkills", "prompts", "sources"];
 resolvedDefinition.properties.prompts.required = Object.keys(resolvedDefinition.properties.prompts.properties);
 resolvedDefinition.$defs.message.required = ["text", "tools"];
@@ -50,7 +54,8 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
       state.configuration.models.some(model => model.compactionReserveTokens !== undefined && model.compactionReserveTokens >= model.contextWindow)) {
     throw new Error("Invalid frozen agent catalog");
   }
-  const inherited = state.configuration.toolCatalogVersion === "refainery-tools-v12";
+  const explicit = state.configuration.toolCatalogVersion === "refainery-tools-v13";
+  const inherited = explicit || state.configuration.toolCatalogVersion === "refainery-tools-v12";
   if (state.configuration.schemaVersion !== (inherited ? 3 : 2) ||
       definitions.some(agent => agent.schemaVersion !== (inherited ? 3 : 2))) {
     throw new Error("Frozen configuration version mismatch");
@@ -62,7 +67,7 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
   }
   const root = state.agents[0]!;
   if (root.id !== state.rootAgentId || root.parentId !== null || root.assignment !== state.goal.objective ||
-      !definitions.find(agent => agent.id === root.agent)?.availableTools.includes("update_goal") ||
+      (!explicit && !definitions.find(agent => agent.id === root.agent)?.availableTools.includes("update_goal")) ||
       new Set(state.agents.map(agent => agent.id)).size !== state.agents.length) throw new Error("Invalid agent tree root");
   if (Object.values(state.receipts).some(receipt => !(current ? ["spawn_agent", "update_goal"] : ["spawn_agent", "update_plan", "update_goal"]).includes(receipt.action))) {
     throw new Error("Legacy action in agent protocol");
@@ -78,7 +83,8 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
           agent.plan !== (agent.plans.at(-1) ?? null))) ||
         !before(state.startedAt, agent.startedAt) || !before(agent.startedAt, state.savedAt) ||
         (agent.endedAt !== null && (!before(agent.startedAt, agent.endedAt) || !before(agent.endedAt, state.savedAt))) ||
-        (["completed", "interrupted"].includes(agent.status) !== (agent.endedAt !== null)) ||
+        (["completed", "interrupted", "stopped"].includes(agent.status) !== (agent.endedAt !== null)) ||
+        (agent.status === "stopped" && (!explicit || !["completed", "blocked", "paused"].includes(state.status))) ||
         ((agent.status === "completed") !== (agent.result !== null))) throw new Error("Invalid agent instance");
     if (agent.status === "pending" && agent.sessions.length) throw new Error("Pending agent has sessions");
     if (["running", "waiting", "completed"].includes(agent.status) && !agent.sessions.length) throw new Error("Missing agent conversation");
@@ -97,6 +103,7 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
           (["context-limit", "final-response"].includes(session.stopReason ?? "") && (!session.handover || session.transcript.state !== "saved")) ||
           (session.handover !== null && !["context-limit", "final-response"].includes(session.stopReason ?? "")) ||
           (session.stopReason === "interrupted" && agent.status !== "interrupted") ||
+          (session.stopReason === "goal-finalized" && (!explicit || agent.status !== "stopped" || session.transcript.state !== "saved")) ||
           (session.stopReason === "final-response" && (agent.status !== "completed" || agent.result !== session.handover)) ||
           ((session.transcript.state === "saved") !== (session.transcript.path !== null)) ||
           (session.transcript.path !== null && session.transcript.path !== session.sessionPath) ||
@@ -108,6 +115,7 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
       }
     }
     if (agent.status === "completed" && agent.sessions.at(-1)?.stopReason !== "final-response") throw new Error("Missing final agent session");
+    if (agent.status === "stopped" && agent.sessions.at(-1)?.stopReason !== "goal-finalized") throw new Error("Missing stopped agent session");
     seen.set(agent.id, agent);
   }
   // Exactly one runnable branch: all other unfinished agents are its ancestors.
@@ -129,7 +137,9 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
       branch.add(pending.childId);
     } else if (active.status === "waiting") throw new Error("Suspended active agent without delegation");
     if (state.agents.some(agent => !branch.has(agent.id) && agent.status !== "completed")) throw new Error("Concurrent agent execution");
-    if (pending?.kind === "finish" && (active.id !== root.id || pending.outcome !== state.goal.status || state.goal.status === "active")) throw new Error("Invalid goal action");
+    if (pending?.kind === "finish" && ((!explicit && active.id !== root.id) ||
+        !definitions.find(agent => agent.id === active.agent)!.availableTools.includes("update_goal") ||
+        pending.outcome !== state.goal.status || state.goal.status === "active")) throw new Error("Invalid goal action");
     if (state.goal.status !== "active" && pending?.kind !== "finish") throw new Error("Missing goal action");
     if ((state.phase === "finalizing") !== (pending?.kind === "finish") ||
         (state.phase === "created" && (state.agents.length !== 1 || root.sessions.length)) ||
@@ -137,14 +147,22 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
         (pending?.kind === "assign" && state.phase !== "dispatching")) throw new Error("Invalid agent phase");
   } else if (state.activeAgentId !== null) throw new Error("Stopped run has active agent");
   const terminal = ["completed", "blocked", "paused"].includes(state.status);
+  const finalizer = explicit && terminal ? state.agents.find(agent => agent.status === "completed" &&
+    Object.entries(state.receipts).some(([key, receipt]) => receipt.action === "update_goal" &&
+      key.startsWith(`${agent.sessions.at(-1)?.sessionId}:`))) : root;
+  const stoppedCallers = new Set<string>();
+  let caller = finalizer?.parentId;
+  while (caller) { stoppedCallers.add(caller); caller = seen.get(caller)!.parentId; }
   if (!before(state.startedAt, state.savedAt) ||
       (state.status === "completed") !== (state.phase === "ended") ||
       (["blocked", "paused"].includes(state.status)) !== (state.phase === "waiting-for-user") ||
       (state.status === "interrupted") !== (state.phase === "recovery-required") ||
       (state.status === "completed") !== (state.endedAt !== null) ||
       (state.endedAt && !before(state.endedAt, state.savedAt)) ||
-      (terminal && (root.status !== "completed" || !state.resultSummary?.trim() || state.pendingAction || state.failure ||
-        state.agents.some(agent => agent.status !== "completed") ||
+      (terminal && (!finalizer || finalizer.status !== "completed" ||
+        !definitions.find(agent => agent.id === finalizer.agent)!.availableTools.includes("update_goal") ||
+        !state.resultSummary?.trim() || state.pendingAction || state.failure ||
+        state.agents.some(agent => agent.status !== (explicit && stoppedCallers.has(agent.id) ? "stopped" : "completed")) ||
         state.goal.status !== (state.status === "completed" ? "complete" : state.status))) ||
       (state.status === "interrupted" && (!state.failure || state.agents.some(agent => !agent.endedAt)))) throw new Error("Invalid agent run boundary");
   if (!previous) return;

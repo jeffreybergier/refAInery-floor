@@ -47,6 +47,20 @@ test('goal schemas reject old completion arguments and retired tools stay absent
   assert.deepEqual(retired, []);
 });
 
+test('meta getters reject arguments and preserve raw context text, null and structured results', async () => {
+  const saved = { context_get: 'Final text with {{ SUPER }}.', assignment_get: { task: 'Assigned work' },
+    agent_type_list: [{ id: 'worker', name: 'Worker' }] };
+  for (const tool of register(Object.keys(saved), async (_id, name) => saved[name])) {
+    const validate = new Ajv2020({ strict: true }).compile(tool.parameters);
+    assert(validate({})); assert(!validate({ threadId: 'another-thread' }));
+    const result = await tool.execute('read', {});
+    assert.equal(result.terminate, false); assert.deepEqual(result.details, saved[tool.name]);
+    assert.equal(result.content[0].text, tool.name === 'context_get' ? saved.context_get : JSON.stringify(saved[tool.name]));
+  }
+  const [empty] = register(['context_get'], async () => null);
+  assert.equal((await empty.execute('read', {})).content[0].text, 'null');
+});
+
 test('catalog spawn accepts only an allowed agent, a 128-character title and a task', () => {
   const tools = [];
   createWorkflowExtension(Type, names, async () => ({}), ['tester'])({ registerTool: tool => tools.push(tool) });

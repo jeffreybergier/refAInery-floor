@@ -2,7 +2,7 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import { Type } from "@earendil-works/pi-ai";
 import { createCodingTools, createReadOnlyTools } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createWorkflowExtension } from "../extensions/workflow.ts";
+import { createWorkflowExtension, workflowToolNames } from "../extensions/workflow.ts";
 import { createSkillsExtension, type Skill } from "../extensions/skills.ts";
 
 export const lifecycleNames = ["firstPrompt", "firstReply", "finalAnswer",
@@ -28,7 +28,7 @@ export function lifecycleTools(cwd: string, host: Parameters<typeof createWorkfl
   // Our extension executors do not use UI or session context. Capture the same
   // definitions registered with Pi, rather than duplicating schemas/operations.
   const capture = { registerTool: (tool: any) => tools.set(tool.name, tool) } as unknown as ExtensionAPI;
-  factories.workflow(Type, ["get_goal", "update_goal", "spawn_agent"], host, [])(capture);
+  factories.workflow(Type, workflowToolNames, host, [])(capture);
   factories.skills(Type, skills, allowedSkills)(capture);
   return tools;
 }

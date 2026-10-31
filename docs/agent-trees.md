@@ -10,8 +10,11 @@ Extra files can be inheritance parents but are not automatically runnable agents
 `orchestrator.json` and `worker.json` extend it with reusable guidance. Environment
 files extend `builtin:orchestrator`, `builtin:worker`, or `config:<id>` explicitly.
 Single inheritance resolves before validation/intake. Omitted fields inherit;
-strings and arrays replace (including empty values). Message `text` and `tools`
-inherit independently. Identity/name are local, not inherited. Cycles and missing
+strings and arrays replace (including empty values). `{{ SUPER }}` inserts the
+resolved parent's same field, inline in text or as a standalone array element.
+Permission lists deduplicate overlaps; lifecycle tools preserve duplicates and
+order. Message `text` and `tools` compose independently. Identity/name are local,
+not inherited. Cycles and missing
 parents fail preflight. Resolved definitions and ordered source hashes are frozen.
 
 Concrete definitions have a name and resolved tools, delegation IDs, skills,
@@ -20,23 +23,29 @@ nonempty `allowedAgents`; targets must be listed in the catalog. Recursive
 execution definitions are allowed even though inheritance cycles are forbidden.
 `model` inherits from the parent or ultimately `model.json`.
 
-Guidance is literal. No shared personality, skill instructions or role prose is
-silently appended for v3, even when instructions are empty. Task data is still
-supplied as labelled JSON. The working-directory marker in instructions remains
-supported. Environment guidance belongs in explicit configuration or skills.
+No shared personality, skill instructions, role prose or task/context JSON is
+silently appended for v3, even when instructions are empty. SUPER resolves only
+at config load. The working-directory marker in instructions remains supported.
+Task data is delivered through explicit tools/injections. Environment guidance
+belongs in explicit configuration or skills.
 
 Each lifecycle message is `{ "text": "...", "tools": ["get_goal"] }`:
 
-- `firstPrompt`: initial user guidance and assignment context.
-- `firstReply`: optional synthetic assistant history, not inference.
-- `finalAnswer`: continuation for an active root, or one empty-child-result reminder.
-- `spawnFinished`: parent review guidance with the saved child result and context.
+- `firstPrompt`: initial user guidance.
+- `firstReply`: optional synthetic assistant history, once per conversation, not inference.
+- `finalAnswer`: requests another turn after a clean final response, at any depth.
+- `spawnFinished`: parent review guidance after a child finishes.
 - `contextLimit`: system guidance requesting a handover with model tools disabled.
-- `contextResume`: user guidance and saved handover for a successor conversation.
+- `contextResume`: user guidance replacing `firstPrompt` in a successor conversation.
+
+`firstReply` runs again in a successor but not on a child's return. A configured
+`finalAnswer` keeps requesting work until delegation, goal update, context pressure
+or interruption. Empty reminders let assignments return; they do not finalize
+the goal. The worker template deliberately has an empty reminder.
 
 Empty text does not disable configured tools. Empty text and tools together disable
-that message's guidance/injections; no fallback is substituted. An active root
-still cannot complete without updating its goal. A missing context-limit message
+that message's guidance/injections; no fallback is substituted. A goal still
+cannot complete without an explicit goal update. A missing context-limit message
 stops explicitly rather than silently compacting. Provider errors, truncations
 and aborts are not retried as empty responses.
 
@@ -62,16 +71,31 @@ the actual requested model per call.
 ## Request root
 
 Selection precedence is CLI `--root-agent`, scenario `rootAgent`, catalog default.
-The chosen definition must exist and have `update_goal`; this is checked before
-intake. The resolved ID is stored in `request.rootAgent`. The default remains in
+The chosen definition must exist; this is checked before intake. Goal-update
+permission may instead be granted to a delegated agent. The resolved ID is stored in `request.rootAgent`. The default remains in
 the frozen config independently of that request override.
 
-A root is a position, not a definition type. An implementer or tester may be a
-root. A definition's `update_goal` capability is removed from child tool sets,
-and the backend independently checks root identity. Automatic root-only
-`get_goal` seeding remains only in the legacy path. In v3, `firstReply.tools`
-controls seeding: both built-in specializations default to `["get_goal"]`, even
-when the model cannot call it. All instances receive the original goal in context.
+A root is only a scheduling position. Tool grants do not depend on tree depth.
+The backend checks the active instance/session and its configured permissions,
+not whether it is the initial caller. V2 execution retains its legacy root rules.
+
+Both v3 specializations explicitly inject `get_goal`, `assignment_get`, and
+`agent_type_list` through `firstReply.tools`. These return the original goal,
+`{task}` for the current assignment, and the frozen allowed agent IDs/names.
+They grant model access to `agent_type_list`; explicit permission overrides must
+include SUPER or that tool name to retain it.
+
+`context_get` returns only the latest successful model final-response text for
+this request, or null before any response. It updates after the model response
+and inference record are durable, including text followed by a final-answer
+reminder. Synthetic assistant history, text with tool calls, provider failures,
+truncation, cancellation and failed publication do not overwrite it. Reads do not
+consume it. Built-in templates inject it at `spawnFinished` and `contextResume`.
+Those configured texts explain the meaning; there is no extra handoff-type field.
+The same getter can be model-callable if configured. The value is request-local,
+not an independent per-agent mailbox; depth-first execution ensures the intended
+response is latest at these continuation boundaries. Old messages remain in
+native history, not in a growing context snapshot.
 
 ## Tree and scheduler
 
@@ -99,14 +123,17 @@ final response, its result and native session are published before its immediate
 parent resumes. The parent reviews that evidence and may continue, delegate
 again, or finish its own assignment. Workspace files and processes remain shared.
 
-Children receive the original goal and delegated assignment. A parent receives
-its direct children's results; context does not implicitly copy every descendant
-conversation. There is no `update_plan` tool, plan revision history, or inherited
+Configured startup getters supply the goal and delegated assignment; configured
+continuation getters supply child results or handovers. No descendant
+conversation is implicitly copied. There is no `update_plan` tool, plan revision history, or inherited
 parent-plan field. Continuation handovers and task/result context preserve progress.
 
-Only the root can update the request goal. A child final response completes only
-its assignment. Root goal updates (`complete`, `blocked`, `paused`) are followed
-by a final summary with tools disabled.
+Any granted `update_goal` call changes the entire request goal (`complete`,
+`blocked`, `paused`), then requires the caller's final summary with tools disabled.
+Waiting ancestors do not resume: their assignments become `stopped`, with
+`goal-finalized` session endings and no fabricated results. Ordinary child final
+responses complete only their assignments. If the initial assignment returns
+without updating the goal, execution interrupts rather than claiming success.
 
 ## Sessions are not child instances
 
@@ -114,8 +141,10 @@ An instance owns an ordered list of native Pi conversations. At context pressure
 Pi's compaction hook is cancelled and tools are disabled. A clean continuation
 handover is persisted with `context-limit`; only then may the harness open the
 next conversation for the **same** instance. Original objective, assignment, parent,
-completed children, and accounting are preserved. The previous handover is
-supplied as untrusted notes alongside authoritative control state.
+completed children, and accounting are preserved in workflow state. The latest
+handover is supplied only through configured `context_get` injection. Fresh
+startup getters can re-supply the immutable task and goal independently of the
+lossy handover. This is compaction via conversation rollover, not a new assignment.
 
 The run-wide inference budget does not reset for a child or rollover. A configured
 phase deadline spans rollover setup and prompting. After a child returns, its
@@ -125,8 +154,7 @@ parent starts a new prompted phase. There are no new application shell deadlines
 
 Tool schemas expose only allowed delegation IDs. Backend checks use the bound
 instance/session identity, never a caller-supplied parent ID. They validate the
-active instance, current conversation, frozen tool grants, allowed target and
-root-only goal authority. Receipts keyed by session/tool-call ID prevent a
+active instance, current conversation, frozen tool grants and allowed target. Receipts keyed by session/tool-call ID prevent a
 repeated delegation call from creating duplicate instances; changed arguments
 under the same ID are rejected.
 
@@ -156,8 +184,10 @@ a live context rollover is not a crash-resume feature.
 - `source/backend/pi.ts`: shared native Pi integration, with an instance binding.
 - `source/extensions/workflow.ts`: schemas and Pi-facing workflow tools.
 
-Config v3 execution uses tool protocol v12 and storage v3. Historical v8–v11
-checkpoints remain readable, including plans and retired tool grants. Readers
+Config v3 execution uses tool protocol v13 and storage v3. The protocol version
+records the switch to explicit context and capability-based goal finalization;
+existing v3 overrides must explicitly configure desired data injections.
+Historical v8–v12 checkpoints remain readable, including plans and retired tool grants. Readers
 use frozen definitions, never today's inheritance sources. No run migration is
 required. Both v2 and v3 JSON catalogs execute through the generic tree runtime.
 V2's shared guidance is data in `config/catalog-v2.json`; v3 does not append it.

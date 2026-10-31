@@ -148,6 +148,8 @@ export class PiAdapter {
     const root = binding.root;
     const text = binding.prompts;
     const lifecycle = binding.lifecycle;
+    // In current configs continuation is explicit guidance, not a root privilege.
+    const continuesAfterFinal = lifecycle ? hasMessage(lifecycle.finalAnswer) : root;
     const firstReply = text.firstReply ?? "";
     const finalAnswer = text.finalAnswer ?? "";
     const contextHandbackPrompt = text.contextHandback ?? "";
@@ -216,7 +218,7 @@ export class PiAdapter {
           pi.on("session_before_compact", async (event) => {
             try {
               if (event.reason === "manual" || this.fatal || contextHandback || yielded() ||
-                  (!root && finalText(session.messages.at(-1))?.trim())) return { cancel: true };
+                  (!continuesAfterFinal && finalText(session.messages.at(-1))?.trim())) return { cancel: true };
               // Latch once so the reserve can be used for handoff, not repeated
               // compaction notifications. Never prompt recursively in this hook.
               settingsManager.setCompactionEnabled(false);
@@ -427,7 +429,11 @@ export class PiAdapter {
       record.normalizedUsage = { input: event.message.usage.input, output: event.message.usage.output,
         cacheRead: event.message.usage.cacheRead, cacheWrite: event.message.usage.cacheWrite,
         source: this.scripted ? "faux-estimate" : "pi-normalized", completeness: "not-independently-verified" };
-      try { await this.persist(session); await this.workflow.recordInference(record); }
+      try {
+        await this.persist(session); await this.workflow.recordInference(record);
+        const response = finalText(event.message);
+        if (response !== null) this.workflow.recordFinalResponse(response);
+      }
       catch { this.fatal = true; session.agent.abort(); throw new Error("Cannot persist inference result"); }
     });
     return { session, sessionId, path, personality,
@@ -448,9 +454,9 @@ export class PiAdapter {
           await send(prompt);
           const reminder = lifecycle?.finalAnswer;
           if (!this.fatal && (reminder ? hasMessage(reminder) : finalAnswer.trim())) {
-            if (root) {
-              // A text-only stop is not goal completion. Continue while active,
-              // preserving the configured timer/inference budget and errors.
+            if (lifecycle || root) {
+              // Any configured v3 reminder requests another turn, at any depth.
+              // An empty reminder lets this assignment return to its caller.
               while (!this.fatal && !contextHandback && !yielded() && finalText(session.messages.at(-1)) !== null) {
                 await send(reminder ? { event: "finalAnswer", message: reminder } : finalAnswer);
               }
