@@ -11,7 +11,23 @@ ajv.addSchema(schema("storage/v2/state.schema.json"), "legacy");
 // uses the current schema, and current checkpoints reject it below.
 const historicalDefinition = schema("config/v2/agent.schema.json");
 historicalDefinition.properties.availableTools.items.enum.push("update_plan");
-ajv.addSchema(historicalDefinition, "agent-definition");
+const resolvedDefinition = schema("config/v3/agent.schema.json");
+delete resolvedDefinition.properties.extends;
+resolvedDefinition.required = ["schemaVersion", "id", "name", "instructions", "availableTools", "allowedAgents", "allowedSkills", "prompts", "sources"];
+resolvedDefinition.properties.prompts.required = Object.keys(resolvedDefinition.properties.prompts.properties);
+resolvedDefinition.$defs.message.required = ["text", "tools"];
+resolvedDefinition.properties.sources = {
+  type: "array", minItems: 1, items: {
+    type: "object", additionalProperties: false, required: ["reference", "sha256"],
+    properties: {
+      reference: { type: "string", pattern: "^(builtin|config):[A-Za-z0-9][A-Za-z0-9_-]*$" },
+      sha256: { type: "string", pattern: "^[a-f0-9]{64}$" },
+    },
+  },
+};
+ajv.addSchema(historicalDefinition, "legacy-agent-definition");
+ajv.addSchema(resolvedDefinition, "resolved-agent-definition");
+ajv.addSchema({ anyOf: [{ $ref: "legacy-agent-definition" }, { $ref: "resolved-agent-definition" }] }, "agent-definition");
 const validate = ajv.compile<AgentCheckpoint>(schema("storage/v3/state.schema.json"));
 const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const before = (a: string, b: string) => Date.parse(a) <= Date.parse(b);
@@ -34,7 +50,12 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
       state.configuration.models.some(model => model.compactionReserveTokens !== undefined && model.compactionReserveTokens >= model.contextWindow)) {
     throw new Error("Invalid frozen agent catalog");
   }
-  const current = state.configuration.toolCatalogVersion === "refainery-tools-v11";
+  const inherited = state.configuration.toolCatalogVersion === "refainery-tools-v12";
+  if (state.configuration.schemaVersion !== (inherited ? 3 : 2) ||
+      definitions.some(agent => agent.schemaVersion !== (inherited ? 3 : 2))) {
+    throw new Error("Frozen configuration version mismatch");
+  }
+  const current = inherited || state.configuration.toolCatalogVersion === "refainery-tools-v11";
   if (current && (definitions.some(agent => agent.availableTools.includes("update_plan")) ||
       state.agents.some(agent => ["plan", "plans", "parentPlan"].some(key => Object.hasOwn(agent, key))))) {
     throw new Error("Retired plan bookkeeping in current protocol");

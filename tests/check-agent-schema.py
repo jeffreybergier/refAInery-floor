@@ -103,7 +103,8 @@ class AgentSchemaTests(unittest.TestCase):
         for path in FILES:
             with self.subTest(path=str(path)):
                 agent = json.loads(path.read_text())
-                schema = json.loads((ROOT / "schemas/config/v2/agent.schema.json").read_text()) if agent.get("schemaVersion") == 2 else SCHEMA
+                version = agent.get("schemaVersion")
+                schema = json.loads((ROOT / f"schemas/config/v{version}/agent.schema.json").read_text()) if version in (2, 3) else SCHEMA
                 Draft202012Validator(schema).validate(agent)
                 self.assertEqual(path.stem, agent["id"])
                 self.assertNotIn(agent["id"], seen)

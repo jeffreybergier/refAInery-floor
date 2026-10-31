@@ -10,6 +10,7 @@ RUN npm ci --ignore-scripts --no-audit --no-fund \
     && npx playwright-core install --with-deps chromium
 COPY source ./source
 COPY schemas ./schemas
+COPY config ./config
 COPY tests ./tests
 COPY *.py tsconfig.json ./
 # The source bind mount is read-only; dependencies are supplied by a separate

@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 3,
+  "id": "agent",
+  "instructions": "",
+  "availableTools": [],
+  "allowedAgents": [],
+  "allowedSkills": [],
+  "prompts": {
+    "firstPrompt": {"text": "", "tools": []},
+    "firstReply": {"text": "", "tools": []},
+    "finalAnswer": {"text": "", "tools": []},
+    "spawnFinished": {"text": "", "tools": []},
+    "contextLimit": {"text": "", "tools": []},
+    "contextResume": {"text": "", "tools": []}
+  }
+}

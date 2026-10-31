@@ -81,7 +81,7 @@ Each environment supplies `agents.json`:
 
 ```json
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "rootAgent": "orchestrator",
   "agents": ["orchestrator", "implementer", "tester"]
 }
@@ -91,13 +91,13 @@ And one `agents/<id>.json` per listed definition:
 
 ```json
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "id": "implementer",
   "name": "Implementer",
-  "instructions": "Implement focused changes and obtain independent verification.",
+  "extends": "builtin:worker",
   "availableTools": [
     "get_goal", "update_goal", "spawn_agent",
-    "read", "write", "edit", "bash"
+    "read", "write", "edit", "bash", "skill_list", "skill_read"
   ],
   "allowedAgents": ["tester"],
   "allowedSkills": []
@@ -105,7 +105,21 @@ And one `agents/<id>.json` per listed definition:
 ```
 
 There is no `role` field. Tool access, instructions, skills, and delegation choices
-come from config. `spawn_agent` requires a nonempty `allowedAgents` list, and
+come from config. The application ships `config/agents/agent.json` (empty guidance),
+`orchestrator.json`, and `worker.json`. Definitions inherit from `builtin:<id>` or
+`config:<id>` using `extends`. Omitted fields inherit; strings and arrays replace,
+including empty values. Resolved definitions and source hashes are frozen per run.
+See [inheritance and lifecycle messages](schemas/config/v3/README.md).
+
+Each prompt is `{ "text": "...", "tools": ["get_goal"] }`. Message names are
+`firstPrompt`, `firstReply`, `finalAnswer`, `spawnFinished`, `contextLimit`, and
+`contextResume`. Configured tools execute with `{}` independently of model tool
+permissions, including at context limits. Boot/intake validate that the tool has
+an executor and accepts `{}`; there is no additional approval list. Paired calls
+and actual results are saved as harness injections. Both specialized templates
+seed `get_goal` through configuration; the empty base seeds nothing.
+
+`spawn_agent` requires a nonempty `allowedAgents` list, and
 only listed definitions can be spawned. Every spawn creates a new instance with
 one immutable parent. Recursive definitions are permitted; there is no arbitrary
 depth limit. Execution is still **sequential**, with a parent suspended while its
@@ -164,8 +178,8 @@ Check edge cases and report concrete findings.
 ```
 
 Grant filenames in each agent's `allowedSkills`. Omission or `[]` grants no
-skills. `skill_list` and `skill_read` are added automatically; they do not require
-file/shell tools. Exact contents and allowlists are frozen in the run. Pi's native
+skills. In v3, grant `skill_list` and `skill_read` explicitly in `availableTools`
+when the model should call them; they do not require file/shell tools. Exact contents and allowlists are frozen in the run. Pi's native
 skill discovery is disabled. Discovery before work is prompt guidance, not an
 extra runtime gate.
 

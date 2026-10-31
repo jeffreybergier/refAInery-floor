@@ -15,7 +15,7 @@
       "type": "object", "additionalProperties": false,
       "required": ["schemaVersion", "id", "rootAgent", "agents", "runtime", "skills", "extensions", "sdkVersion", "toolCatalogVersion", "models"],
       "properties": {
-        "schemaVersion": {"const": 2}, "id": {"$ref": "legacy#/$defs/id"},
+        "schemaVersion": {"enum": [2, 3]}, "id": {"$ref": "legacy#/$defs/id"},
         "rootAgent": {"$ref": "legacy#/$defs/id"},
         "agents": {"type": "array", "minItems": 1, "items": {"$ref": "agent-definition"}},
         "runtime": {"$ref": "legacy#/properties/configuration/properties/runtime"},
@@ -31,7 +31,7 @@
             "compactionReserveTokens": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
           }
         }},
-        "sdkVersion": {"const": "1.4.0"}, "toolCatalogVersion": {"enum": ["refainery-tools-v8", "refainery-tools-v9", "refainery-tools-v10", "refainery-tools-v11"]}
+        "sdkVersion": {"const": "1.4.0"}, "toolCatalogVersion": {"enum": ["refainery-tools-v8", "refainery-tools-v9", "refainery-tools-v10", "refainery-tools-v11", "refainery-tools-v12"]}
       }
     },
     "goal": {"$ref": "legacy#/properties/goal"},

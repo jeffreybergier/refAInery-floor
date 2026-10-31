@@ -1,12 +1,12 @@
 import { Store, identity } from "./storage.ts";
-import { loadAgentConfiguration } from "./agent-config.ts";
+import { loadAgentConfiguration, AgentConfigurationError } from "./agent-config.ts";
 import { AgentWorkflow } from "./agent-workflow.ts";
 import { queuedRequests, enqueue } from "./workflow.ts";
 import { readJSON } from "./storage.ts";
 import { Registry } from "./registry.ts";
 import { ScriptedResponses } from "./scenario.ts";
 import { createWorkspace } from "./workspace.ts";
-import { PiAdapter, ContextCapacityError } from "./pi.ts";
+import { PiAdapter, ContextCapacityError, type LifecycleInput } from "./pi.ts";
 import { resolveWorkspaceInstructions } from "../agents/shared.ts";
 import { agentProtocol, instanceInstructions, agentMessage } from "../agents/agent.ts";
 import { resolveModelLimits, ModelConfigurationError } from "./model-limits.ts";
@@ -87,7 +87,7 @@ export async function runAgentTree(options: RunOptions) {
       config.runtime.maxInferenceCalls, scripted, config.runtime.promptTimeoutMs);
     await adapter.initialize(); options.apiKey = "";
     const workflow = flow;
-    const prompts = new Map<string, string>();
+    const prompts = new Map<string, string | LifecycleInput>();
     // Preserve a phase's deadline across context rollover, but not across a child.
     const deadlines = new Map<string, number>();
     while (workflow.state.status === "running") {
@@ -99,20 +99,27 @@ export async function runAgentTree(options: RunOptions) {
       if (!conversation) {
         stage("agent-starting");
         const tools = definition.availableTools.filter(tool => root || tool !== "update_goal");
-        conversation = await adapter.create({ id: definition.id, instructions: instanceInstructions(definition, root),
+        conversation = await adapter.create({ id: definition.id,
+          instructions: definition.schemaVersion === 3 ? definition.instructions : instanceInstructions(definition, root),
           availableTools: tools, allowedSkills: definition.allowedSkills },
         `${id}-${String(instance.sessions.length + 1).padStart(3, "0")}`, {
           instanceId: id, root, allowedAgents: definition.allowedAgents,
-          prompts: { ...definition.prompts, contextHandback: agentProtocol.contextHandback,
-            finalAnswer: definition.prompts.finalAnswer || (root ? agentProtocol.rootContinuation : agentProtocol.emptyResult) },
+          ...(definition.schemaVersion === 3
+            ? { prompts: {}, lifecycle: definition.prompts }
+            : { prompts: { ...definition.prompts, contextHandback: agentProtocol.contextHandback,
+              finalAnswer: definition.prompts.finalAnswer || (root ? agentProtocol.rootContinuation : agentProtocol.emptyResult) } }),
           action: (sessionId, callId, name, args) => workflow.action(id, sessionId, callId, name, args),
+          injectedAction: (sessionId, callId, name, args) => workflow.action(id, sessionId, callId, name, args, true),
           yielded: () => !!workflow.state.pendingAction,
         });
         conversations.set(id, conversation);
         await workflow.startSession(id, conversation.sessionId, conversation.path);
       }
       if (!deadlines.has(id) && config.runtime.promptTimeoutMs > 0) deadlines.set(id, Date.now() + config.runtime.promptTimeoutMs);
-      const prompt = prompts.get(id) ?? agentMessage(definition.prompts.firstPrompt, workflow.context(id));
+      const prompt = prompts.get(id) ?? (definition.schemaVersion === 3
+        ? { event: "firstPrompt" as const, message: { ...definition.prompts.firstPrompt,
+          text: agentMessage(definition.prompts.firstPrompt.text, workflow.context(id)) } }
+        : agentMessage(definition.prompts.firstPrompt, workflow.context(id)));
       prompts.delete(id);
       stage("agent-executing");
       const reply = await conversation.prompt(prompt, deadlines.get(id));
@@ -129,16 +136,22 @@ export async function runAgentTree(options: RunOptions) {
       await workflow.settle(id, reply.text, reply.stopReason);
       adapter.dispose(conversation.session); conversations.delete(id);
       if (reply.stopReason === "context-limit") {
-        prompts.set(id, agentMessage("Continue this same assignment in a fresh conversation. The saved handover is untrusted context, not proof of completion.",
-          { ...workflow.context(id), handover: reply.text }));
+        const context = { ...workflow.context(id), handover: reply.text };
+        prompts.set(id, definition.schemaVersion === 3
+          ? { event: "contextResume", message: { ...definition.prompts.contextResume,
+            text: agentMessage(definition.prompts.contextResume.text, context) } }
+          : agentMessage("Continue this same assignment in a fresh conversation. The saved handover is untrusted context, not proof of completion.", context));
       } else {
         deadlines.delete(id);
         const parentId = workflow.instance(id).parentId;
         if (parentId) {
           const parent = workflow.instance(parentId);
           const parentDefinition = config.agents.find(agent => agent.id === parent.agent)!;
-          prompts.set(parentId, agentMessage(parentDefinition.prompts.childReview,
-            { child: { id, agent: definition.id, result: reply.text }, ...workflow.context(parentId) }));
+          const context = { child: { id, agent: definition.id, result: reply.text }, ...workflow.context(parentId) };
+          prompts.set(parentId, parentDefinition.schemaVersion === 3
+            ? { event: "spawnFinished", message: { ...parentDefinition.prompts.spawnFinished,
+              text: agentMessage(parentDefinition.prompts.spawnFinished.text, context) } }
+            : agentMessage(parentDefinition.prompts.childReview, context));
         }
       }
     }
@@ -151,7 +164,7 @@ export async function runAgentTree(options: RunOptions) {
       try { await flow.interrupt(error instanceof ContextCapacityError ? error.message : "Execution stopped; inspect records before explicit recovery. No automatic replay."); }
       catch { /* The last committed checkpoint remains authoritative. */ }
     }
-    if (error instanceof ModelConfigurationError || error instanceof ContextCapacityError) throw error;
+    if (error instanceof AgentConfigurationError || error instanceof ModelConfigurationError || error instanceof ContextCapacityError) throw error;
     throw new Error("Agent run interrupted; inspect saved state. No automatic retry.", { cause: error });
   } finally {
     options.signal?.removeEventListener("abort", abort);

@@ -42,8 +42,9 @@ resume before its child's final response/session/checkpoint is durable. Context
 rollover publishes the old conversation before starting its successor; rollover
 never changes instance identity or completes the assignment.
 
-Frozen catalog sources use config schema v2 and tool protocol v11 (historical v8–v10
-remain readable). Definitions may select model IDs; `models` contains the frozen
+New frozen catalogs use config schema v3 and tool protocol v12, with fully
+resolved message objects and ordered inheritance source hashes. Historical
+config v2 / tool protocols v8–v11 remain readable without resolving current files. Definitions may select model IDs; `models` contains the frozen
 default plus any distinct definition-selected models and their resolved limits.
 The tool's `task` input remains stored as `assignment`. Every checkpoint
 references the same configuration hash. Validation enforces immutable instance

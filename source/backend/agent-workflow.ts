@@ -151,7 +151,8 @@ export class AgentWorkflow {
   }
   context(id: string) {
     const agent = this.instance(id);
-    return { instanceId: id, parentId: agent.parentId, goal: this.state.goal,
+    return { instanceId: id, parentId: agent.parentId, root: agent.parentId === null,
+      workspace: this.store.path("workspaces", this.state.requestId), goal: this.state.goal,
       assignment: agent.assignment,
       children: this.state.agents.filter(child => child.parentId === id).map(child => ({
         id: child.id, agent: child.agent, assignment: child.assignment, status: child.status,
@@ -169,7 +170,7 @@ export class AgentWorkflow {
     await this.save();
   }
   /** Identity comes from the bound session, never from model arguments. */
-  async action(id: string, sessionId: string, callId: string, name: string, args: Record<string, unknown>) {
+  async action(id: string, sessionId: string, callId: string, name: string, args: Record<string, unknown>, injected = false) {
     if (this.poisoned) throw new Error("Storage degraded");
     const agent = this.instance(id);
     const definition = this.state.configuration.agents.find(definition => definition.id === agent.agent)!;
@@ -183,7 +184,7 @@ export class AgentWorkflow {
     }
     if (this.state.status !== "running" || this.state.activeAgentId !== id || agent.status !== "running" ||
         agent.sessions.at(-1)?.sessionId !== sessionId || agent.sessions.at(-1)?.endedAt ||
-        this.state.pendingAction || !definition.availableTools.includes(name)) throw new Error("Agent tool not authorized");
+        (!injected && (this.state.pendingAction || !definition.availableTools.includes(name)))) throw new Error("Agent tool not authorized");
     if (name === "get_goal") {
       if (Object.keys(args).length) throw new Error("get_goal takes no arguments");
       return structuredClone(this.state.goal);

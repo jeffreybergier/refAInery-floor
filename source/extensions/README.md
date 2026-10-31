@@ -74,7 +74,10 @@ callback. This avoids runtime module resolution from the separate config repo.
   signaling is unchanged. Legacy personality execution retains
   its personality/model/title/assignment/rationale arguments.
 
-New execution uses `refainery-tools-v11` for both catalog and legacy personalities.
+Inherited catalog execution uses `refainery-tools-v12`. Legacy v2 catalogs and
+personalities retain `refainery-tools-v11`. Configured lifecycle injections use
+the same tool schemas/executors with `{}`, independently of model permissions;
+see `schemas/config/v3/README.md`.
 `update_plan` is removed, including its active bookkeeping; old records remain readable. `create_goal` is not exposed; intake
 creates the goal. Workers use ordinary final responses, not `finish_task`.
 The harness records their stop reason as `final-response` or `context-limit`.

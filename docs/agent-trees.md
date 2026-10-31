@@ -2,35 +2,53 @@
 
 ## Definitions are configuration; instances are execution
 
-Current catalogs use `schemas/config/v2/catalog.schema.json` (`agents.json`) and
-`schemas/config/v2/agent.schema.json` (`agents/<id>.json`). There are no reserved
-IDs or role fields. A catalog selects a default root and explicitly lists all
-available definitions. Extra files do not grant capabilities.
+Current catalogs use [config v3](../schemas/config/v3/README.md). The catalog
+selects a default root and lists concrete definitions. IDs do not imply roles.
+Extra files can be inheritance parents but are not automatically runnable agents.
 
-Each definition supplies:
+`config/agents/agent.json` is the empty base in the application repository.
+`orchestrator.json` and `worker.json` extend it with reusable guidance. Environment
+files extend `builtin:orchestrator`, `builtin:worker`, or `config:<id>` explicitly.
+Single inheritance resolves before validation/intake. Omitted fields inherit;
+strings and arrays replace (including empty values). Message `text` and `tools`
+inherit independently. Identity/name are local, not inherited. Cycles and missing
+parents fail preflight. Resolved definitions and ordered source hashes are frozen.
 
-- `id`, `name`, and nonblank `instructions`.
-- `availableTools`: native Pi tools and known application tools.
-- `allowedAgents`: exact IDs it may spawn. Nonempty exactly when it has
-  `spawn_agent`. References must exist in the frozen catalog. Self-recursion and
-  mutually recursive definitions are allowed.
-- `allowedSkills`: skill filenames; omission means none.
-- Optional `model`: an operator-selected model ID; omission inherits `model.json`.
-- Optional `prompts`: `firstPrompt`, `firstReply`, `finalAnswer`, `childReview`.
+Concrete definitions have a name and resolved tools, delegation IDs, skills,
+optional model, instructions and lifecycle messages. `spawn_agent` requires a
+nonempty `allowedAgents`; targets must be listed in the catalog. Recursive
+execution definitions are allowed even though inheritance cycles are forbidden.
+`model` inherits from the parent or ultimately `model.json`.
 
-Instructions are complete specialization text, not additions to an orchestrator
-or worker template. Shared container/skill guidance and instance-position
-protocol are supplied by the harness. Prompt strings are literal—there is no
-recursive placeholder language or v1 personality marker composition. Context
-is appended as labelled JSON, so a blank prompt never drops an assignment.
-The working-directory marker in instructions is resolved before freezing.
+Guidance is literal. No shared personality, skill instructions or role prose is
+silently appended for v3, even when instructions are empty. Task data is still
+supplied as labelled JSON. The working-directory marker in instructions remains
+supported. Environment guidance belongs in explicit configuration or skills.
 
-`firstReply` is optional assistant-role history, not a model inference.
-`finalAnswer` is continuation guidance for an active root, or one reminder after
-an empty child result. Omission/blank uses the generic protocol reminder; it
-does not disable the root's requirement to update the goal before completion.
-Provider errors, truncations and aborts are never retried as empty results.
-`childReview` is followed by the child's result and current instance context.
+Each lifecycle message is `{ "text": "...", "tools": ["get_goal"] }`:
+
+- `firstPrompt`: initial user guidance and assignment context.
+- `firstReply`: optional synthetic assistant history, not inference.
+- `finalAnswer`: continuation for an active root, or one empty-child-result reminder.
+- `spawnFinished`: parent review guidance with the saved child result and context.
+- `contextLimit`: system guidance requesting a handover with model tools disabled.
+- `contextResume`: user guidance and saved handover for a successor conversation.
+
+Empty text does not disable configured tools. Empty text and tools together disable
+that message's guidance/injections; no fallback is substituted. An active root
+still cannot complete without updating its goal. A missing context-limit message
+stops explicitly rather than silently compacting. Provider errors, truncations
+and aborts are not retried as empty responses.
+
+Configured tools execute with `{}` in array order and produce paired synthetic
+assistant calls and actual results. Boot and intake check that an executable tool
+exists and its real schema accepts `{}`. There is no separate approval list,
+agent-permission check or lifecycle restriction; duplicates execute repeatedly.
+These host calls never activate the tool for the model. Errors become real error
+results, not invented successes. Pi's native executors are used directly.
+Injection metadata records the event/call ID, and exchanges are persisted before
+inference. An uncertain interrupted run is never automatically replayed.
+Context-limit injections consume handover reserve; large results can cause overflow.
 
 Model selection belongs to definitions, not tool calls. `allowedAgents` controls
 which model-backed definitions a caller can spawn. Every configured model is
@@ -50,9 +68,10 @@ the frozen config independently of that request override.
 
 A root is a position, not a definition type. An implementer or tester may be a
 root. A definition's `update_goal` capability is removed from child tool sets,
-and the backend independently checks root identity. Root conversations seed a
-real `get_goal` exchange when that tool is available; all instances receive the
-original goal in their assignment context.
+and the backend independently checks root identity. Automatic root-only
+`get_goal` seeding remains only in the legacy path. In v3, `firstReply.tools`
+controls seeding: both built-in specializations default to `["get_goal"]`, even
+when the model cannot call it. All instances receive the original goal in context.
 
 ## Tree and scheduler
 
@@ -127,22 +146,20 @@ a live context rollover is not a crash-resume feature.
 ## Code map and compatibility
 
 - `source/backend/agent-config.ts`: catalog validation and frozen definitions.
-- `source/agents/agent.ts`: generic instance-position protocol.
+- `config/agents/*.json`: inherited built-in guidance.
+- `source/backend/lifecycle-tools.ts`: real tool definitions and injection validation.
+- `source/agents/agent.ts`: task-data wrapper and legacy instance-position protocol.
 - `source/backend/agent-workflow.ts`: tree state, identity, actions and persistence.
 - `source/backend/agent-validation.ts`: tree/session/checkpoint invariants.
 - `source/backend/agent-runner.ts`: iterative sequential scheduling.
 - `source/backend/pi.ts`: shared native Pi integration, with an instance binding.
 - `source/extensions/workflow.ts`: schemas and Pi-facing workflow tools.
 
-New catalog execution uses tool protocol v11 and storage v3. Historical v8–v10
-checkpoints remain readable, including their plans and retired tool grants;
-their frozen tool schemas and records are unchanged. New execution has no plan
-fields or tool. Configurations without `agents.json` retain the v1 personality
-execution path with tool protocol v11; plan exposure and bookkeeping are removed
-there too. Their legacy `personality` delegation argument remains unchanged. Historical readers are retained, but no existing run
-migration or retention is required for rollout. Current test and production
-catalogs are v2; legacy integration fixtures are checked in separately so future
-config edits cannot silently redefine regression tests.
+Config v3 execution uses tool protocol v12 and storage v3. Historical v8–v11
+checkpoints remain readable, including plans and retired tool grants. Readers
+use frozen definitions, never today's inheritance sources. No run migration is
+required. The v2 catalog and v1 personality execution paths remain compatibility
+paths; their TypeScript prompts are not used by current v3 environments.
+Removing those paths is separate from this configuration migration.
 
-The UI remains an unwired request-form placeholder. Root selection is exposed in
-the CLI and request records, not through a newly invented web dispatch route.
+Root selection is exposed in the CLI. Web submissions use the catalog default.

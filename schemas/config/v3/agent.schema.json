@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Inherited agent definition v3",
+  "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "id"],
+  "properties": {
+    "schemaVersion": {"const": 3},
+    "id": {"$ref": "#/$defs/id"},
+    "name": {"type": "string", "pattern": "\\S"},
+    "extends": {"type": "string", "pattern": "^(builtin|config):[A-Za-z0-9][A-Za-z0-9_-]*$"},
+    "instructions": {"type": "string"},
+    "model": {"type": "string", "pattern": "^\\S+$"},
+    "availableTools": {"type": "array", "uniqueItems": true, "items": {"enum": ["get_goal", "update_goal", "spawn_agent", "read", "write", "edit", "bash", "skill_list", "skill_read", "web_search", "web_fetch"]}},
+    "allowedAgents": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
+    "allowedSkills": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*\\.md$"}},
+    "prompts": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "firstPrompt": {"$ref": "#/$defs/message"},
+        "firstReply": {"$ref": "#/$defs/message"},
+        "finalAnswer": {"$ref": "#/$defs/message"},
+        "spawnFinished": {"$ref": "#/$defs/message"},
+        "contextLimit": {"$ref": "#/$defs/message"},
+        "contextResume": {"$ref": "#/$defs/message"}
+      }
+    }
+  },
+  "$defs": {
+    "id": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*(?![\\s\\S])"},
+    "message": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "text": {"type": "string"},
+        "tools": {"type": "array", "items": {"type": "string", "minLength": 1}}
+      }
+    }
+  }
+}

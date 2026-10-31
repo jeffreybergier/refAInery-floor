@@ -17,13 +17,18 @@ import { subagentText } from "../agents/subagent.ts";
 import { orchestratorText } from "../agents/orchestrator.ts";
 import { workflowMessages, resolveAgentText } from "../agents/shared.ts";
 import { resolveModelLimits } from "./model-limits.ts";
+import { lifecycleTools, hasMessage, type LifecyclePrompts, type LifecycleMessage, type LifecycleName } from "./lifecycle-tools.ts";
+
+export interface LifecycleInput { event: LifecycleName; message: LifecycleMessage }
 
 export interface AgentSessionBinding {
   instanceId: string;
   root: boolean;
   allowedAgents: string[];
   prompts: Record<string, string>;
+  lifecycle?: LifecyclePrompts;
   action: (sessionId: string, callId: string, name: string, args: Record<string, unknown>) => Promise<unknown>;
+  injectedAction?: (sessionId: string, callId: string, name: string, args: Record<string, unknown>) => Promise<unknown>;
   yielded: () => boolean;
 }
 
@@ -148,9 +153,10 @@ export class PiAdapter {
     const text = binding?.prompts ?? personality.resolvedPrompts
       ?? legacy.state.configuration.agentText?.[personality.role ?? "subagent"]
       ?? resolveAgentText(personality.role === "orchestrator" ? orchestratorText : subagentText);
-    const firstReply = text.firstReply;
-    const finalAnswer = text.finalAnswer;
-    const contextHandbackPrompt = text.contextHandback;
+    const lifecycle = binding?.lifecycle;
+    const firstReply = text.firstReply ?? "";
+    const finalAnswer = text.finalAnswer ?? "";
+    const contextHandbackPrompt = text.contextHandback ?? "";
     let contextHandback = false;
     let contextFailure: ContextCapacityError | undefined;
     const yielded = binding?.yielded ?? (() => personality.role === "orchestrator"
@@ -214,7 +220,11 @@ export class PiAdapter {
             }
           }, binding?.allowedAgents ?? legacy.state.configuration.subagentIds, !!binding),
         (pi: ExtensionAPI) => {
-          pi.on("session_before_compact", (event) => {
+          if (lifecycle) pi.on("before_agent_start", event => {
+            // An explicitly empty base must not trigger Pi's default personality.
+            event.systemPromptOptions.forceSystemPrompt = personality.instructions;
+          });
+          pi.on("session_before_compact", async (event) => {
             try {
               if (event.reason === "manual" || this.fatal || contextHandback || yielded() ||
                   (!root && finalText(session.messages.at(-1))?.trim())) return { cancel: true };
@@ -234,7 +244,13 @@ export class PiAdapter {
                 // Pi persists system-role steering as application/developer
                 // instructions. Its provider adapter chooses developer/system
                 // wire roles; custom messages would instead become user text.
-                session.agent.steer({ role: "system", content: contextHandbackPrompt, timestamp: Date.now() });
+                if (lifecycle) {
+                  if (!hasMessage(lifecycle.contextLimit)) throw new Error("No contextLimit message configured");
+                  const messages = await injectedMessages("contextLimit", lifecycle.contextLimit, "system");
+                  for (const message of messages) session.agent.steer(message);
+                } else {
+                  session.agent.steer({ role: "system", content: contextHandbackPrompt, timestamp: Date.now() });
+                }
               }
             } catch {
               // Extension errors must never fall through to Pi's compactor.
@@ -258,13 +274,66 @@ export class PiAdapter {
     await session.bindExtensions({});
     this.sessions.add(session);
     session.agent.toolExecution = "sequential";
+    if (lifecycle) session.agent.steeringMode = "all";
+    // Operator-configured calls use frozen extension/native Pi executors, not
+    // the model's active-tool set. Never activate a tool just to inject it.
+    const injectionTools = lifecycle ? lifecycleTools(this.workspace, async (callId, name, args) => {
+      if (!binding?.injectedAction) throw new Error("No harness tool host configured");
+      return binding.injectedAction(sessionId, callId, name, args);
+    }, configuration.skills ?? [], personality.allowedSkills ?? [], {
+      workflow: workflow.createWorkflowExtension, skills: skills.createSkillsExtension,
+    }) : undefined;
+    const injectionAbort = new AbortController();
+    const originalAbort = session.agent.abort.bind(session.agent);
+    session.agent.abort = () => { injectionAbort.abort(); originalAbort(); };
+    const injectedMessages = async (event: LifecycleName, message: LifecycleMessage,
+      role: "user" | "assistant" | "system", includeText = true): Promise<AgentMessage[]> => {
+      const result: AgentMessage[] = [];
+      const assistant = (content: any[], stopReason: "stop" | "toolUse"): AgentMessage => ({
+        role: "assistant", content, stopReason, api: model.api, provider: "refainery",
+        model: `lifecycle:${event}`, timestamp: Date.now(),
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      });
+      if (includeText && message.text.trim()) result.push(role === "assistant"
+        ? assistant([{ type: "text", text: message.text }], "stop")
+        : { role, content: message.text, timestamp: Date.now() });
+      for (const name of message.tools) {
+        if (this.fatal || injectionAbort.signal.aborted) throw new Error("Run halted");
+        const tool = injectionTools!.get(name);
+        if (!tool) throw new Error(`Configured tool missing: ${name}`);
+        const callId = identity("injected");
+        manager.appendCustomEntry("refainery-tool-injection", { event, name, callId });
+        result.push(assistant([{ type: "toolCall", id: callId, name, arguments: {} }], "toolUse"));
+        let output;
+        try { output = await tool.execute(callId, {}, injectionAbort.signal); }
+        catch (error) {
+          output = { content: [{ type: "text", text: error instanceof Error ? error.message : "Tool failed" }], isError: true };
+        }
+        result.push({ role: "toolResult", toolCallId: callId, toolName: name,
+          content: output.content, isError: output.isError === true, timestamp: Date.now(),
+          details: { source: "harness-injection", event, result: output.details } });
+      }
+      return result;
+    };
+    let pendingLifecycle: LifecycleInput | undefined;
+    let firstLifecycle = true;
     // AgentSession prepares the system/user messages and retains its lifecycle.
     // Add the seed to that first message batch so Pi persists it in order and
     // sends it as assistant history, not as a custom (user-role) message.
     const agentPrompt = session.agent.prompt.bind(session.agent);
     let seedPending = root || !!firstReply.trim();
     session.agent.prompt = async (input, images?: ImageContent[]) => {
-      if (seedPending && Array.isArray(input) && input.some((message) => message.role === "user")) {
+      if (lifecycle && Array.isArray(input) && pendingLifecycle) {
+        const pending = pendingLifecycle;
+        pendingLifecycle = undefined;
+        const extra = await injectedMessages(pending.event, pending.message, "user", false);
+        if (firstLifecycle) {
+          firstLifecycle = false;
+          extra.push(...await injectedMessages("firstReply", lifecycle.firstReply, "assistant"));
+        }
+        await agentPrompt([...input, ...extra]);
+      } else if (!lifecycle && seedPending && Array.isArray(input) && input.some((message) => message.role === "user")) {
         const seed: AgentMessage[] = [];
         const metadata = {
           api: model.api, provider: "refainery", timestamp: Date.now(),
@@ -373,7 +442,7 @@ export class PiAdapter {
       catch { this.fatal = true; session.agent.abort(); throw new Error("Cannot persist inference result"); }
     });
     return { session, sessionId, path, personality,
-      prompt: async (prompt: string, deadline?: number) => {
+      prompt: async (prompt: string | LifecycleInput, deadline?: number) => {
         if (this.scripted) this.scripted.agent = personality.id;
         const timeout = deadline === undefined ? this.promptTimeoutMs : deadline - Date.now();
         if (deadline !== undefined && timeout <= 0) throw new Error("Prompt deadline expired during agent rotation");
@@ -381,17 +450,24 @@ export class PiAdapter {
           ? setTimeout(() => { this.fatal = true; session.agent.abort(); }, timeout)
           : undefined;
         try {
-          await session.prompt(prompt);
-          if (!this.fatal && finalAnswer.trim()) {
+          const send = async (input: string | LifecycleInput) => {
+            if (typeof input === "string") { await session.prompt(input); return; }
+            pendingLifecycle = input;
+            try { await session.prompt(input.message.text); }
+            finally { pendingLifecycle = undefined; }
+          };
+          await send(prompt);
+          const reminder = lifecycle?.finalAnswer;
+          if (!this.fatal && (reminder ? hasMessage(reminder) : finalAnswer.trim())) {
             if (root) {
               // A text-only stop is not goal completion. Continue while active,
               // preserving the configured timer/inference budget and errors.
               while (!this.fatal && !contextHandback && !yielded() && finalText(session.messages.at(-1)) !== null) {
-                await session.prompt(finalAnswer);
+                await send(reminder ? { event: "finalAnswer", message: reminder } : finalAnswer);
               }
             } else if (finalText(session.messages.at(-1))?.trim() === "") {
               // Workers need no completion ceremony; only retry an empty reply.
-              await session.prompt(finalAnswer);
+              await send(reminder ? { event: "finalAnswer", message: reminder } : finalAnswer);
             }
           }
           if (contextFailure) throw contextFailure;
