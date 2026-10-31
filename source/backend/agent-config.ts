@@ -8,6 +8,8 @@ import { systemPrompt } from "../agents/shared.ts";
 
 export interface AgentDefinition {
   schemaVersion: 2; id: string; name: string; instructions: string;
+  /** Operator-selected model ID; omission inherits the run's configured default. */
+  model?: string;
   availableTools: string[]; allowedAgents: string[]; allowedSkills: string[];
   prompts: { firstPrompt: string; firstReply: string; finalAnswer: string; childReview: string };
 }
@@ -75,5 +77,5 @@ export async function loadAgentConfiguration(root: string): Promise<AgentConfigu
     extensions.push({ name, code, sha256: createHash("sha256").update(code).digest("hex") });
   }
   return { schemaVersion: 2, rootAgent: manifest.rootAgent, agents, runtime, skills,
-    extensions, sdkVersion: "1.4.0", toolCatalogVersion: "refainery-tools-v8" };
+    extensions, sdkVersion: "1.4.0", toolCatalogVersion: "refainery-tools-v9" };
 }

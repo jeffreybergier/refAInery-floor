@@ -15,6 +15,7 @@ Each definition supplies:
   `spawn_agent`. References must exist in the frozen catalog. Self-recursion and
   mutually recursive definitions are allowed.
 - `allowedSkills`: skill filenames; omission means none.
+- Optional `model`: an operator-selected model ID; omission inherits `model.json`.
 - Optional `prompts`: `firstPrompt`, `firstReply`, `finalAnswer`, `childReview`.
 
 Instructions are complete specialization text, not additions to an orchestrator
@@ -31,8 +32,14 @@ does not disable the root's requirement to update the goal before completion.
 Provider errors, truncations and aborts are never retried as empty results.
 `childReview` is followed by the child's result and current instance context.
 
-All agents currently share the selected model in `model.json`. Per-definition
-model routing is deliberately not part of this change.
+Model selection belongs to definitions, not tool calls. `allowedAgents` controls
+which model-backed definitions a caller can spawn. Every configured model is
+validated for catalog availability, tool support and context capacity before
+intake, and its resolved limits are frozen. `model.json` context/reserve overrides
+apply to every selected model; without a context override each model uses its
+own catalog capacity. Root selection, nested calls, parent resumption and context
+rollover all retain the selected definition's model. Inference records identify
+the actual requested model per call.
 
 ## Request root
 
@@ -59,6 +66,12 @@ active instance is prompted. This is an iterative depth-first scheduler, not
 recursive JavaScript execution or parallel agents. There is no arbitrary depth
 limit. Delegation loops can still consume unlimited inference when runtime
 budgets are disabled; configuration and instructions should avoid pointless work.
+
+`spawn_agent` takes exactly `agent`, `title` (nonblank, at most 128 Unicode
+characters), and `task` (nonblank full instructions). It has no model override or
+separate rationale. The backend stores `task` as the instance's `assignment` to
+preserve the existing storage/context representation. The immediate result is
+`{saved: true, childId, yield: true}`; the child's final response arrives later.
 
 A successful `spawn_agent` call yields to the harness. Its intent and parent
 session are durable before child dispatch. After the child returns a nonempty
@@ -120,8 +133,8 @@ a live context rollover is not a crash-resume feature.
 - `source/backend/pi.ts`: shared native Pi integration, with an instance binding.
 - `source/extensions/workflow.ts`: schemas and Pi-facing workflow tools.
 
-Catalog execution uses tool protocol v8 and storage v3. `spawn_agent` uses an
-`agent` argument. Configurations without `agents.json` retain the previous v1
+New catalog execution uses tool protocol v9 and storage v3. Historical v8
+checkpoints remain readable; their frozen tool schemas and records are unchanged. Configurations without `agents.json` retain the previous v1
 personality/v7 execution path; their `personality` argument, schemas and authored
 prompts remain unchanged. Historical readers are retained, but no existing run
 migration or retention is required for rollout. Current test and production

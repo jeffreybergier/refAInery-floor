@@ -16,6 +16,12 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
   if (!validate(value)) throw new Error(`Invalid agent checkpoint: ${ajv.errorsText(validate.errors)}`);
   const state = value, definitions = state.configuration.agents;
   const definitionIds = new Set(definitions.map(agent => agent.id));
+  const models = state.configuration.models;
+  if (models[0]?.id !== "default" || new Set(models.map(model => model.modelId)).size !== models.length ||
+      new Set(models.map(model => model.id)).size !== models.length ||
+      definitions.some(agent => agent.model !== undefined && !models.some(model => model.modelId === agent.model))) {
+    throw new Error("Invalid frozen agent models");
+  }
   if (definitionIds.size !== definitions.length || !definitionIds.has(state.configuration.rootAgent) ||
       definitions.some(agent => !agent.allowedAgents || !agent.allowedSkills || !agent.prompts ||
         agent.allowedAgents.some(id => !definitionIds.has(id)) ||

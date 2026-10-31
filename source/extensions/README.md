@@ -70,10 +70,13 @@ callback. This avoids runtime module resolution from the separate config repo.
 - `update_plan({plan, explanation?})` takes `{step, status}` entries using
   `pending`, `in_progress`, or `completed`, with at most one in progress. It
   stores a rendered Markdown revision without ending the turn.
-- `spawn_agent` saves the next assignment and yields. Personality/model/title/
-  assignment/rationale arguments retain refAInery's sequential delegation contract.
+- `spawn_agent` saves the next task and yields. Catalog agents use only `agent`,
+  `title` (1–128 characters), and `task`. Models belong to agent definitions;
+  `allowedAgents` limits delegation choices. Legacy personality execution retains
+  its personality/model/title/assignment/rationale arguments.
 
-The tool catalog is `refainery-tools-v7`. `create_goal` is not exposed; intake
+The catalog tool protocol is `refainery-tools-v9`; legacy execution uses
+`refainery-tools-v7`. `create_goal` is not exposed; intake
 creates the goal. Workers use ordinary final responses, not `finish_task`.
 The harness records their stop reason as `final-response` or `context-limit`.
 No `finish_request` remains. A goal update plus a durable final summary/session

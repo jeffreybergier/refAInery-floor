@@ -96,7 +96,9 @@ export function createAppServer(_preview?: undefined, production?: Store,
             incomplete: run?.journal.incomplete ?? false,
             phase: state?.phase ?? null, savedAt: state?.savedAt ?? request.receivedAt,
             endedAt: state?.endedAt ?? null, rootAgent: request.rootAgent ?? null,
-            model: state?.configuration.models[0]?.modelId ?? null,
+            model: (state?.schemaVersion === 3
+              ? state.configuration.agents.find(agent => agent.id === request.rootAgent)?.model : undefined)
+              ?? state?.configuration.models[0]?.modelId ?? null,
             summary: state?.resultSummary ?? null };
         }).sort((a, b) => b.receivedAt.localeCompare(a.receivedAt) || b.id.localeCompare(a.id));
         sendJSON(200, { environment, asOf: data.asOf, enabled: dispatch?.enabled() ?? false,

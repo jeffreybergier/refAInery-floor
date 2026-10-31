@@ -51,6 +51,24 @@ test('goal and plan schemas reject old completion arguments and unknown fields',
   assert.equal(register(['finish_task', 'finish_request', 'create_goal', 'spawn_subagent']).length, 0);
 });
 
+test('catalog spawn accepts only an allowed agent, a 128-character title and a task', () => {
+  const tools = [];
+  createWorkflowExtension(Type, names, async () => ({}), ['tester'], true)({ registerTool: tool => tools.push(tool) });
+  const tool = tools.find(tool => tool.name === 'spawn_agent');
+  const validate = new Ajv2020({ strict: true }).compile(tool.parameters);
+  assert.deepEqual(Object.keys(tool.parameters.properties), ['agent', 'title', 'task']);
+  const args = { agent: 'tester', title: 'Verify', task: 'Run tests' };
+  assert(validate(args));
+  for (const title of ['x'.repeat(128), '😀'.repeat(128)]) assert(validate({ ...args, title }));
+  for (const extra of [{ model: 'default' }, { rationale: 'Why' }, { assignment: 'Old' },
+    { agent: 'other' }, { title: '' }, { title: 'x'.repeat(129) }, { title: '😀'.repeat(129) }]) {
+    assert(!validate({ ...args, ...extra }));
+  }
+  for (const field of ['agent', 'title', 'task']) {
+    const missing = { ...args }; delete missing[field]; assert(!validate(missing));
+  }
+});
+
 test('host failure is not acknowledged; default load registers nothing', async () => {
   const tools = []; disabled({ registerTool: tool => tools.push(tool) });
   assert.equal(tools.length, 0);

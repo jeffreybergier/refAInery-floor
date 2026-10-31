@@ -191,12 +191,13 @@ export class AgentWorkflow {
     }
     let result: unknown;
     if (name === "spawn_agent") {
-      if (Object.keys(args).some(key => !["agent", "model", "title", "assignment", "rationale"].includes(key)) ||
-          typeof args.agent !== "string" || !definition.allowedAgents.includes(args.agent) || args.model !== "default") {
+      if (Object.keys(args).some(key => !["agent", "title", "task"].includes(key)) ||
+          typeof args.agent !== "string" || !definition.allowedAgents.includes(args.agent)) {
         throw new Error("Selection outside frozen agent allowlist");
       }
-      const title = requireText(args.title, 512), assignment = requireText(args.assignment);
-      requireText(args.rationale);
+      // JSON Schema counts Unicode code points, not UTF-16 code units.
+      if (typeof args.title !== "string" || [...args.title].length > 128) throw new Error("Invalid title");
+      const title = requireText(args.title), assignment = requireText(args.task);
       const childId = localIdentity("agent", this.state.agents.length + 1);
       this.state.agents.push({ id: childId, agent: args.agent, parentId: id, title, assignment,
         status: "pending", startedAt: now(), endedAt: null, sessions: [], plan: null,

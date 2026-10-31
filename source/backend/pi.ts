@@ -69,7 +69,7 @@ function finalText(message: AgentMessage | undefined): string | null {
 
 export class PiAdapter {
   private runtime!: ModelRuntime;
-  private limits!: ReturnType<typeof resolveModelLimits>;
+  private modelLimits = new Map<string, ReturnType<typeof resolveModelLimits>>();
   private calls = 0;
   private fatal = false;
   private sessions = new Set<AgentSession>();
@@ -107,35 +107,35 @@ export class PiAdapter {
   }
   async initialize() {
     const catalog = this.registry.current;
-    const entry = catalog?.models.find((m) => m.id === this.selected);
-    if (!entry || !entry.supported_parameters?.includes("tools")) {
-      throw new Error("Selected model lacks verified catalog capacity/tools");
-    }
-    const frozenModel = this.workflow.state.configuration.models[0];
-    this.limits = resolveModelLimits(frozenModel, entry.context_length);
+    const models = this.workflow.state.configuration.models.map(frozenModel => {
+      const entry = catalog?.models.find(m => m.id === frozenModel.modelId);
+      if (!entry?.supported_parameters?.includes("tools")) {
+        throw new Error("Selected model lacks verified catalog capacity/tools");
+      }
+      const limits = resolveModelLimits(frozenModel, entry.context_length);
+      this.modelLimits.set(entry.id, limits);
+      const price = (key: string) => {
+        const n = Number(entry.pricing?.[key]);
+        return Number.isFinite(n) && n >= 0 ? n * 1000000 : 0;
+      };
+      return { id: entry.id, name: entry.id, api: "openai-completions" as const, reasoning: true,
+        input: ["text" as const], contextWindow: limits.contextWindow,
+        // SDK metadata only; onPayload removes output-token request budgets.
+        maxTokens: limits.contextWindow,
+        cost: { input: price("prompt"), output: price("completion"), cacheRead: price("input_cache_read"), cacheWrite: price("input_cache_write") } };
+    });
     this.runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(),
       modelsStore: new InMemoryModelsStore(), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
     if (this.scripted) {
       const faux = fauxProvider({ provider: "faux", api: "refainery-scripted",
-        models: [{ id: this.selected, contextWindow: this.limits.contextWindow }],
+        models: models.map(({ id, contextWindow }) => ({ id, contextWindow })),
         tokenSize: { min: 4, max: 4 } });
       this.scripted.bind(faux);
       this.runtime.registerNativeProvider(faux.provider);
       return;
     }
-    const price = (key: string) => {
-      const n = Number(entry.pricing[key]);
-      return Number.isFinite(n) && n >= 0 ? n * 1000000 : 0;
-    };
     this.runtime.registerProvider("openrouter", {
-      api: "openai-completions", baseUrl: "https://openrouter.ai/api/v1", models: [{
-        id: this.selected, name: this.selected, api: "openai-completions", reasoning: true,
-        input: ["text"], contextWindow: this.limits.contextWindow,
-        // Required SDK metadata, not a request budget: onPayload below removes
-        // output-token fields. Only the provider decides the output allowance.
-        maxTokens: this.limits.contextWindow,
-        cost: { input: price("prompt"), output: price("completion"), cacheRead: price("input_cache_read"), cacheWrite: price("input_cache_write") },
-      }],
+      api: "openai-completions", baseUrl: "https://openrouter.ai/api/v1", models,
     });
     await this.runtime.setRuntimeApiKey("openrouter", this.apiKey);
     this.apiKey = "";
@@ -173,13 +173,18 @@ export class PiAdapter {
     const web = await import(pathToFileURL(this.store.path(this.workflow.prefix, "config/extensions/web-search.ts")).href);
     const workflow = await import(pathToFileURL(this.store.path(this.workflow.prefix, "config/extensions/workflow.ts")).href);
     const skills = await import(pathToFileURL(this.store.path(this.workflow.prefix, "config/extensions/skills.ts")).href);
-    const model = this.runtime.getModel(this.scripted ? "faux" : "openrouter", this.selected);
-    if (!model) throw new Error("Configured model unavailable");
+    const configuration = this.workflow.state.configuration;
+    const selected = "agents" in configuration
+      ? configuration.agents.find(agent => agent.id === personality.id)?.model ?? this.selected
+      : this.selected;
+    const model = this.runtime.getModel(this.scripted ? "faux" : "openrouter", selected);
+    const limits = this.modelLimits.get(selected);
+    if (!model || !limits) throw new Error("Configured model unavailable");
     const settingsManager = SettingsManager.inMemory({
       // Enable Pi's detection only. The hook below always cancels compaction.
       // No summary is ever made. A zero retention budget lets Pi prepare its
       // notification even for models smaller than its default retained tail.
-      compaction: { enabled: true, reserveTokens: this.limits.compactionReserveTokens, keepRecentTokens: 0 },
+      compaction: { enabled: true, reserveTokens: limits.compactionReserveTokens, keepRecentTokens: 0 },
       cacheWarming: "off", defaultTools: [],
       retry: { enabled: false, provider: { maxRetries: 0 } },
       enableInstallTelemetry: false, enableAnalytics: false,
@@ -223,7 +228,7 @@ export class PiAdapter {
               } else {
                 contextHandback = true;
                 session.sessionManager.appendCustomEntry("refainery-context-handback", {
-                  reason: event.reason, tokensBefore: event.preparation.tokensBefore, ...this.limits,
+                  reason: event.reason, tokensBefore: event.preparation.tokensBefore, ...limits,
                 });
                 session.setActiveToolsByName([]);
                 // Pi persists system-role steering as application/developer

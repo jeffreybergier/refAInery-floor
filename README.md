@@ -118,15 +118,13 @@ orchestrator
 ```
 
 The current config repo enables this hierarchy in both environments.
-`spawn_agent` now uses `agent`, not `personality`:
+`spawn_agent` accepts only `agent`, `title` (1–128 characters), and `task`:
 
 ```json
 {
   "agent": "tester",
-  "model": "default",
   "title": "Verify the implementation",
-  "assignment": "Run relevant tests and report evidence and remaining risks.",
-  "rationale": "Independent verification before returning the result."
+  "task": "Run relevant tests and report evidence and remaining risks."
 }
 ```
 
@@ -201,10 +199,14 @@ Git tests use disposable repositories. No normal check invokes paid services.
 
 ## Runtime, context and interruptions
 
-`model.json` selects one model for the run and optionally sets `contextWindow`
-and `compactionReserveTokens`. The context cannot exceed the catalog capacity;
-the reserve must be positive and smaller than the context. Per-agent model
-selection is not implemented; `spawn_agent.model` remains `default`.
+`model.json` selects the default model and optionally sets `contextWindow`
+and `compactionReserveTokens`. An agent definition may set `model` to an explicit
+model ID; omission inherits the default. `spawn_agent` cannot override models:
+use `allowedAgents` to control which model-backed agents a caller can delegate to.
+All configured models must support tools and are validated and frozen before
+intake. Context overrides apply to every model and cannot exceed any selected
+model's catalog capacity; the reserve must be positive and smaller than each
+context. Without a context override, each model uses its own catalog capacity.
 
 Pi detects context pressure; actual compaction is always cancelled. The agent
 returns a tool-free continuation handover, which is published before a successor

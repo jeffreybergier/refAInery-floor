@@ -38,8 +38,11 @@ export function createWorkflowExtension(
       }, { additionalProperties: false })) }, { additionalProperties: false }) },
     { name: "spawn_agent", description: workflowText.spawn_agent,
       parameters: Type.Object({ [agentCatalog ? "agent" : "personality"]: subagentIds.length
-        ? Type.Union(subagentIds.map((id) => Type.Literal(id))) : Type.Never(), model: Type.Literal("default"),
-        title: text(), assignment: text(), rationale: text() }, { additionalProperties: false }) },
+        ? Type.Union(subagentIds.map((id) => Type.Literal(id))) : Type.Never(),
+        ...(agentCatalog
+          ? { title: Type.String({ minLength: 1, maxLength: 128 }), task: text() }
+          : { model: Type.Literal("default"), title: text(), assignment: text(), rationale: text() }),
+      }, { additionalProperties: false }) },
   ] as const;
   return (pi) => {
     for (const tool of definitions) {

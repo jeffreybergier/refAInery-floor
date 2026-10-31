@@ -45,15 +45,22 @@ export async function runAgentTree(options: RunOptions) {
     }
     await registry.start();
     if (!registry.current || registry.reference().registryFreshness !== "fresh") throw new Error("Fresh registry required");
-    const selected = registry.current.models.find(model => model.id === options.selectedModel);
-    if (!selected) throw new Error("Selected model unavailable");
-    const limits = resolveModelLimits(options, selected.context_length);
+    const modelIds = [...new Set([options.selectedModel, ...config.agents.map(agent => agent.model ?? options.selectedModel)])];
+    const models = modelIds.map((modelId, index) => {
+      const selected = registry.current!.models.find(model => model.id === modelId);
+      if (!selected?.supported_parameters?.includes("tools")) {
+        throw new ModelConfigurationError(`Configured model unavailable or lacks tool support: ${modelId}`);
+      }
+      return { id: index === 0 ? "default" : `model-${index + 1}`,
+        provider: scripted ? "faux" : "openrouter", modelId,
+        ...resolveModelLimits(options, selected.context_length) };
+    });
     const request = await enqueue(store, options.prompt, rootAgent);
     const workspace = store.path("workspaces", request.id);
     await createWorkspace(workspace);
     for (const definition of config.agents) definition.instructions = resolveWorkspaceInstructions(definition.instructions, workspace);
     flow = new AgentWorkflow(store, request, { ...config, id: identity("config"),
-      models: [{ id: "default", provider: scripted ? "faux" : "openrouter", modelId: options.selectedModel, ...limits }] });
+      models });
     await flow.save();
     for (const extension of config.extensions) await store.document(`${flow.prefix}/config/extensions/${extension.name}.ts`, extension.code);
     if (publisher) {
