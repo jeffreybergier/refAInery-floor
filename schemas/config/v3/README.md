@@ -77,7 +77,7 @@ from explicitly configured injections or tools the model is permitted to call.
 | Tool | Result |
 | --- | --- |
 | `get_goal({})` | Original objective and current goal status |
-| `assignment_get({})` | `{"task":"..."}` for the current assignment, including on rollover |
+| `task_get({})` | `{"task":"..."}` for the current assignment, including on rollover |
 | `agent_type_list({})` | Array of `{id, name}` for the caller's frozen `allowedAgents` |
 | `context_get({})` | Latest successful model final-response text in this request, or JSON `null` before any response |
 | `skill_list({})` | Metadata for the caller's allowed skills |
@@ -119,7 +119,7 @@ reminder continues until the model delegates, updates the goal, reaches context
 pressure, or execution is interrupted. An empty context-limit message stops
 rather than permitting automatic compaction.
 
-Both specialized templates inject `get_goal`, `assignment_get`, and
+Both specialized templates inject `get_goal`, `task_get`, and
 `agent_type_list` in `firstReply`, and `context_get` in `contextResume` and
 `spawnFinished`. They grant model access to `agent_type_list`; use SUPER when
 adding permissions to preserve that grant. The worker has no final-answer

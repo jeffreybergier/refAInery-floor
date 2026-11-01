@@ -28,7 +28,7 @@ New coverage includes:
 - Model final text is captured before configured final-answer reminders; synthetic
   assistant seeds, text accompanying tool calls and failed model output do not
   overwrite it. Inference-publication failure prevents updating the cache.
-- Scoped `assignment_get` and `agent_type_list`; read schemas reject caller-supplied
+- Scoped `task_get` and `agent_type_list`; read schemas reject caller-supplied
   IDs/arguments. Injection remains independent of model tool permission.
 - Startup, child return and rollover have no implicit task/context JSON fallback.
 - Any granted nested agent can finalize a complete/blocked/paused goal. Waiting

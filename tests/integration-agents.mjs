@@ -22,7 +22,7 @@ for (const environment of ['test', 'prod']) {
   assert.deepEqual(config.agents.find(agent => agent.id === 'implementer').allowedAgents, ['tester']);
   for (const agent of config.agents) {
     assert(agent.availableTools.includes('agent_type_list'), `${environment}/${agent.id} retains the inherited discovery grant`);
-    for (const tool of ['get_goal', 'assignment_get', 'agent_type_list']) assert(agent.prompts.firstReply.tools.includes(tool));
+    for (const tool of ['get_goal', 'task_get', 'agent_type_list']) assert(agent.prompts.firstReply.tools.includes(tool));
     for (const event of ['contextResume', 'spawnFinished']) assert(agent.prompts[event].tools.includes('context_get'));
   }
 }

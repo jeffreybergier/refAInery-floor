@@ -8,7 +8,7 @@
     "firstPrompt": {"text": "Work on the original goal and your assigned task."},
     "firstReply": {
       "text": "I will break down the goal, delegate tasks, and have the results verified.\nI am responsible for the quality of the final result.",
-      "tools": ["get_goal", "assignment_get", "agent_type_list"]
+      "tools": ["get_goal", "task_get", "agent_type_list"]
     },
     "finalAnswer": {"text": "Continue working until the goal is achieved or genuinely blocked.\nUse update_goal when appropriate, then return a final summary."},
     "spawnFinished": {"text": "Review the child's evidence. Verify uncertain claims and address unfinished work.", "tools": ["context_get"]},

@@ -64,7 +64,7 @@ The backend injects TypeBox from its pinned Pi SDK and a caller-bound persistenc
 callback. This avoids runtime module resolution from the separate config repo.
 
 - `get_goal({})` reads the immutable objective and current status when granted.
-- `assignment_get({})` returns only `{task}` for the current assignment.
+- `task_get({})` returns only `{task}` for the current assignment.
 - `agent_type_list({})` lists `{id, name}` for the caller's frozen allowed agents.
 - `context_get({})` reads the request's latest successful model final-response
   text, or null before any response. Reads do not consume it. Synthetic assistant

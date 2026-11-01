@@ -8,7 +8,7 @@
     "firstPrompt": {"text": "Complete your assigned task. Use the original goal as context."},
     "firstReply": {
       "text": "I will complete my assigned task, verify the work, and report the results.",
-      "tools": ["get_goal", "assignment_get", "agent_type_list"]
+      "tools": ["get_goal", "task_get", "agent_type_list"]
     },
     "finalAnswer": {"text": "", "tools": []},
     "spawnFinished": {"text": "Review the child's evidence. Verify uncertain claims and address unfinished work.", "tools": ["context_get"]},

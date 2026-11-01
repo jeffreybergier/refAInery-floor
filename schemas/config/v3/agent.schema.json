@@ -10,7 +10,7 @@
     "extends": {"type": "string", "pattern": "^(builtin|config):[A-Za-z0-9][A-Za-z0-9_-]*$"},
     "instructions": {"type": "string"},
     "model": {"type": "string", "pattern": "^\\S+$"},
-    "availableTools": {"type": "array", "uniqueItems": true, "items": {"anyOf": [{"enum": ["get_goal", "update_goal", "spawn_agent", "context_get", "assignment_get", "agent_type_list", "read", "write", "edit", "bash", "skill_list", "skill_read", "web_search", "web_fetch"]}, {"$ref": "#/$defs/super"}]}},
+    "availableTools": {"type": "array", "uniqueItems": true, "items": {"anyOf": [{"enum": ["get_goal", "update_goal", "spawn_agent", "context_get", "task_get", "agent_type_list", "read", "write", "edit", "bash", "skill_list", "skill_read", "web_search", "web_fetch"]}, {"$ref": "#/$defs/super"}]}},
     "allowedAgents": {"type": "array", "uniqueItems": true, "items": {"anyOf": [{"$ref": "#/$defs/id"}, {"$ref": "#/$defs/super"}]}},
     "allowedSkills": {"type": "array", "uniqueItems": true, "items": {"anyOf": [{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*\\.md$"}, {"$ref": "#/$defs/super"}]}},
     "prompts": {

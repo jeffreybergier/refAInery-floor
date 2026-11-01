@@ -208,11 +208,11 @@ export class AgentWorkflow {
     if (this.state.status !== "running" || this.state.activeAgentId !== id || agent.status !== "running" ||
         agent.sessions.at(-1)?.sessionId !== sessionId || agent.sessions.at(-1)?.endedAt ||
         (!injected && (this.state.pendingAction || !definition.availableTools.includes(name)))) throw new Error("Agent tool not authorized");
-    if (["get_goal", "context_get", "assignment_get", "agent_type_list"].includes(name)) {
+    if (["get_goal", "context_get", "task_get", "agent_type_list"].includes(name)) {
       if (Object.keys(args).length) throw new Error(`${name} takes no arguments`);
       if (name === "get_goal") return structuredClone(this.state.goal);
       if (name === "context_get") return this.latestResponse;
-      if (name === "assignment_get") return { task: agent.assignment };
+      if (name === "task_get") return { task: agent.assignment };
       return definition.allowedAgents.map(id => {
         const allowed = this.state.configuration.agents.find(candidate => candidate.id === id)!;
         return { id: allowed.id, name: allowed.name };

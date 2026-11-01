@@ -41,14 +41,14 @@ test('goal schemas reject old completion arguments and retired tools stay absent
   for (const status of ['complete', 'blocked', 'paused']) assert(update({ status }));
   for (const status of ['completed', 'success', 'failure', 'active', 'context-limit']) assert(!update({ status }));
   assert(!update({ status: 'complete', summary: 'Not part of the API' }));
-  assert.equal(register(['update_plan', 'finish_task', 'finish_request', 'create_goal', 'spawn_subagent']).length, 0);
+  assert.equal(register(['assignment_get', 'update_plan', 'finish_task', 'finish_request', 'create_goal', 'spawn_subagent']).length, 0);
   const retired = [];
   createWorkflowExtension(Type, ['update_plan'], async () => ({}), ['tester'])({ registerTool: tool => retired.push(tool) });
   assert.deepEqual(retired, []);
 });
 
 test('meta getters reject arguments and preserve raw context text, null and structured results', async () => {
-  const saved = { context_get: 'Final text with {{ SUPER }}.', assignment_get: { task: 'Assigned work' },
+  const saved = { context_get: 'Final text with {{ SUPER }}.', task_get: { task: 'Assigned work' },
     agent_type_list: [{ id: 'worker', name: 'Worker' }] };
   for (const tool of register(Object.keys(saved), async (_id, name) => saved[name])) {
     const validate = new Ajv2020({ strict: true }).compile(tool.parameters);
