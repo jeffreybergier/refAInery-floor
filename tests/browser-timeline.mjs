@@ -34,6 +34,8 @@ try {
   await page.locator(`a[href="/jobs/${flow.state.runId}"]`).click();
   await page.locator('.timeline-item').first().waitFor();
   assert.match(await page.locator('#job-meta').textContent(), /Test/);
+  assert.equal(await page.locator('html').evaluate(e => getComputedStyle(e).scrollBehavior), 'auto',
+    'agent jumps do not animate through hundreds of saved records');
   assert.equal(await page.locator('.timeline-item').count(), expected.totalItems);
   assert.equal(await page.locator('#load-more').count(), 0);
   assert.match(await page.locator('#item-count').textContent(), /Complete snapshot/);
@@ -74,6 +76,8 @@ try {
   const count = await page.locator('.timeline-item').count();
   assert.equal(count, expected.totalItems);
   assert.equal(new Set(await page.locator('.timeline-item').evaluateAll(items => items.map(i => i.id))).size, count);
+  assert.deepEqual(await page.locator('.timeline-item').evaluateAll(items => items.map(i => i.id)),
+    expected.groups.flatMap(group => group.items.map(item => item.id)), 'pair decoration never reorders native records');
   assert.notEqual(await page.locator('.group-a').first().evaluate(e => getComputedStyle(e).backgroundColor),
     await page.locator('.group-b').first().evaluate(e => getComputedStyle(e).backgroundColor));
   assert.equal(await page.locator('#timeline .depth-1').first().evaluate(e => getComputedStyle(e).marginLeft), '16px');
@@ -89,7 +93,11 @@ try {
   assert(await mixed.locator('.block-text .preview-text').first().isVisible());
   assert.equal(await mixed.locator('.block-reasoning .block-body').first().isVisible(), false);
   assert.equal(await mixed.locator('.block-tool-call .block-body').first().isVisible(), false);
-  assert.match(await mixed.locator('.item-actor').textContent(), /#\d+/);
+  assert.equal(await page.locator('.timeline-item:not(.workflow-annotation) .item-actor').count(), 0,
+    'agent ownership comes from the section, not repeated sender labels');
+  assert.equal(await mixed.locator('.item-title').textContent(), 'Agent Message');
+  assert.equal(await page.locator('.item-user .item-title').first().textContent(), 'Harness Input');
+  assert(await deep.getAttribute('aria-labelledby'), 'sections expose their agent identity to assistive technology');
   assert.equal(await page.locator('.item-error.compact-record').count(), 0, 'errors never collapse out of sight');
   assert.equal(await page.locator('#agent-roster .roster-link[aria-disabled]').count(), 0);
   const roster = page.locator('#agent-roster [data-agent-id="agent-006"] a');
@@ -100,6 +108,19 @@ try {
     const top = document.getElementById(id).getBoundingClientRect().top;
     return top >= 0 && top <= 32;
   }, await deep.getAttribute('id'));
+  await page.waitForFunction(() => document.querySelector('#agent-roster [data-agent-id="agent-006"] a').getAttribute('aria-current') === 'location');
+  assert.equal(await page.locator('#agent-roster [aria-current]').count(), 1);
+  assert.match(await roster.textContent(), /Reading this section/);
+  // Use a middle resumption: a short final group cannot reach the top reading
+  // position when the viewport is already clamped to the end of the document.
+  const resumedRoot = page.locator('#timeline [data-agent-id="agent-001"]').nth(1);
+  await resumedRoot.evaluate(element => element.scrollIntoView({ block: 'start' }));
+  await page.waitForFunction(id => {
+    const rect = document.getElementById(id).getBoundingClientRect();
+    return rect.top <= 160 && rect.bottom > 160;
+  }, await resumedRoot.getAttribute('id'));
+  await page.waitForFunction(() => document.querySelector('#agent-roster [data-agent-id="agent-001"] a').getAttribute('aria-current') === 'location');
+  assert.equal(await page.locator('#agent-roster [aria-current]').count(), 1);
 
   // Call/result links open their exact target even inside collapsed records.
   const linkedCall = mixed.locator('.block-tool-call').first();
@@ -110,6 +131,25 @@ try {
   await linkedResult.locator('.record-body > .related-item').click();
   assert(page.url().endsWith(`#${expectedMixed.id}-block-3`));
   assert(await linkedCall.locator('.block-body').isVisible());
+  assert.equal(await linkedCall.locator('.tool-ref').textContent(), await linkedResult.locator('.tool-ref').textContent());
+  assert.equal(await linkedCall.locator('.tool-direction').textContent(), '↗Call');
+  assert.equal(await linkedResult.locator('.tool-direction').textContent(), '↙Result');
+  const rowStyle = element => {
+    const row = getComputedStyle(element), surface = getComputedStyle(element.parentElement);
+    const name = getComputedStyle(element.querySelector('.tool-name'));
+    return { padding: row.padding, minHeight: row.minHeight, gap: row.gap,
+      color: name.color, fontSize: name.fontSize, fontWeight: name.fontWeight,
+      background: surface.backgroundColor, border: surface.border, radius: surface.borderRadius };
+  };
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 1000 });
+    assert.deepEqual(await linkedCall.locator('.tool-row').evaluate(rowStyle),
+      await linkedResult.locator('.tool-row').evaluate(rowStyle), 'calls and results share styling even inside mixed messages');
+    assert.equal(await linkedCall.locator('.tool-row').evaluate(e => e.getBoundingClientRect().height),
+      await linkedResult.locator('.tool-row').evaluate(e => e.getBoundingClientRect().height));
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
+  await page.setViewportSize({ width: 1280, height: 1000 });
 
   // A result link can construct a tool-only call record whose block does not yet
   // exist in the DOM. It reveals only the target, not every supporting record.
@@ -118,11 +158,46 @@ try {
   const toolOnlyResult = page.locator(`#${toolOnly.blocks[0].relatedItemId}`);
   const toolOnlyCall = page.locator(`#${toolOnly.id}`);
   assert.equal(await toolOnlyCall.locator('.record-body').count(), 0);
+  assert.equal(await toolOnlyCall.locator('.tool-ref').textContent(), await toolOnlyResult.locator('.tool-ref').textContent());
+  assert(await toolOnlyCall.evaluate(e => e.classList.contains('tool-pair-start')));
+  assert(await toolOnlyResult.evaluate(e => e.classList.contains('tool-pair-end')));
+  assert.deepEqual(await toolOnlyCall.locator('.tool-row').evaluate(rowStyle), await toolOnlyResult.locator('.tool-row').evaluate(rowStyle));
   await toolOnlyResult.locator(':scope > details > summary').click();
   await toolOnlyResult.locator('.record-body > .related-item').click();
   assert(await toolOnlyCall.locator('.record-body').isVisible());
   assert(page.url().endsWith(`#${toolOnly.id}-block-0`));
   assert(await page.locator('.compact-record:not(:has(.record-body))').count() > 0);
+
+  // References follow exact call-block links, not reused raw call IDs. No false
+  // pairs across branches, sessions, intervening messages or multiple-call records.
+  const allItems = expected.groups.flatMap(group => group.items);
+  const repeated = allItems.filter(item => item.blocks.some(block => block.callId === 'session-local-call'));
+  const repeatedRefs = [];
+  for (const item of repeated) repeatedRefs.push(await page.locator(`#${item.id} .tool-row .tool-ref`).textContent());
+  assert.equal(new Set(repeatedRefs).size, repeated.length);
+  for (const item of allItems.filter(item => item.kind === 'tool-result' && !item.relatedItemId)) {
+    assert.equal(await page.locator(`#${item.id} .tool-ref`).textContent(), 'Unpaired');
+    assert.equal(await page.locator(`#${item.id}.tool-pair-end`).count(), 0);
+  }
+  for (const group of expected.groups) for (const [index, item] of group.items.entries()) {
+    if (await page.locator(`#${item.id}.tool-pair-end`).count()) {
+      assert(item.relatedItemId.startsWith(`${group.items[index - 1].id}-block-`));
+      assert.equal(await page.locator(`#${group.items[index - 1].id}.tool-pair-start`).count(), 1);
+    }
+  }
+  const batchItem = allItems.find(item => item.blocks.some(block => block.callId === 'batch-read'));
+  const batch = page.locator(`#${batchItem.id}`);
+  assert.equal(await batch.locator('.tool-row').count(), 2, 'every call in a tool-only batch has its own equal-weight row');
+  assert.deepEqual(await batch.locator('.record-block').evaluateAll(blocks => blocks.map(b => b.dataset.kind)), ['tool-call', 'reasoning', 'tool-call']);
+  assert.equal(await batch.locator('.block-body').count(), 0, 'batch shells are lightweight; all their detail bodies stay lazy');
+  for (const [index, block] of batchItem.blocks.entries()) if (block.kind === 'tool-call') {
+    assert.equal(await page.locator(`#${batchItem.id}-block-${index} .tool-ref`).textContent(),
+      await page.locator(`#${block.relatedItemId} .tool-ref`).textContent());
+  }
+  assert.equal(await page.locator('.tool-record.item-error > details:not([open])').count(), 0);
+  const errorDirections = await page.locator('.tool-record.item-error .tool-row').evaluateAll(rows => rows.map(row => row.dataset.direction));
+  assert(errorDirections.includes('call') && errorDirections.includes('result'));
+  assert.equal(jobRequests().length, 1);
 
   // Bulk expansion builds all supporting details locally, but not JSON payloads.
   // Collapse preserves attention-worthy diagnostics and reuses already-built DOM.
@@ -147,10 +222,10 @@ try {
   assert.equal(await page.locator('h1').textContent(), 'Job Activity');
   assert.equal(await page.locator('#agent-directory > summary').textContent(), 'Agents and Frozen Instructions');
   assert.equal(await page.locator('#session-downloads > summary').textContent(), 'Source JSONL Downloads');
-  assert.equal(await mixed.locator('.item-title').textContent(), 'Assistant Message');
+  assert.equal(await mixed.locator('.item-title').textContent(), 'Agent Message');
   assert.equal(await mixed.locator('.json-payload > summary').textContent(), 'JSON Payload');
   assert.deepEqual(await mixed.locator('.block-title').allTextContents(),
-    ['Reasoning · Recorded', 'Text', 'Reasoning · Redacted', 'Tool Call · read', 'Text', 'Tool Call · bash']);
+    ['Reasoning · Recorded', 'Text', 'Reasoning · Redacted', 'read', 'Text', 'bash']);
   assert(await page.getByRole('heading', { name: 'Tools Added', exact: true }).count() > 0);
   assert.deepEqual(await mixed.locator('.record-block').evaluateAll(blocks => blocks.map(b => b.dataset.kind)),
     ['reasoning', 'text', 'reasoning', 'tool-call', 'text', 'tool-call']);
@@ -330,6 +405,19 @@ try {
   await multiline.locator('.preview-toggle').click();
   const exactlyFive = blockWith('Exactly five lines.');
   assert.equal(await exactlyFive.locator('.preview-toggle').isVisible(), false);
+  const padded = blockWith('Whitespace padding preview.');
+  assert.equal(await padded.locator('.preview-text').textContent(), 'Whitespace padding preview.');
+  assert.equal(await padded.locator('.preview-toggle').isVisible(), false, 'trailing narrative padding is not more content');
+  const paddedItem = allItems.find(item => item.blocks.some(block => block.text.startsWith('Whitespace padding preview.')));
+  const paddedCard = page.locator(`#${paddedItem.id}`);
+  await paddedCard.locator('.json-payload > summary').click();
+  await paddedCard.locator('.json-payload pre').waitFor();
+  assert.deepEqual(JSON.parse(await paddedCard.locator('.json-payload pre').textContent()), paddedItem.payload,
+    'narrative whitespace is still exact in the original source');
+  await paddedCard.locator('.json-payload > summary').click();
+  const batchOutput = allItems.find(item => item.kind === 'tool-result' && item.callId === 'batch-bash');
+  assert.equal(await page.locator(`#${batchOutput.id} .preview-text`).textContent(), 'batch result\n\n',
+    'formatted tool output never loses its whitespace');
   const responsive = blockWith('Responsive wrapping example.');
   assert.equal(await responsive.locator('.preview-toggle').isVisible(), false);
   const image = page.locator('.item-attachment').first();
@@ -370,7 +458,7 @@ try {
   // even blocks inside unbuilt compact records, using just one snapshot request.
   const lateResult = expected.groups.flatMap(group => group.items).slice(100).find(item => item.kind === 'tool-result' && !item.isError);
   assert(lateResult);
-  for (const target of [lateResult.id, `${toolOnly.id}-block-0`, `${expectedMixed.id}-block-3`]) {
+  for (const target of [lateResult.id, `${toolOnly.id}-block-0`, `${expectedMixed.id}-block-3`, `${batchItem.id}-block-2`]) {
     const fresh = await browser.newPage();
     let reads = 0;
     fresh.on('request', request => { if (request.url().includes('/api/jobs/')) reads++; });
@@ -379,7 +467,8 @@ try {
     assert.equal(await fresh.locator('.timeline-item').count(), expected.totalItems);
     assert(await fresh.locator(`#${target}`).isVisible());
     assert.equal(await fresh.locator('.json-payload[open], .json-payload pre').count(), 0);
-    assert.equal(await fresh.locator('.compact-record .record-body').count(), target.startsWith(expectedMixed.id) ? 0 : 1);
+    assert.equal(await fresh.locator('.compact-record .record-body').count(),
+      target === lateResult.id || target.startsWith(`${toolOnly.id}-`) ? 1 : 0);
     assert.equal(reads, 1);
     await fresh.close();
   }
@@ -417,7 +506,7 @@ try {
   assert.match(await noJS.locator('noscript').textContent(), /never executes a job/);
   await noJS.close();
   assert.deepEqual(errors, []);
-  console.log('Timeline browser passed: one complete snapshot, lazy record/block/instruction bodies, local bulk expansion, deep-link materialization, atomic records, exact payloads, safe content/CSP, mobile layout and no polling or detail fetches.');
+  console.log('Timeline browser passed: agent-owned sections and reading indicator, equal call/result rows, scoped tool references and adjacent pairs, atomic/lazy records, exact payloads, deep links, safe content/CSP, mobile layout and one static snapshot request.');
 } finally {
   await browser?.close();
   if (server) await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });

@@ -10,6 +10,12 @@ const targetRecords = new Map();
 const recordDisclosures = new Map();
 const lazyBodies = new WeakMap();
 const rosterLinks = new Map();
+const toolReferences = new Map();
+const adjacentTools = new Map();
+const itemPresentations = new WeakMap();
+let readingGroups = [];
+let readingAgent = null;
+let readingFrame = 0;
 const technicalToggle = document.querySelector('#technical-toggle');
 let technicalExpanded = false;
 function agentNumber(agent) { return `#${String([...agents.keys()].indexOf(agent.id) + 1).padStart(2, '0')}`; }
@@ -40,11 +46,93 @@ function blockSummary(block) {
   }
   return snippet(block.text) || 'No text recorded';
 }
-function isProminent(item) {
-  if (item.isError || ['user', 'developer', 'handoff', 'return', 'rollover', 'lifecycle'].includes(item.kind)) return true;
-  return ['agent', 'system', 'extension'].includes(item.kind) && item.blocks.some(block =>
-    block.kind === 'image' || (block.kind === 'text' && block.text.trim()));
+function presentation(item) {
+  if (itemPresentations.has(item)) return itemPresentations.get(item);
+  // Inspect blocks once, not once per rendered block in a many-call record.
+  const calls = item.blocks.filter(block => block.kind === 'tool-call');
+  const hasMessage = item.blocks.some(block => block.kind === 'image' ||
+    (block.kind === 'text' && block.text.trim()));
+  const prominent = !!item.isError || ['user', 'developer', 'handoff', 'return', 'rollover', 'lifecycle'].includes(item.kind) ||
+    (['agent', 'system', 'extension'].includes(item.kind) && hasMessage);
+  const value = { calls, prominent,
+    // Error flags must not change whether a call is presented as a tool row.
+    singleCall: item.kind === 'agent' && !hasMessage && calls.length === 1 ? calls[0] : null,
+    batch: item.kind === 'agent' && !prominent && calls.length > 1 };
+  itemPresentations.set(item, value);
+  return value;
 }
+function isProminent(item) { return presentation(item).prominent; }
+function toolCalls(item) { return presentation(item).calls; }
+function singleToolCall(item) { return presentation(item).singleCall; }
+function toolBatch(item) { return presentation(item).batch; }
+function indexTools(data) {
+  let number = 0;
+  for (const group of data.groups) for (const item of group.items) {
+    item.blocks.forEach((block, index) => {
+      if (block.kind === 'tool-call') toolReferences.set(`${item.id}-block-${index}`, `T${String(++number).padStart(2, '0')}`);
+    });
+  }
+  // Use the backend's session/branch-scoped links, never raw call IDs or names.
+  for (const group of data.groups) for (const [index, item] of group.items.entries()) {
+    if (item.kind !== 'tool-result') continue;
+    const reference = toolReferences.get(item.relatedItemId);
+    if (reference) toolReferences.set(item.id, reference);
+    const previous = group.items[index - 1];
+    const call = previous && singleToolCall(previous);
+    if (call && item.relatedItemId === `${previous.id}-block-${previous.blocks.indexOf(call)}`) {
+      adjacentTools.set(previous.id, 'start'); adjacentTools.set(item.id, 'end');
+    }
+  }
+}
+function toolHeading(direction, name, text, target, item, block = false) {
+  const heading = node('summary', 'tool-row');
+  heading.dataset.direction = direction;
+  const kind = node('span', 'tool-direction');
+  const icon = node('span', 'tool-icon', direction === 'call' ? '↗' : '↙');
+  icon.setAttribute('aria-hidden', 'true');
+  kind.append(icon, node('span', '', direction === 'call' ? 'Call' : 'Result'));
+  const title = node(block ? 'h5' : 'h4', `tool-name ${block ? 'block-title' : 'item-title'}`, name);
+  title.title = name;
+  const reference = toolReferences.get(target);
+  const badge = node('span', `tool-ref${reference ? '' : ' tool-unpaired'}`, reference || 'Unpaired');
+  badge.title = reference ? `Tool interaction ${reference}` : 'No matching call in this saved session branch';
+  const time = node('time', 'item-time', new Date(item.at).toLocaleTimeString());
+  time.dateTime = item.at; time.title = date(item.at);
+  heading.append(kind, title, node('span', 'tool-teaser', text), badge, time);
+  if (item.isError) heading.append(node('span', 'tool-attention', 'Needs attention'));
+  return heading;
+}
+// Track the section being read, not a running agent. Passive scroll/resize events
+// schedule one local frame, with logarithmic section lookup and no storage reads.
+function scheduleReadingUpdate() {
+  if (readingFrame) return;
+  readingFrame = requestAnimationFrame(() => {
+    readingFrame = 0;
+    const line = Math.min(160, innerHeight / 3);
+    let low = 0, high = readingGroups.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (readingGroups[mid].getBoundingClientRect().top <= line) low = mid + 1;
+      else high = mid;
+    }
+    const group = readingGroups[Math.max(0, low - 1)];
+    const rect = group?.getBoundingClientRect();
+    const agent = rect && rect.top < innerHeight && rect.bottom > line ? group.dataset.agentId || null : null;
+    if (agent === readingAgent) return;
+    const previous = rosterLinks.get(readingAgent), current = rosterLinks.get(agent);
+    if (previous) {
+      previous.removeAttribute('aria-current');
+      previous.querySelector('.roster-availability').textContent = 'Jump to activity ↗';
+    }
+    if (current) {
+      current.setAttribute('aria-current', 'location');
+      current.querySelector('.roster-availability').textContent = 'Reading this section';
+    }
+    readingAgent = agent;
+  });
+}
+window.addEventListener('scroll', scheduleReadingUpdate, { passive: true });
+window.addEventListener('resize', scheduleReadingUpdate);
 function itemSummary(item) {
   return snippet(item.blocks.map(block => block.kind === 'tool-call'
     ? `${block.title.replace('Tool Call · ', '')}: ${blockSummary(block)}`
@@ -57,7 +145,10 @@ function deferBody(details, build) {
     lazyBodies.delete(details);
   };
   lazyBodies.set(details, ensure);
-  details.addEventListener('toggle', () => { if (details.open) ensure(); });
+  details.addEventListener('toggle', () => {
+    if (details.open) ensure();
+    scheduleReadingUpdate();
+  });
   return details;
 }
 function openDisclosure(details) {
@@ -149,14 +240,19 @@ function renderHeader(data) {
 const previewUpdates = new Map();
 const previewObserver = new ResizeObserver(entries => {
   for (const entry of entries) previewUpdates.get(entry.target)?.();
+  scheduleReadingUpdate();
 });
 function preview(text, id, formatted, structured = false) {
   const json = structured ? structuredValue(text) : null;
   if (json) return structuredPreview(json, text, id);
+  const emptyText = text.length ? '' : 'Empty text block.';
+  // Saved narrative often ends in several blank lines. Don't let that padding
+  // occupy a whole message preview; formatted tool output and payloads stay exact.
+  if (!formatted) text = text.trimEnd();
   const wrapper = node('div', 'block-preview');
   const clipped = Array.from(text).slice(0, 1600).join('');
   const characterLimit = clipped.length < text.length;
-  const content = node(formatted ? 'pre' : 'p', `preview-text${formatted ? ' preview-code' : ''}`, clipped || 'Empty text block.');
+  const content = node(formatted ? 'pre' : 'p', `preview-text${formatted ? ' preview-code' : ''}`, clipped || emptyText);
   content.id = id;
   const toggle = node('button', 'preview-toggle', 'Show More');
   toggle.type = 'button'; toggle.hidden = true;
@@ -170,7 +266,7 @@ function preview(text, id, formatted, structured = false) {
   };
   toggle.addEventListener('click', () => {
     expanded = !expanded;
-    content.textContent = (expanded ? text : clipped) || 'Empty text block.';
+    content.textContent = (expanded ? text : clipped) || emptyText;
     content.classList.toggle('preview-expanded', expanded);
     toggle.textContent = expanded ? 'Show Less' : 'Show More';
     toggle.setAttribute('aria-expanded', String(expanded));
@@ -191,7 +287,10 @@ function revealTarget(id) {
     if (parent.tagName === 'DETAILS') openDisclosure(parent);
   }
   openDisclosure(target.querySelector(':scope > .support-disclosure'));
-  requestAnimationFrame(() => target.scrollIntoView({ block: 'start' }));
+  requestAnimationFrame(() => {
+    target.scrollIntoView({ block: 'start' });
+    scheduleReadingUpdate();
+  });
 }
 function revealHash() { revealTarget(location.hash.slice(1)); }
 window.addEventListener('hashchange', revealHash);
@@ -210,11 +309,20 @@ function renderBlock(block, item, index) {
   section.id = `${item.id}-block-${index}`;
   section.dataset.kind = block.kind;
   if (block.contentIndex !== undefined) section.dataset.contentIndex = String(block.contentIndex);
-  // Compact records already have one disclosure. Don't make their tool arguments
-  // require a second click; only mixed/prominent messages need inner disclosures.
-  const collapsible = isProminent(item) && !['text', 'image', 'notice', 'workflow'].includes(block.kind);
+  // Single-call records already have a tool-row disclosure. Mixed messages and
+  // batches expose equally styled per-call rows, without moving any content.
+  const blockDisclosures = !singleToolCall(item) && item.kind !== 'tool-result' && (isProminent(item) || toolBatch(item));
+  if (block.kind === 'tool-call' && blockDisclosures) {
+    const heading = toolHeading('call', block.title.replace('Tool Call · ', ''), blockSummary(block), section.id, item, true);
+    const details = supportDisclosure(heading, () => renderBlockBody(block, item, section.id), !!item.isError);
+    details.classList.add('tool-surface');
+    if (item.isError) details.classList.add('tool-failed');
+    section.append(details);
+    return section;
+  }
+  const collapsible = blockDisclosures && !['text', 'image', 'notice', 'workflow'].includes(block.kind);
   const heading = node(collapsible ? 'summary' : 'div', 'block-heading');
-  heading.append(node('h5', 'block-title', block.title));
+  heading.append(node('h5', 'block-title', block.kind === 'tool-call' ? 'Arguments' : block.title));
   const location = block.contentIndex !== undefined ? `content[${block.contentIndex}]` : block.field;
   if (location) heading.append(node('span', 'block-location', location));
   if (collapsible) {
@@ -235,35 +343,45 @@ function renderBlockBody(block, item, id) {
     body.append(image);
   }
   if (block.callId) body.append(node('p', 'block-call-id', `Call ${block.callId}`));
-  if (block.relatedItemId) related(body, block.relatedItemId, 'View Recorded Result');
+  if (block.relatedItemId) related(body, block.relatedItemId, 'Jump to Result');
   else if (block.kind === 'tool-call') body.append(node('p', 'text-body-secondary small mb-0', 'No matching result in this saved snapshot.'));
   return body;
 }
 function renderItem(item) {
   const prominent = isProminent(item);
   const harness = ['user', 'system', 'developer'].includes(item.kind);
-  const article = node('article', `timeline-item item-${item.kind} ${prominent ? 'message-card' : 'compact-record'}${harness ? ' harness-message' : ''}${item.isError ? ' item-error' : ''}${item.source.annotation ? ' workflow-annotation' : ''}`);
+  const batch = toolBatch(item);
+  const article = node('article', `timeline-item item-${item.kind} ${prominent ? 'message-card' : batch ? 'batch-record' : 'compact-record'}${harness ? ' harness-message' : ''}${item.isError ? ' item-error' : ''}${item.source.annotation ? ' workflow-annotation' : ''}`);
   article.id = item.id; article.dataset.kind = item.kind;
   if (item.source.entryId) article.dataset.entryId = item.source.entryId;
-  const agent = agents.get(item.agentId);
-  const heading = node(prominent ? 'div' : 'summary', 'item-heading');
+  const call = singleToolCall(item);
+  if (call || item.kind === 'tool-result') {
+    article.classList.add('tool-record');
+    if (adjacentTools.has(item.id)) article.classList.add(`tool-pair-${adjacentTools.get(item.id)}`);
+    const direction = call ? 'call' : 'result';
+    const target = call ? `${item.id}-block-${item.blocks.indexOf(call)}` : item.id;
+    const heading = toolHeading(direction, call ? call.title.replace('Tool Call · ', '')
+      : item.title.replace('Tool Result · ', ''), call ? blockSummary(call) : itemSummary(item), target, item);
+    const details = supportDisclosure(heading, () => renderRecordBody(item), !!item.isError);
+    details.classList.add('record-disclosure', 'tool-surface');
+    if (item.isError) details.classList.add('tool-failed');
+    recordDisclosures.set(item.id, details);
+    article.append(details);
+    return article;
+  }
+  const heading = node(prominent || batch ? 'div' : 'summary', 'item-heading');
   const identity = node('div', 'item-identity');
-  const actor = item.source.annotation ? 'Workflow'
-    : item.kind === 'user' ? `Harness / input → ${agentLabel(agent)}`
-    : item.kind === 'developer' ? `Recorded developer → ${agentLabel(agent)}`
-    : harness ? `Harness → ${agentLabel(agent)}`
-    : item.kind === 'tool-result' ? `Tool → ${agentLabel(agent)}` : agentLabel(agent);
-  identity.append(node('span', 'item-actor', actor));
-  const tools = item.blocks.filter(block => block.kind === 'tool-call').map(block => block.title.replace('Tool Call · ', ''));
-  const title = item.kind === 'agent' && !prominent
-    ? tools.length ? `Tool Calls · ${[...new Set(tools)].join(', ')}`
-      : item.blocks.some(block => block.kind === 'reasoning') ? 'Agent Reasoning' : item.title
-    : item.title;
+  if (item.source.annotation) identity.append(node('span', 'item-actor', 'Workflow'));
+  const title = batch ? `${toolCalls(item).length} Tool Calls · One Saved Record`
+    : item.kind === 'agent' ? item.blocks.some(block => block.kind === 'text' && block.text.trim()) ? 'Agent Message'
+      : item.blocks.some(block => block.kind === 'reasoning') ? 'Reasoning' : item.title
+    : item.kind === 'user' ? 'Harness Input'
+    : item.kind === 'system' ? 'System Instructions' : item.title;
   identity.append(node('h4', 'item-title', `${title}${item.isError ? ' · Needs Attention' : ''}`));
   const time = node('time', 'item-time', new Date(item.at).toLocaleTimeString());
   time.dateTime = item.at; time.title = date(item.at);
   heading.append(identity, time);
-  if (prominent) article.append(heading, renderRecordBody(item));
+  if (prominent || batch) article.append(heading, renderRecordBody(item));
   else {
     heading.append(node('span', 'record-teaser', itemSummary(item)));
     const details = supportDisclosure(heading, () => renderRecordBody(item));
@@ -284,7 +402,7 @@ function renderRecordBody(item) {
   for (const [index, block] of item.blocks.entries()) blocks.append(renderBlock(block, item, index));
   body.append(blocks);
   if (item.callId) body.append(node('p', 'block-call-id', `Call ${item.callId}`));
-  if (item.relatedItemId) related(body, item.relatedItemId, 'View Tool Call');
+  if (item.relatedItemId) related(body, item.relatedItemId, 'Jump to Call');
   else if (item.kind === 'tool-result') body.append(node('p', 'text-body-secondary small', 'No matching call on this saved session branch.'));
   const footer = node('footer', 'record-footer');
   footer.append(node('p', 'record-description', description));
@@ -307,9 +425,14 @@ function appendGroup(group) {
     target.dataset.agentId = group.agentId ?? '';
     const heading = node('header', 'activity-group-header');
     const identity = node('div', 'group-identity');
-    identity.append(node('span', 'agent-number', agent ? agentNumber(agent) : '↳'));
+    const numberBadge = node('span', 'agent-number', agent ? agentNumber(agent) : '↳');
+    numberBadge.id = `${group.id}-number`;
+    identity.append(numberBadge);
     const name = node('div', 'group-name');
-    name.append(node('h3', 'agent-name', agent ? `${agent.name}${group.resumed ? ' · Resumed' : ''}` : 'Workflow checkpoint'));
+    const agentHeading = node('h3', 'agent-name', agent ? `${agent.name}${group.resumed ? ' · Resumed' : ''}` : 'Workflow checkpoint');
+    agentHeading.id = `${group.id}-agent`;
+    name.append(agentHeading);
+    if (agent) target.setAttribute('aria-labelledby', `${numberBadge.id} ${agentHeading.id}`);
     if (agent) name.append(node('span', 'group-instance', `${agent.id} · ${agent.parentId ? `Delegated by ${agentLabel(agents.get(agent.parentId))}` : 'Root agent'}`));
     identity.append(name);
     if (group.sessionId) {
@@ -348,7 +471,10 @@ async function loadSnapshot() {
       targetRecords.set(item.id, item.id);
       item.blocks.forEach((_, index) => targetRecords.set(`${item.id}-block-${index}`, item.id));
     }
+    indexTools(data);
     for (const group of data.groups) appendGroup(group);
+    readingGroups = [...groups.values()];
+    scheduleReadingUpdate();
     const count = timeline.querySelectorAll('.timeline-item').length;
     document.querySelector('#item-count').textContent = `${count} saved records / annotations · Complete snapshot`;
     technicalToggle.hidden = count === 0;

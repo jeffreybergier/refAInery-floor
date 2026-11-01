@@ -107,6 +107,17 @@ export async function timelineFixture(root, { interrupted = false, padding = 0 }
     nestedCalls: { complete: true, calls: [{ id: 'nested-1', name: 'file_stat', arguments: { path: 'example.txt' }, status: 'ok', durationMs: 3 }] } }));
   manager.appendMessage(message('toolResult', [{ type: 'text', text: 'second tool in one message' }],
     { toolName: 'bash', toolCallId: 'fixture-command', isError: false }));
+  manager.appendMessage(assistant([
+    { type: 'toolCall', id: 'batch-read', name: 'read', arguments: { path: 'batch.txt' } },
+    { type: 'thinking', thinking: 'Reasoning between two calls stays in its recorded position.' },
+    { type: 'toolCall', id: 'batch-bash', name: 'bash', arguments: { command: 'printf "batch result"' } },
+  ], 'toolUse'));
+  manager.appendMessage(message('toolResult', [{ type: 'text', text: 'Batch file contents.' }],
+    { toolName: 'read', toolCallId: 'batch-read', isError: false }));
+  manager.appendMessage(message('toolResult', [{ type: 'text', text: 'batch result\n\n' }],
+    { toolName: 'bash', toolCallId: 'batch-bash', isError: false }));
+  manager.appendMessage({ ...assistant([{ type: 'toolCall', id: 'call-record-error', name: 'bash', arguments: { command: 'synthetic call record failure' } }], 'error'),
+    errorMessage: 'Synthetic failure after a recorded tool call; no result was saved.' });
   manager.appendMessage(assistant([{ type: 'toolCall', id: 'fixture-error', name: 'bash', arguments: { command: 'synthetic failure' } }], 'toolUse'));
   manager.appendMessage(message('toolResult', [{ type: 'text', text: 'Synthetic error: file not found.' }], { toolName: 'bash', toolCallId: 'fixture-error', isError: true }));
   manager.appendMessage(message('toolResult', [{ type: 'text', text: 'Historical result with no recorded matching call.' }], { toolName: 'unknown', toolCallId: 'orphan-result', isError: false }));
@@ -145,6 +156,7 @@ export async function timelineFixture(root, { interrupted = false, padding = 0 }
   manager.appendMessage(assistant('Long agent response example. '.repeat(100)));
   manager.appendMessage(assistant('Multiline preview example.\nSecond line.\nThird line.\nFourth line.\nFifth line.\nSixth line.\nSeventh line.'));
   manager.appendMessage(assistant('Exactly five lines.\nSecond.\nThird.\nFourth.\nFifth.'));
+  manager.appendMessage(assistant('Whitespace padding preview.\n\n\n\n\n\n    '));
   manager.appendMessage(assistant('Responsive wrapping example. ' + 'This line wraps differently on a narrow screen. '.repeat(6)));
   for (let i = 0; i < padding; i++) manager.appendMessage(assistant(`Pagination item ${i + 1}.`));
   await flow.flushSessions();

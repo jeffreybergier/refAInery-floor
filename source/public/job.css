@@ -1,6 +1,6 @@
 /* Long saved histories should jump directly to a selected agent, not animate
    through hundreds of records via Bootstrap's default smooth scrolling. */
-html { scroll-behavior: auto; }
+:root { scroll-behavior: auto; }
 .job-layout { max-width: 1320px; }
 .job-heading-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
 .back-link { font-size: .82rem; text-decoration: none; }
@@ -30,6 +30,8 @@ html { scroll-behavior: auto; }
 .roster-link { display: block; border: 1px solid #3b3b3c; border-radius: 8px; padding: .85rem; background: #1b1c1e; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
 .roster-link[href]:hover { border-color: #a58468; background: #272320; color: inherit; }
 .roster-link[aria-disabled] { border-style: dashed; background: transparent; }
+.roster-link[aria-current="location"] { border-color: #c39c79; background: #2a2521; box-shadow: inset 3px 0 #c39c79; }
+.roster-link[aria-current="location"] .roster-availability { color: #f3c399; font-weight: 650; }
 .roster-identity { display: flex; align-items: center; gap: .6rem; }
 .roster-identity strong { font-size: .8rem; font-weight: 600; }
 .agent-number { display: inline-grid; flex-shrink: 0; place-items: center; width: 2.15rem; height: 2.15rem; border: 1px solid #78624f; border-radius: 7px; background: #352b23; color: #f3c399; font: 600 .75rem ui-monospace, monospace; }
@@ -73,7 +75,8 @@ html { scroll-behavior: auto; }
 .item-identity { display: flex; flex-direction: column; gap: .3rem; min-width: 0; }
 .item-actor { font-size: .9rem; font-weight: 650; color: #f4d2b4; }
 .harness-message .item-actor { color: #a6d3cd; }
-.item-title { font-size: .66rem; font-weight: 500; color: #bfb0a4; margin: 0; }
+.item-title { font-size: .8rem; font-weight: 600; color: #dec3ac; margin: 0; }
+.harness-message .item-title { color: #a6d3cd; }
 .item-time { font-size: .65rem; color: #aaa5a0; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .record-description { color: #aaa5a0; font-size: .63rem; margin: 0; }
 .record-blocks { padding: 0; margin: 0; list-style: none; }
@@ -127,6 +130,32 @@ html { scroll-behavior: auto; }
 .item-rollover .item-title::before { content: '↻ '; }
 .item-error { border: 1px solid #8c5d55; border-left: 3px solid #e49b8f; background: #342321; }
 .item-error .item-title { color: #ffc0b6; font-weight: 600; }
+/* A call and a result share the exact same surface and summary component,
+   including calls inside mixed messages. Only their direction labels differ. */
+.tool-record { position: relative; padding: 0; border: 0; background: transparent; box-shadow: none; margin-block: .65rem; }
+.tool-record > .tool-surface, .record-block > .tool-surface { border: 1px solid #45403b; border-radius: 6px; background: #1b1c1e; }
+.tool-surface > summary.tool-row { display: grid; grid-template-columns: auto 4.7rem minmax(4rem, .8fr) minmax(0, 1.5fr) auto auto; align-items: center; gap: .55rem; padding: .65rem .75rem; margin: 0; min-height: 2.75rem; }
+.tool-direction { display: inline-flex; align-items: center; gap: .4rem; font-size: .65rem; font-weight: 600; letter-spacing: .045em; text-transform: uppercase; color: #d6c5b5; }
+.tool-icon { font-size: .9rem; font-weight: 400; }
+.tool-surface .tool-name { min-width: 0; margin: 0; font-size: .76rem; font-weight: 600; color: #eee0d2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tool-teaser { min-width: 0; font: .7rem/1.5 ui-monospace, monospace; color: #b0aaa3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tool-ref { font: .66rem/1.5 ui-monospace, monospace; color: #d4b899; border: 1px solid #605142; border-radius: 4px; padding: .1rem .35rem; white-space: nowrap; }
+.tool-unpaired { color: #b0aaa3; border-color: #55504b; }
+.tool-surface .item-time { font-size: .6rem; }
+.tool-surface > .record-body, .record-block > .tool-surface > .block-body { padding: .8rem; border-top: 1px solid #ffffff0c; }
+.tool-surface .preview-text { font-size: .8rem; }
+.tool-attention { grid-column: 2 / -1; color: #ffc0b6; font-size: .68rem; font-weight: 600; }
+.tool-record > .tool-failed, .record-block > .tool-failed { border-color: #8c5d55; border-left: 3px solid #e49b8f; background: #342321; }
+.tool-failed .tool-name { color: #ffc0b6; }
+.timeline-item.tool-pair-start { margin-bottom: .25rem; }
+.timeline-item.tool-pair-end { margin-top: .25rem; }
+.tool-pair-start::after, .tool-pair-end::after { content: ''; position: absolute; left: -.5rem; width: .3rem; border-left: 1px solid #8d7661; pointer-events: none; }
+.tool-pair-start::after { top: 1.2rem; bottom: -.6rem; border-top: 1px solid #8d7661; }
+.tool-pair-end::after { top: -.6rem; bottom: 1.2rem; border-bottom: 1px solid #8d7661; }
+.batch-record { border-left: 1px solid #5d5044; padding-left: .65rem; }
+.batch-record > .item-heading { margin-bottom: .5rem; }
+.batch-record > .item-heading .item-title { color: #b0aaa3; font-size: .65rem; font-weight: 500; }
+.batch-record .record-block + .record-block { margin-top: .4rem; }
 .record-footer { margin-top: .8rem; padding-top: .5rem; border-top: 1px solid #ffffff0b; display: flex; justify-content: space-between; flex-wrap: wrap; gap: .4rem .8rem; align-items: baseline; }
 .item-source { font: .65rem/1.6 ui-monospace, monospace; color: #aaa5a0; margin: .7rem 0 .4rem; }
 .json-payload { font-size: .65rem; color: #bfb0a4; min-width: 0; }
@@ -196,6 +225,12 @@ summary:focus-visible { outline: 2px solid #ffb57e; outline-offset: 3px; }
   .compact-record .record-body { padding: .65rem; }
   .record-block > .support-disclosure > summary { padding: .5rem; }
   .record-block > .support-disclosure > .block-body { padding: .6rem; }
+  .tool-surface > summary.tool-row { grid-template-columns: auto 4.7rem minmax(0, 1fr) auto; gap: .3rem .45rem; padding: .6rem; }
+  .tool-surface .item-time { display: none; }
+  .tool-teaser { grid-column: 2 / -1; grid-row: 2; }
+  .tool-attention { grid-row: 3; }
+  .tool-surface > .record-body, .record-block > .tool-surface > .block-body { padding: .65rem; }
+  .tool-pair-start::after, .tool-pair-end::after { left: -.3rem; width: .2rem; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .roster-link, .technical-toggle { transition: background-color .15s, border-color .15s; }

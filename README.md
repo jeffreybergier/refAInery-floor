@@ -306,16 +306,21 @@ visible. Status describes the last saved checkpoint, not proof of a live worker.
 Request titles open a separate job-detail page; the list has no inline details
 expansion. The job page puts agent speech and harness/input messages first, with
 compact expandable rows for tools, results, reasoning and setup. Errors remain
-prominent. A numbered agent roster and sticky task headers make each instance,
-assignment, parent and resumed conversation explicit, including repeated agent
-definitions. All published activity is available immediately from one complete
+prominent. Each section's numbered sticky header establishes agent ownership,
+assignment, parent and resumed conversation, without repeating the agent name on
+every row. The roster highlights the section being read, not live execution.
+Tool calls and results use matching compact rows, distinct Call/Result labels,
+and shared T01/T02 display references based on the recorded links. Adjacent
+standalone pairs have a subtle bracket; other pairs stay in their original
+positions. All published activity is available immediately from one complete
 saved snapshot; there is no Load More button or background paging.
 Published native JSONL records retain the workflow journal's causal order, with
 indented groups and explicit handoffs/returns and context rollover. Each native
 record stays intact: assistant text, reasoning and tool calls remain ordered
-sub-blocks; tool results remain separate records. Collapsed records and supporting
-blocks build their previews, tables and images only when opened. Frozen instructions
-and source payloads are also built on demand. Reopening reuses the same content.
+sub-blocks; tool results remain separate records. Multiple-call records expose a
+lightweight row for each call without splitting their source record. Collapsed
+records and supporting blocks build previews, tables and images only when opened.
+Frozen instructions and source payloads are also built on demand. Reopening reuses the same content.
 Expand Supporting Details builds technical disclosures locally without opening
 payloads or refreshing storage; links can reveal an unbuilt call/result directly.
 Plain text has five-line/1,600-character previews. Structured JSON uses simple

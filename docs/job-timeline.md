@@ -13,7 +13,10 @@ Each agent instance has a stable display number, frozen definition name, instanc
 ID, task, parent and saved status. Repeated definitions remain distinguishable.
 Roster links jump to the first saved activity for that instance. All published
 records arrive in one snapshot request, so every published agent is immediately
-navigable. Agents without published activity are explicitly labeled.
+navigable. Agents without published activity are explicitly labeled. The roster
+marks the section being read with **Reading this section** and `aria-current`.
+This is local scroll position, not worker liveness: passive scroll/resize events
+schedule a frame to locate the section, with no polling or storage reads.
 
 One list follows serial execution. A contiguous stretch from an agent instance
 is one group, with alternating dark backgrounds and a sticky header showing its
@@ -24,7 +27,10 @@ Returning parents get a new group labeled **resumed**. Context rollover starts a
 new conversation group on the same instance. Identity never depends on a finite
 palette of colors. Warm message cards identify agent speech, teal identifies
 harness/input messages, dashed markers identify workflow events, and red identifies
-errors. Explicit labels accompany these visual distinctions.
+errors. Explicit labels accompany these visual distinctions. The section header
+and continuous grouping line establish ownership, so individual messages, tools
+and setup rows do not repeat the agent name. Agent names remain at meaningful
+boundaries such as delegation and return. Sections have accessible agent labels.
 
 Each native JSONL record is one outer card. An assistant message containing text,
 reasoning and several tool calls remains one card, with labeled sub-blocks in the
@@ -33,23 +39,48 @@ cards; they are never merged into calls. Record fields such as prompt sections,
 diagnostics and nested-call metadata are labeled separately from content-array
 blocks. An assistant message is not necessarily an entire agent turn.
 
+### Tool rows and references
+
+Calls and results use the same compact surface, padding, typography, summary,
+timestamp and disclosure behavior, including calls inside mixed messages. **↗ Call**
+and **↙ Result** distinguish direction with text as well as an icon, not different
+visual weight or success colors. Errors on either kind remain open and marked
+**Needs attention**. A row does not imply live execution or successful completion.
+
+Display references **T01**, **T02**, etc. are assigned in recorded call order.
+Results inherit their call's reference through the backend's exact block link,
+never by matching raw call IDs or tool names. Reused IDs in different sessions or
+branches cannot form false pairs; unmatched results say **Unpaired**. Original
+call IDs remain available in expanded details and the unmodified JSON payload.
+
+Adjacent standalone call/result records in the same agent stretch get a subtle
+connecting bracket. No records are moved or merged to form a pair. Separated
+pairs, multiple-call messages, handoffs and resumed groups retain their original
+order and use the same reference plus **Jump to Call / Result** links. A tool-only
+message with several calls exposes lightweight per-call rows and interleaved
+reasoning disclosures, with one source payload for the whole native record.
+
+### Information levels
+
 There are four information levels:
 
 1. **Conversation:** actual agent text and harness/input messages are prominent,
-   with explicit speaker/recipient attribution. Delegation, returns, rollover and
-   job lifecycle markers remain visible. Errors are never collapsed by default.
-   Tool-only assistant records, results, setup, usage and session metadata become
-   compact disclosure rows with useful command/path/output summaries. Reasoning,
+   with ownership established by their agent section. Delegation, returns,
+   rollover and job lifecycle markers remain visible. Errors are never collapsed by default.
+   Tool calls, results, setup, usage and session metadata use compact disclosure
+   rows with useful command/path/output summaries. Reasoning,
    tool calls and configuration fields inside prominent mixed messages have their
    own smaller disclosures, in original content order. Empty/whitespace assistant
-   text does not turn a tool-only record into a prominent message. Compact records
-   need only one click to expose their block previews, not nested clicks.
+   text does not turn a tool-only record into a prominent message. Each tool row
+   needs only one click to expose its previews, not nested clicks.
 2. **Supporting details:** opening a disclosure constructs its readable block
    previews on demand. Collapsed record bodies and technical blocks do not build
    hidden previews, tables, images, or observers during initial rendering.
    Plain text is limited to five visible lines or 1,600 Unicode characters,
-   whichever comes first. Structured JSON shows the first five root items/fields
-   in read-only tables, clipped by CSS to `min(240px, 30vh)` without an internal
+   whichever comes first. Narrative previews omit trailing whitespace so saved
+   padding does not create empty message space; formatted tool output and source
+   payloads retain it exactly. Structured JSON shows the first five root
+   items/fields in read-only tables, clipped by CSS to `min(240px, 30vh)` without an internal
    vertical scrollbar. Safe raster images appear as thumbnails. The keyboard-
    accessible **Expand Supporting Details** toggle builds and opens these
    disclosures locally, but never opens source payloads. Collapse retains error
@@ -147,8 +178,8 @@ installed Pi 1.4.0 session/message declarations.
 | Assistant text | Text sub-block inside the assistant-message card |
 | Thinking blocks | Collapsed reasoning disclosure inside that same card |
 | Redacted thinking | Unavailable notice in preview; source fields retained in JSON |
-| Tool calls | Ordered sub-blocks with name, namespace, arguments, call ID and result link |
-| Tool results | Compact expandable records; errors stay prominent; full details in JSON |
+| Tool calls | Compact Call rows, matching result styling, with scoped display references and lazy arguments |
+| Tool results | Equal-weight Result rows with matching references; errors stay open; full details in JSON |
 | Nested tool-call metadata | Labeled record-field block inside the result card, not fabricated transcripts |
 | Direct bash execution | Command/output with exit/cancellation/truncation metadata |
 | Custom messages, including `display: false` | Extension messages, with terminal-hidden notice |
@@ -183,9 +214,10 @@ Navigating between agents, expanding details, and following call/result links
 operate entirely on that captured data. Only a manual reload reads a new snapshot.
 
 The server reconstructs and validates history once for this response, rather than
-once per page. All record shells and prominent messages are rendered initially;
-supporting bodies are deferred until opened. The full response still occupies
-memory, and expanding all details eventually incurs their rendering cost. This
+once per page. All record shells, tool-row summaries and prominent messages are
+rendered initially; supporting previews and tables are deferred until opened.
+The full response still occupies memory, and expanding all details eventually
+incurs their rendering cost. This
 is lazy detail construction, not record virtualization or a new data retention
 limit. It does not change which saved data is available.
 
@@ -235,8 +267,10 @@ rollover, complete snapshots beyond the old page limit, compatibility paging,
 call/result scoping, unpublished tails, corruption and read-only route behavior.
 The browser test reads the same actual fixture files through the HTTP routes and
 checks every item style, atomic mixed-message cards, exact JSON equality,
-message prominence, numbered agent attribution, immediate roster navigation,
-absent DOM for unexpanded bodies, one-time construction and reuse, bulk expansion,
+message prominence, section ownership and accessible labels, reading-position
+highlighting, equal call/result styles at desktop and phone widths, adjacent-pair
+brackets, session/branch-safe references, multiple-call record order and lazy bodies,
+one-time construction and reuse, bulk expansion,
 deep links into unbuilt blocks, conditional preview expansion, responsive
 indentation, keyboard interaction, escaped content, image restrictions and CSP.
 It also verifies one snapshot request per visit, no detail fetches or polling,
