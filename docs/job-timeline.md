@@ -7,15 +7,23 @@ a job never executes or resumes it.
 
 ## Layout
 
+The page is a message-first saved conversation, with a run overview and a sticky
+agent roster on desktop (a two-column roster above the conversation on phones).
+Each agent instance has a stable display number, frozen definition name, instance
+ID, task, parent and saved status. Repeated definitions remain distinguishable.
+Roster links jump to the first loaded activity for that instance; unloaded agents
+are explicitly labeled and never trigger automatic paging.
+
 One list follows serial execution. A contiguous stretch from an agent instance
-is one group, with a neutral vertical grouping line, alternating dark backgrounds,
-its frozen definition name, instance ID, conversation and ancestry. Root groups
-start flush left; each child adds 16px. Visual indentation stops at 64px on desktop
-and 24px on phones; the full ancestry label remains. This does not limit agent
-nesting. Returning parents get a new group labeled **resumed**. Context rollover
-starts a new conversation group on the same instance. Agent identity never depends
-on a finite palette of colors. Error/attention and job-status colors retain their
-normal meaning.
+is one group, with alternating dark backgrounds and a sticky header showing its
+number, name, assigned task, parent and conversation number. Root groups start
+flush left; each child adds 16px. Visual indentation stops at 64px on desktop and
+24px on phones; the full ancestry label remains. This does not limit nesting.
+Returning parents get a new group labeled **resumed**. Context rollover starts a
+new conversation group on the same instance. Identity never depends on a finite
+palette of colors. Warm message cards identify agent speech, teal identifies
+harness/input messages, dashed markers identify workflow events, and red identifies
+errors. Explicit labels accompany these visual distinctions.
 
 Each native JSONL record is one outer card. An assistant message containing text,
 reasoning and several tool calls remains one card, with labeled sub-blocks in the
@@ -24,24 +32,36 @@ cards; they are never merged into calls. Record fields such as prompt sections,
 diagnostics and nested-call metadata are labeled separately from content-array
 blocks. An assistant message is not necessarily an entire agent turn.
 
-There are three information levels:
+There are four information levels:
 
-1. **Preview:** every sub-block shows useful readable content immediately,
-   including tool arguments and result output. Plain text is limited to five
-   visible lines or 1,600 Unicode characters, whichever comes first. Structured
-   JSON shows the first five root items/fields in read-only tables, clipped by
-   CSS to `min(240px, 30vh)` without an internal vertical scrollbar.
-   Safe raster images appear as thumbnails. All sub-blocks remain visible so
-   long reasoning cannot hide a subsequent tool call.
-2. **Show more / Show less:** for plain text, appears only when truncated;
+1. **Conversation:** actual agent text and harness/input messages are prominent,
+   with explicit speaker/recipient attribution. Delegation, returns, rollover and
+   job lifecycle markers remain visible. Errors are never collapsed by default.
+   Tool-only assistant records, results, setup, usage and session metadata become
+   compact disclosure rows with useful command/path/output summaries. Reasoning,
+   tool calls and configuration fields inside prominent mixed messages have their
+   own smaller disclosures, in original content order. Empty/whitespace assistant
+   text does not turn a tool-only record into a prominent message. Compact records
+   need only one click to expose their block previews, not nested clicks.
+2. **Supporting details:** opening a disclosure reveals readable block previews.
+   Plain text is limited to five visible lines or 1,600 Unicode characters,
+   whichever comes first. Structured JSON shows the first five root items/fields
+   in read-only tables, clipped by CSS to `min(240px, 30vh)` without an internal
+   vertical scrollbar. Safe raster images appear as thumbnails. The keyboard-
+   accessible **Expand Supporting Details** toggle opens these disclosures locally
+   (including later manually loaded pages), but never opens source payloads.
+   Collapse retains error diagnostics. Call/result links automatically reveal
+   enclosing disclosures, including fragment targets reached after manual paging.
+3. **Show more / Show less:** for plain text, appears only when truncated;
    wrapped lines are remeasured locally on resize. Structured samples always
    have a button outside the clipped area, with no JavaScript height measurement.
    Show More removes the height cap and reveals all top-level rows in the page.
    Nested collections and long values then have their own local disclosures.
    Collapsed samples contain no hidden interactive controls.
    These are local layout/data operations, never live storage refreshes.
-3. **JSON payload:** one disclosure per outer card, containing the complete,
-   unfiltered parsed source record, pretty-printed as text only when opened.
+4. **JSON payload:** one disclosure per outer card, containing source provenance
+   and the complete, unfiltered parsed source record, pretty-printed as text only
+   when opened.
    It includes content, IDs, usage, signatures, image data and unknown fields.
    It is not the previous filtered metadata inspector. Source downloads retain
    original byte formatting.
@@ -70,11 +90,13 @@ allows neither inline styles/scripts nor eval; Pi export sandboxing is unchanged
 Browser checks cover nested values, malicious saved content, CSP, mobile layout,
 and complete payload preservation.
 
-Every card has a source JSONL path/line and publication sequence. Workflow-derived
-handoff/return/lifecycle annotations use dashed cards explicitly marked as not
-being Pi messages; their JSON payload is the source journal checkpoint. Session
-headers are native records too. Tool results link to the exact content block of
-their call, scoped to the same session and branch. Cross-links to pages not yet
+Every card retains its source JSONL path/line and publication sequence inside
+its payload disclosure, rather than repeating long paths in the conversation.
+Workflow-derived handoff/return/lifecycle annotations use dashed cards explicitly
+marked as not being Pi messages; their JSON payload is the source journal
+checkpoint. Session headers are native records too. Tool results link to the
+exact content block of their call, scoped to the same session and branch.
+Cross-links to pages not yet
 loaded are explicitly unavailable. No missing result or reasoning is invented.
 All displayed content is escaped text, not executable HTML or extension-rendered UI.
 
@@ -119,15 +141,15 @@ installed Pi 1.4.0 session/message declarations.
 | System text, prompt-section patches, tool additions/removals | System instructions / prompt-loadout change |
 | Explicit developer role from an augmented/imported session | Developer instructions (recorded role) |
 | Assistant text | Text sub-block inside the assistant-message card |
-| Thinking blocks | Reasoning sub-block inside that same card, visible preview |
+| Thinking blocks | Collapsed reasoning disclosure inside that same card |
 | Redacted thinking | Unavailable notice in preview; source fields retained in JSON |
 | Tool calls | Ordered sub-blocks with name, namespace, arguments, call ID and result link |
-| Tool results | Separate cards with text/images and error state; full details in JSON |
+| Tool results | Compact expandable records; errors stay prominent; full details in JSON |
 | Nested tool-call metadata | Labeled record-field block inside the result card, not fabricated transcripts |
 | Direct bash execution | Command/output with exit/cancellation/truncation metadata |
 | Custom messages, including `display: false` | Extension messages, with terminal-hidden notice |
 | Custom extension state | Inspectable data; extension renderers are never executed |
-| Model/thinking-level changes, session info, labels | Session events |
+| Model/thinking-level changes, session info, labels | Compact expandable session events |
 | Usage (including unknown operation kinds) | Recorded usage event |
 | Compaction, branch summaries, context edits | Context events preserving original history |
 | Error, abort, length and deferred stop reasons | Record-field notices within the owning card; full metadata retained |
@@ -192,5 +214,7 @@ Unit tests cover causal order, all entry families, legacy records, branch histor
 rollover, page boundaries, call/result scoping, unpublished tails and corruption.
 The browser test reads the same actual fixture files through the HTTP routes and
 checks every item style, atomic mixed-message cards, exact JSON equality,
-conditional preview expansion, responsive indentation, keyboard interaction,
-escaped content, image restrictions, no polling and stale-page handling.
+message prominence, collapsed supporting records, numbered agent attribution,
+roster availability, bulk expansion, link-driven disclosure, conditional preview
+expansion, responsive indentation, keyboard interaction, escaped content, image
+restrictions, no polling and stale-page handling.

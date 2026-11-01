@@ -38,6 +38,21 @@ try {
   const before = requests.length;
   await page.waitForTimeout(1200);
   assert.equal(requests.length, before, 'no automatic paging, polling or refresh');
+  assert.equal(await page.locator('#agent-roster .roster-entry').count(), 7);
+  assert.equal(new Set(await page.locator('#agent-roster .agent-number').allTextContents()).size, 7);
+  assert(await page.locator('#agent-roster .roster-link[aria-disabled="true"]').count() > 0,
+    'unloaded agents never jump to absent records or trigger automatic paging');
+  assert.match(await page.locator('#job-stats').textContent(), /7Agent instances/);
+  assert(await page.locator('.item-user.message-card').first().isVisible(), 'harness inputs are prominent');
+  assert(await page.locator('.compact-record .record-disclosure:not([open])').count() > 0);
+  assert.equal(await page.locator('.compact-record .record-disclosure[open]').count(), 0);
+  const compact = page.locator('.compact-record').first();
+  assert.equal(await compact.locator('.record-body').isVisible(), false);
+  await compact.locator(':scope > details > summary').focus(); await page.keyboard.press('Enter');
+  assert(await compact.locator('.record-body').isVisible(), 'supporting records are keyboard-expandable');
+  await page.keyboard.press('Enter');
+  assert.equal(await compact.locator('.record-body').isVisible(), false);
+  assert.equal(requests.length, before, 'disclosures are local, not storage reads');
   while (await page.locator('#load-more').isVisible()) {
     const response = page.waitForResponse(response => response.url().includes('/api/jobs/'));
     await page.locator('#load-more').click(); await response;
@@ -59,8 +74,47 @@ try {
   assert.equal(await page.locator('#timeline [data-agent-id="agent-001"]').count(), 3);
   assert.match(await page.locator('#timeline [data-agent-id="agent-001"]').last().locator('.agent-name').textContent(), /Resumed/);
 
-  // The assistant record is one card, with ordered, labeled native content blocks.
+  // Prominent messages retain text; reasoning and tool calls are quiet until opened.
   const mixed = page.locator(`#${expectedMixed.id}`);
+  assert(await mixed.locator('.block-text .preview-text').first().isVisible());
+  assert.equal(await mixed.locator('.block-reasoning .block-body').first().isVisible(), false);
+  assert.equal(await mixed.locator('.block-tool-call .block-body').first().isVisible(), false);
+  assert.match(await mixed.locator('.item-actor').textContent(), /#\d+/);
+  assert.equal(await page.locator('.item-error.compact-record').count(), 0, 'errors never collapse out of sight');
+  assert.equal(await page.locator('#agent-roster .roster-link[aria-disabled]').count(), 0);
+  const roster = page.locator('#agent-roster [data-agent-id="agent-006"] a');
+  assert.match(await roster.textContent(), /Specialist.*From/);
+  await roster.click();
+  assert.equal(page.url().split('#')[1], await deep.getAttribute('id'));
+  await page.waitForFunction(id => {
+    const top = document.getElementById(id).getBoundingClientRect().top;
+    return top >= 0 && top <= 32;
+  }, await deep.getAttribute('id'));
+
+  // Call/result links open their exact target even inside collapsed records.
+  const linkedCall = mixed.locator('.block-tool-call').first();
+  await linkedCall.locator(':scope > details > summary').click();
+  await linkedCall.locator('.related-item').click();
+  const linkedResult = page.locator(`#${expectedMixed.blocks[3].relatedItemId}`);
+  assert(await linkedResult.locator('.record-body').isVisible());
+  await linkedResult.locator('.record-body > .related-item').click();
+  assert(page.url().endsWith(`#${expectedMixed.id}-block-3`));
+  assert(await linkedCall.locator('.block-body').isVisible());
+
+  // Bulk expansion is local and does not open source payloads. Newly loaded
+  // records use the same mode; collapsing retains attention-worthy diagnostics.
+  const localRequests = requests.length;
+  await page.locator('#technical-toggle').click();
+  assert.equal(await page.locator('#technical-toggle').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('.support-disclosure:not([open])').count(), 0);
+  assert.equal(await page.locator('.json-payload[open]').count(), 0);
+  await page.locator('#technical-toggle').click();
+  assert.equal(await page.locator('.support-disclosure[open]:not([data-keep-open])').count(), 0);
+  assert(await page.locator('.item-error.message-card').count() >= 3);
+  assert.equal(requests.length, localRequests);
+  await page.locator('#technical-toggle').click();
+
+  // The assistant record is one card, with ordered, labeled native content blocks.
   assert.equal(await mixed.locator('.json-payload').count(), 1);
   assert.equal(await page.locator('h1').textContent(), 'Job Activity');
   assert.equal(await page.locator('#agent-directory > summary').textContent(), 'Agents and Frozen Instructions');
@@ -94,7 +148,7 @@ try {
   assert.equal(await firstResult.getAttribute('data-kind'), 'tool-result');
   assert.match(await firstResult.locator('.preview-text').first().textContent(), /Example file contents/);
   assert(await firstResult.locator('.preview-text').first().isVisible());
-  await firstResult.locator(':scope > .related-item').click();
+  await firstResult.locator('.record-body > .related-item').click();
   assert(page.url().endsWith(`#${expectedMixed.id}-block-3`), 'result links to its exact call block');
 
   // Every payload contains the complete source record, not a filtered metadata view.
@@ -279,6 +333,38 @@ try {
     return !host.style.height && host.clientHeight >= element.clientHeight;
   }), 'tables grow with the page instead of using fixed-height editor viewports');
 
+  // A direct fragment opens a collapsed result, without opening its JSON payload.
+  await page.goto(`${origin}/jobs/${flow.state.runId}#${expectedMixed.blocks[3].relatedItemId}`);
+  await page.reload(); // A fragment-only navigation otherwise keeps the old DOM.
+  await page.locator('.timeline-item').first().waitFor();
+  assert.equal(await page.locator('.timeline-item').count(), 100);
+  assert(await firstResult.locator('.record-body').isVisible());
+  assert.equal(await page.locator('.json-payload[open]').count(), 0);
+  await page.locator('#technical-toggle').click();
+  const pageResponse = page.waitForResponse(response => response.url().includes('/api/jobs/'));
+  await page.locator('#load-more').click(); await pageResponse;
+  await page.waitForFunction(() => !document.querySelector('#load-more').disabled);
+  assert(await page.locator('.timeline-item').count() > 100);
+  assert.equal(await page.locator('.support-disclosure:not([open])').count(), 0,
+    'manual paging inherits the expanded-details mode');
+
+  // A fragment on an unloaded page never fetches automatically; it is revealed
+  // once explicit paging reaches it, and subsequent pages do not jump backwards.
+  const lateResult = expected.groups.flatMap(group => group.items).slice(100).find(item => item.kind === 'tool-result');
+  assert(lateResult);
+  await page.goto(`${origin}/jobs/${flow.state.runId}#${lateResult.id}`);
+  await page.reload(); await page.locator('.timeline-item').first().waitFor();
+  assert.equal(await page.locator(`#${lateResult.id}`).count(), 0);
+  const lateRequests = requests.length;
+  await page.waitForTimeout(300);
+  assert.equal(requests.length, lateRequests);
+  while (!await page.locator(`#${lateResult.id}`).count()) {
+    await page.locator('#load-more').click();
+    await page.waitForFunction(() => !document.querySelector('#load-more').disabled);
+  }
+  assert(await page.locator(`#${lateResult.id} .record-body`).isVisible());
+  assert.equal(await page.locator('.json-payload[open]').count(), 0);
+
   // Refresh reads storage only; changed revisions cannot be mixed into later pages.
   await page.reload(); await page.locator('.timeline-item').first().waitFor();
   await flow.save(); await page.locator('#load-more').click();
@@ -297,7 +383,7 @@ try {
   assert.match(await noJS.locator('noscript').textContent(), /never executes a job/);
   await noJS.close();
   assert.deepEqual(errors, []);
-  console.log('Timeline browser passed: atomic records, hand-rendered inline tables, read-only nested views, safe content/CSP, exact payloads, mobile layout and manual paging.');
+  console.log('Timeline browser passed: message-first hierarchy, agent roster, keyboard disclosures and deep links, atomic records, inline tables, safe content/CSP, exact payloads, mobile layout and manual paging.');
 } finally {
   await browser?.close();
   if (server) await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });

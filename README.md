@@ -304,18 +304,23 @@ Running requests are highlighted in orange; completed requests use green, and
 blocked/paused/failed requests use an attention state. Archived records remain
 visible. Status describes the last saved checkpoint, not proof of a live worker.
 Request titles open a separate job-detail page; the list has no inline details
-expansion. The job page interleaves published native JSONL records using the
-workflow journal's causal order, with indented agent groups, alternating neutral
-backgrounds, explicit handoffs/returns and context rollover. Each native record is
-one card: assistant text, reasoning and tool calls stay together as ordered
-sub-blocks; tool results remain separate cards. Plain text has five-line/1,600-
-character previews. Structured JSON uses simple read-only HTML tables styled
-like the timeline, initially showing five items/fields per collection. CSS caps
-collapsed samples at the smaller of 240px or 30% of viewport height, without
+expansion. The job page puts agent speech and harness/input messages first, with
+compact expandable rows for tools, results, reasoning and setup. Errors remain
+prominent. A numbered agent roster and sticky task headers make each instance,
+assignment, parent and resumed conversation explicit, including repeated agent
+definitions. The roster jumps only to loaded activity; it never auto-pages.
+Published native JSONL records retain the workflow journal's causal order, with
+indented groups and explicit handoffs/returns and context rollover. Each native
+record stays intact: assistant text, reasoning and tool calls remain ordered
+sub-blocks; tool results remain separate records. Expand Supporting Details opens
+technical disclosures locally without opening payloads or refreshing storage.
+Plain text has five-line/1,600-character previews. Structured JSON uses simple
+read-only HTML tables, initially showing five items/fields per collection. CSS
+caps collapsed samples at the smaller of 240px or 30% of viewport height, without
 JavaScript height measurement or vertical scrolling. An always-available Show
 More button removes the cap and reveals all top-level rows; nested values and
-long text expand inline. Each card has one complete, unfiltered JSON Payload
-disclosure as source text. Workflow annotations are labeled separately.
+long text expand inline. Each record retains one complete, unfiltered JSON Payload
+disclosure with source provenance. Workflow annotations are labeled separately.
 See [saved job timelines](docs/job-timeline.md) for coverage, provenance and safety.
 
 Browser checks generate comprehensive synthetic timeline examples in disposable

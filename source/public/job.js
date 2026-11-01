@@ -10,6 +10,54 @@ let loading = false;
 const agents = new Map();
 const groups = new Map();
 const pendingLinks = [];
+const rosterLinks = new Map();
+const technicalToggle = document.querySelector('#technical-toggle');
+let technicalExpanded = false;
+function agentNumber(agent) { return `#${String([...agents.keys()].indexOf(agent.id) + 1).padStart(2, '0')}`; }
+function agentLabel(agent) { return agent ? `${agent.name} ${agentNumber(agent)}` : 'Workflow'; }
+function snippet(text, limit = 140) {
+  const compact = String(text).replace(/\s+/g, ' ').trim();
+  const chars = Array.from(compact);
+  return chars.length > limit ? `${chars.slice(0, limit).join('')}…` : compact;
+}
+function blockSummary(block) {
+  if (block.kind === 'tool-call') {
+    try {
+      const args = JSON.parse(block.text);
+      if (args && typeof args === 'object') {
+        const value = args.command ?? args.path ?? args.filename ?? args.title ?? args.agent ?? args.status;
+        if (typeof value === 'string') return snippet(value);
+        return Object.keys(args).length ? snippet(block.text) : 'No arguments';
+      }
+    } catch { /* Unrecognized arguments remain inspectable as recorded. */ }
+  }
+  if (block.kind === 'fields') return 'Inspect saved configuration';
+  if (block.text.trim().startsWith('{') || block.text.trim().startsWith('[')) {
+    try {
+      const value = JSON.parse(block.text);
+      if (Array.isArray(value)) return `${value.length} saved items`;
+      if (value && typeof value === 'object') return snippet(Object.keys(value).join(' · '));
+    } catch { /* Plain text fallback. */ }
+  }
+  return snippet(block.text) || 'No text recorded';
+}
+function isProminent(item) {
+  if (item.isError || ['user', 'developer', 'handoff', 'return', 'rollover', 'lifecycle'].includes(item.kind)) return true;
+  return ['agent', 'system', 'extension'].includes(item.kind) && item.blocks.some(block =>
+    block.kind === 'image' || (block.kind === 'text' && block.text.trim()));
+}
+function itemSummary(item) {
+  return snippet(item.blocks.map(block => block.kind === 'tool-call'
+    ? `${block.title.replace('Tool Call · ', '')}: ${blockSummary(block)}`
+    : block.kind === 'fields' ? block.title : blockSummary(block)).join(' · '));
+}
+function supportDisclosure(summary, body, keepOpen = false) {
+  const details = node('details', 'support-disclosure');
+  details.open = keepOpen || technicalExpanded;
+  if (keepOpen) details.dataset.keepOpen = 'true';
+  details.append(summary, body);
+  return details;
+}
 function node(tag, className, value) {
   const element = document.createElement(tag);
   element.className = className;
@@ -28,7 +76,13 @@ function disclosure(label, content, className = '') {
 function statusLabel(status) { return status.charAt(0).toUpperCase() + status.slice(1); }
 function depthClass(agent) { return `depth-${Math.min(agent?.depth ?? 0, 4)}`; }
 function renderHeader(data) {
-  document.querySelector('#job-request').textContent = data.request.prompt;
+  document.querySelector('#job-request').append(preview(data.request.prompt, 'request-preview', false));
+  const stats = document.querySelector('#job-stats');
+  for (const [value, label] of [[data.agents.length, 'Agent instances'], [data.sessions.length, 'Conversations'], [data.totalItems, 'Saved records / annotations']]) {
+    const stat = node('div', 'job-stat');
+    stat.append(node('strong', '', String(value)), node('span', '', label));
+    stats.append(stat);
+  }
   const badge = document.querySelector('#job-status');
   badge.hidden = false;
   badge.textContent = data.archived ? `Archived · ${statusLabel(data.status)}` : statusLabel(data.status);
@@ -42,9 +96,22 @@ function renderHeader(data) {
     document.querySelector('#job-warning').hidden = false;
     document.querySelector('#job-warning').textContent = warnings.join(' ');
   }
+  for (const agent of data.agents) agents.set(agent.id, agent);
   for (const agent of data.agents) {
-    agents.set(agent.id, agent);
-    const row = node('div', `agent-directory-row ${depthClass(agent)}`);
+    const entry = node('li', 'roster-entry');
+    entry.dataset.agentId = agent.id;
+    const link = node('a', 'roster-link');
+    link.setAttribute('aria-disabled', 'true');
+    const identity = node('div', 'roster-identity');
+    identity.append(node('span', 'agent-number', agentNumber(agent)), node('strong', '', agent.name));
+    link.append(identity, node('span', 'roster-task', agent.title));
+    const parent = agents.get(agent.parentId);
+    link.append(node('span', 'roster-parent', parent ? `↳ From ${agentLabel(parent)}` : 'Root agent'));
+    link.append(node('span', 'roster-state', `${statusLabel(agent.status)} · ${agent.id}`));
+    link.append(node('span', 'roster-availability', 'Activity not loaded yet'));
+    entry.append(link); document.querySelector('#agent-roster').append(entry);
+    rosterLinks.set(agent.id, link);
+    const row = node('div', 'agent-directory-row');
     row.append(node('p', 'agent-name', `${agent.name} · ${agent.id} · ${statusLabel(agent.status)}`));
     row.append(node('p', 'agent-path', agent.ancestry.join(' › ')));
     row.append(node('p', 'text-body-secondary small', `Definition: ${agent.definition} · ${agent.sessions.length} conversation(s) · ${agent.title}`));
@@ -52,6 +119,8 @@ function renderHeader(data) {
     document.querySelector('#agent-tree').append(row);
   }
   document.querySelector('#agent-directory').hidden = false;
+  document.querySelector('.agent-sidebar').hidden = false;
+  document.querySelector('#agent-count').textContent = String(data.agents.length);
   for (const session of data.sessions) {
     const li = node('li', '');
     const link = node('a', '', session.sessionId);
@@ -96,9 +165,24 @@ function preview(text, id, formatted, structured = false) {
   previewUpdates.set(content, update); previewObserver.observe(content);
   return wrapper;
 }
+// Links reveal enclosing disclosures, including when a target arrives on a later
+// manually loaded page. This only changes local layout; it never fetches data.
+function revealTarget(id) {
+  const target = document.getElementById(id);
+  if (!target) return;
+  for (let parent = target.parentElement; parent; parent = parent.parentElement) {
+    if (parent.tagName === 'DETAILS') parent.open = true;
+  }
+  const ownDetails = target.querySelector(':scope > .support-disclosure');
+  if (ownDetails) ownDetails.open = true;
+  requestAnimationFrame(() => target.scrollIntoView({ block: 'start' }));
+}
+function revealHash() { revealTarget(location.hash.slice(1)); }
+window.addEventListener('hashchange', revealHash);
 function related(target, id, label) {
   const link = node('a', 'related-item', label);
   link.href = `#${id}`;
+  link.addEventListener('click', () => revealTarget(id));
   const unavailable = node('span', 'text-body-secondary small', 'Related record is on a page not yet loaded.');
   target.append(link, unavailable);
   pendingLinks.push({ link, unavailable, target: id });
@@ -108,49 +192,80 @@ function renderBlock(block, item, index) {
   section.id = `${item.id}-block-${index}`;
   section.dataset.kind = block.kind;
   if (block.contentIndex !== undefined) section.dataset.contentIndex = String(block.contentIndex);
-  const heading = node('div', 'block-heading');
+  // Compact records already have one disclosure. Don't make their tool arguments
+  // require a second click; only mixed/prominent messages need inner disclosures.
+  const collapsible = isProminent(item) && !['text', 'image', 'notice', 'workflow'].includes(block.kind);
+  const heading = node(collapsible ? 'summary' : 'div', 'block-heading');
+  heading.append(node('h5', 'block-title', block.title));
   const location = block.contentIndex !== undefined ? `content[${block.contentIndex}]` : block.field;
   if (location) heading.append(node('span', 'block-location', location));
-  heading.append(node('h5', 'block-title', block.title));
-  section.append(heading);
+  const body = node('div', 'block-body');
+  if (collapsible) {
+    heading.append(node('span', 'detail-teaser', blockSummary(block)));
+    section.append(supportDisclosure(heading, body, !!item.isError));
+  } else section.append(heading, body);
   const formatted = item.kind === 'tool-result' || !['text', 'reasoning', 'notice', 'workflow'].includes(block.kind);
-  section.append(preview(block.text, `${section.id}-preview`, formatted,
+  body.append(preview(block.text, `${section.id}-preview`, formatted,
     !['reasoning', 'shell', 'notice', 'workflow', 'image'].includes(block.kind)));
   if (block.image) {
     const image = node('img', 'item-attachment');
     image.alt = 'Image attached to the saved Pi record'; image.loading = 'lazy';
     image.src = `data:${block.image.mimeType};base64,${block.image.data}`;
-    section.append(image);
+    body.append(image);
   }
-  if (block.callId) section.append(node('p', 'block-call-id', `Call ${block.callId}`));
-  if (block.relatedItemId) related(section, block.relatedItemId, 'View Recorded Result');
-  else if (block.kind === 'tool-call') section.append(node('p', 'text-body-secondary small mb-0', 'No matching result in this saved snapshot.'));
+  if (block.callId) body.append(node('p', 'block-call-id', `Call ${block.callId}`));
+  if (block.relatedItemId) related(body, block.relatedItemId, 'View Recorded Result');
+  else if (block.kind === 'tool-call') body.append(node('p', 'text-body-secondary small mb-0', 'No matching result in this saved snapshot.'));
   return section;
 }
 function renderItem(item) {
-  const article = node('article', `timeline-item item-${item.kind}${item.isError ? ' item-error' : ''}${item.source.annotation ? ' workflow-annotation' : ''}`);
+  const prominent = isProminent(item);
+  const harness = ['user', 'system', 'developer'].includes(item.kind);
+  const article = node('article', `timeline-item item-${item.kind} ${prominent ? 'message-card' : 'compact-record'}${harness ? ' harness-message' : ''}${item.isError ? ' item-error' : ''}${item.source.annotation ? ' workflow-annotation' : ''}`);
   article.id = item.id; article.dataset.kind = item.kind;
   if (item.source.entryId) article.dataset.entryId = item.source.entryId;
-  const heading = node('div', 'item-heading');
-  const headingText = node('h4', 'item-title', `${item.title}${item.isError ? ' · Needs Attention' : ''}`);
+  const agent = agents.get(item.agentId);
+  const heading = node(prominent ? 'div' : 'summary', 'item-heading');
+  const identity = node('div', 'item-identity');
+  const actor = item.source.annotation ? 'Workflow'
+    : item.kind === 'user' ? `Harness / input → ${agentLabel(agent)}`
+    : item.kind === 'developer' ? `Recorded developer → ${agentLabel(agent)}`
+    : harness ? `Harness → ${agentLabel(agent)}`
+    : item.kind === 'tool-result' ? `Tool → ${agentLabel(agent)}` : agentLabel(agent);
+  identity.append(node('span', 'item-actor', actor));
+  const tools = item.blocks.filter(block => block.kind === 'tool-call').map(block => block.title.replace('Tool Call · ', ''));
+  const title = item.kind === 'agent' && !prominent
+    ? tools.length ? `Tool Calls · ${[...new Set(tools)].join(', ')}`
+      : item.blocks.some(block => block.kind === 'reasoning') ? 'Agent Reasoning' : item.title
+    : item.title;
+  identity.append(node('h4', 'item-title', `${title}${item.isError ? ' · Needs Attention' : ''}`));
   const time = node('time', 'item-time', new Date(item.at).toLocaleTimeString());
   time.dateTime = item.at; time.title = date(item.at);
-  heading.append(headingText, time); article.append(heading);
+  heading.append(identity, time);
+  const body = node('div', 'record-body');
+  if (prominent) article.append(heading, body);
+  else {
+    heading.append(node('span', 'record-teaser', itemSummary(item)));
+    const details = supportDisclosure(heading, body);
+    details.classList.add('record-disclosure');
+    article.append(details);
+  }
   const count = item.blocks.filter(block => block.contentIndex !== undefined).length;
   const description = item.source.annotation ? 'Workflow annotation · not a Pi message'
+    : item.kind === 'user' ? 'User-role input · may be controller-generated'
     : `${item.payload.type} record${count ? ` · ${count} content block${count === 1 ? '' : 's'}` : ''}`;
-  article.append(node('p', 'record-description', description));
-  if (item.source.activeBranch === false) article.append(node('p', 'branch-note', 'Off the current Pi branch · preserved history'));
+  if (item.source.activeBranch === false) body.append(node('p', 'branch-note', 'Off the current Pi branch · preserved history'));
   const blocks = node('ol', 'record-blocks');
   for (const [index, block] of item.blocks.entries()) blocks.append(renderBlock(block, item, index));
-  article.append(blocks);
-  if (item.callId) article.append(node('p', 'block-call-id', `Call ${item.callId}`));
-  if (item.relatedItemId) related(article, item.relatedItemId, 'View Tool Call');
-  else if (item.kind === 'tool-result') article.append(node('p', 'text-body-secondary small', 'No matching call on this saved session branch.'));
+  body.append(blocks);
+  if (item.callId) body.append(node('p', 'block-call-id', `Call ${item.callId}`));
+  if (item.relatedItemId) related(body, item.relatedItemId, 'View Tool Call');
+  else if (item.kind === 'tool-result') body.append(node('p', 'text-body-secondary small', 'No matching call on this saved session branch.'));
   const footer = node('footer', 'record-footer');
-  footer.append(node('p', 'item-source', `${item.source.path}${item.source.line ? `:${item.source.line}` : ''} · Journal #${item.source.sequence}${item.source.entryId ? ` · Entry ${item.source.entryId}` : ''}`));
+  footer.append(node('p', 'record-description', description));
   const payload = node('details', 'json-payload');
   payload.append(node('summary', '', 'JSON Payload'));
+  payload.append(node('p', 'item-source', `${item.source.path}${item.source.line ? `:${item.source.line}` : ''} · Journal #${item.source.sequence}${item.source.entryId ? ` · Entry ${item.source.entryId}` : ''}`));
   payload.addEventListener('toggle', () => {
     if (payload.open && !payload.querySelector('pre')) {
       // Exact parsed source record, pretty-printed as text. No filtering, HTML,
@@ -158,21 +273,41 @@ function renderItem(item) {
       payload.append(code(item.payload));
     }
   });
-  footer.append(payload); article.append(footer);
+  footer.append(payload); body.append(footer);
   return article;
 }
 function appendGroup(group) {
   let target = groups.get(group.id);
   if (!target) {
     const agent = agents.get(group.agentId);
-    target = node('section', `activity-group ${group.ordinal % 2 ? 'group-b' : 'group-a'} ${depthClass(agent)}`);
+    target = node('section', `activity-group ${group.ordinal % 2 ? 'group-b' : 'group-a'} ${depthClass(agent)}${agent ? '' : 'workflow-group'}`);
     target.id = group.id;
     target.dataset.agentId = group.agentId ?? '';
     const heading = node('header', 'activity-group-header');
-    heading.append(node('h3', 'agent-name', agent ? `${agent.name} · ${agent.id}${group.resumed ? ' · Resumed' : ''}` : 'Workflow'));
-    if (agent) heading.append(node('p', 'agent-path', agent.ancestry.join(' › ')));
-    if (group.sessionId) heading.append(node('p', 'group-session', `Conversation ${group.sessionId}`));
-    target.append(heading);
+    const identity = node('div', 'group-identity');
+    identity.append(node('span', 'agent-number', agent ? agentNumber(agent) : '↳'));
+    const name = node('div', 'group-name');
+    name.append(node('h3', 'agent-name', agent ? `${agent.name}${group.resumed ? ' · Resumed' : ''}` : 'Workflow checkpoint'));
+    if (agent) name.append(node('span', 'group-instance', `${agent.id} · ${agent.parentId ? `Delegated by ${agentLabel(agents.get(agent.parentId))}` : 'Root agent'}`));
+    identity.append(name);
+    if (group.sessionId) {
+      const number = agent?.sessions.findIndex(session => session.sessionId === group.sessionId) + 1;
+      const session = node('span', 'group-session', `Conversation ${number || '—'}`);
+      session.title = group.sessionId;
+      identity.append(session);
+    }
+    heading.append(identity);
+    if (agent) {
+      heading.append(node('p', 'group-task', agent.title));
+      if (agent.parentId) heading.append(node('p', 'agent-path', agent.ancestry.join(' › ')));
+    }
+    if (agent) target.append(heading);
+    const rosterLink = rosterLinks.get(group.agentId);
+    if (rosterLink && !rosterLink.hasAttribute('href')) {
+      rosterLink.href = `#${group.id}`;
+      rosterLink.removeAttribute('aria-disabled');
+      rosterLink.querySelector('.roster-availability').textContent = 'Jump to activity ↗';
+    }
     groups.set(group.id, target);
     timeline.append(target);
   }
@@ -190,6 +325,7 @@ async function loadPage() {
     if (!response.ok) throw new Error(data.error || 'Saved job unavailable.');
     if (data.schemaVersion !== 2) throw new Error('The server is using an older timeline format. Restart it before reloading.');
     if (!snapshot) { renderHeader(data); snapshot = data.revision; }
+    const hadHashTarget = !!document.getElementById(location.hash.slice(1));
     for (const group of data.groups) appendGroup(group);
     for (const { link, unavailable, target } of pendingLinks) {
       const loaded = !!document.getElementById(target);
@@ -197,7 +333,9 @@ async function loadPage() {
     }
     nextOffset = data.nextOffset;
     const count = timeline.querySelectorAll('.timeline-item').length;
-    document.querySelector('#item-count').textContent = `${count} of ${data.totalItems} records / annotations`;
+    document.querySelector('#item-count').textContent = `${count} of ${data.totalItems} records / annotations loaded`;
+    technicalToggle.hidden = false;
+    if (!hadHashTarget) revealHash();
     requestAnimationFrame(() => { for (const update of previewUpdates.values()) update(); });
     loadStatus.textContent = count ? '' : 'No published activity yet.';
     loadStatus.hidden = count > 0;
@@ -208,5 +346,13 @@ async function loadPage() {
     nextOffset = null; more.hidden = true;
   } finally { loading = false; more.disabled = false; }
 }
+technicalToggle.addEventListener('click', () => {
+  technicalExpanded = !technicalExpanded;
+  technicalToggle.setAttribute('aria-pressed', String(technicalExpanded));
+  technicalToggle.textContent = technicalExpanded ? 'Collapse Supporting Details' : 'Expand Supporting Details';
+  for (const details of timeline.querySelectorAll('.support-disclosure')) {
+    details.open = technicalExpanded || details.dataset.keepOpen === 'true';
+  }
+});
 more.addEventListener('click', loadPage);
 void loadPage();
