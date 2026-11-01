@@ -2,7 +2,7 @@
 
 Open a request title on `/` to navigate to `/jobs/<run-id>`. There is no inline
 request-details expansion on the list page. Both pages are read-only snapshots
-apart from the list page's explicit Submit action. Opening, paging or reloading
+apart from the list page's explicit Submit action. Opening, expanding or reloading
 a job never executes or resumes it.
 
 ## Layout
@@ -11,8 +11,9 @@ The page is a message-first saved conversation, with a run overview and a sticky
 agent roster on desktop (a two-column roster above the conversation on phones).
 Each agent instance has a stable display number, frozen definition name, instance
 ID, task, parent and saved status. Repeated definitions remain distinguishable.
-Roster links jump to the first loaded activity for that instance; unloaded agents
-are explicitly labeled and never trigger automatic paging.
+Roster links jump to the first saved activity for that instance. All published
+records arrive in one snapshot request, so every published agent is immediately
+navigable. Agents without published activity are explicitly labeled.
 
 One list follows serial execution. A contiguous stretch from an agent instance
 is one group, with alternating dark backgrounds and a sticky header showing its
@@ -43,15 +44,18 @@ There are four information levels:
    own smaller disclosures, in original content order. Empty/whitespace assistant
    text does not turn a tool-only record into a prominent message. Compact records
    need only one click to expose their block previews, not nested clicks.
-2. **Supporting details:** opening a disclosure reveals readable block previews.
+2. **Supporting details:** opening a disclosure constructs its readable block
+   previews on demand. Collapsed record bodies and technical blocks do not build
+   hidden previews, tables, images, or observers during initial rendering.
    Plain text is limited to five visible lines or 1,600 Unicode characters,
    whichever comes first. Structured JSON shows the first five root items/fields
    in read-only tables, clipped by CSS to `min(240px, 30vh)` without an internal
    vertical scrollbar. Safe raster images appear as thumbnails. The keyboard-
-   accessible **Expand Supporting Details** toggle opens these disclosures locally
-   (including later manually loaded pages), but never opens source payloads.
-   Collapse retains error diagnostics. Call/result links automatically reveal
-   enclosing disclosures, including fragment targets reached after manual paging.
+   accessible **Expand Supporting Details** toggle builds and opens these
+   disclosures locally, but never opens source payloads. Collapse retains error
+   diagnostics. Built content is reused on reopening, not duplicated or discarded.
+   Call/result links and direct fragments materialize only their required record
+   and block using an index of targets from the captured snapshot, not the DOM.
 3. **Show more / Show less:** for plain text, appears only when truncated;
    wrapped lines are remeasured locally on resize. Structured samples always
    have a button outside the clipped area, with no JavaScript height measurement.
@@ -61,8 +65,8 @@ There are four information levels:
    These are local layout/data operations, never live storage refreshes.
 4. **JSON payload:** one disclosure per outer card, containing source provenance
    and the complete, unfiltered parsed source record, pretty-printed as text only
-   when opened.
-   It includes content, IDs, usage, signatures, image data and unknown fields.
+   when opened. Frozen instruction text is also constructed only on disclosure.
+   Payloads include content, IDs, usage, signatures, image data and unknown fields.
    It is not the previous filtered metadata inspector. Source downloads retain
    original byte formatting.
 
@@ -96,8 +100,8 @@ Workflow-derived handoff/return/lifecycle annotations use dashed cards explicitl
 marked as not being Pi messages; their JSON payload is the source journal
 checkpoint. Session headers are native records too. Tool results link to the
 exact content block of their call, scoped to the same session and branch.
-Cross-links to pages not yet
-loaded are explicitly unavailable. No missing result or reasoning is invented.
+Cross-links work throughout the complete snapshot, including inside unbuilt
+supporting details. No missing result or reasoning is invented.
 All displayed content is escaped text, not executable HTML or extension-rendered UI.
 
 ## Data and ordering
@@ -169,16 +173,32 @@ developer messages. Transient streaming deltas, tool progress and other runtime
 notifications absent from saved JSONL cannot be reconstructed and are not shown.
 `pending` assistant records are rejected by the existing session validator.
 
-## Snapshot paging
+## Complete snapshots and compatibility paging
 
-`GET /api/jobs/<run-id>?offset=0&limit=100` returns schema version 2 with metadata
-and a page of grouped records/annotations. Limits are 1–200 outer cards. A native
-record is never split across pages. Subsequent pages must supply the returned
-`revision`, which pins the journal hash and representation version; a mismatch
-returns 409 rather than combining snapshots or old block-level offsets with new
-record-level offsets. **Load more saved records** is a manual action, not polling.
-Groups spanning pages retain their IDs, stripe and instance identity. JSONL
-download links also pin the session publication hash.
+The viewer calls `GET /api/jobs/<run-id>/snapshot` exactly once per visit. It
+returns schema version 2 with metadata and **all** grouped records/annotations,
+including their complete payloads and a snapshot `revision`. There is no Load
+More button, continuation request, detail fetch, polling or automatic retry.
+Navigating between agents, expanding details, and following call/result links
+operate entirely on that captured data. Only a manual reload reads a new snapshot.
+
+The server reconstructs and validates history once for this response, rather than
+once per page. All record shells and prominent messages are rendered initially;
+supporting bodies are deferred until opened. The full response still occupies
+memory, and expanding all details eventually incurs their rendering cost. This
+is lazy detail construction, not record virtualization or a new data retention
+limit. It does not change which saved data is available.
+
+The snapshot route rejects paging/unknown parameters with 400. An optional
+`revision` must match the current snapshot or returns 409. JSONL download links
+continue to pin each session publication hash. All source/provenance, branch
+history, ordering and publication-prefix validation are unchanged.
+
+For existing saved-record consumers, `GET /api/jobs/<run-id>?offset=0&limit=100`
+still returns a page of schema-version-2 records with limits of 1–200 outer cards.
+Subsequent pages must supply the returned `revision`; mismatches return 409.
+Records are never split across pages, and groups retain their IDs, stripe and
+instance identity. The web viewer no longer uses this bounded page API.
 
 Corrupt records fail closed with an explicit unavailable message. A valid journal
 with an incomplete tail can show its committed prefix with a warning. No route
@@ -211,10 +231,13 @@ to emit. The main runner still cancels compaction. No production history or
 credentials are copied into demo data.
 
 Unit tests cover causal order, all entry families, legacy records, branch history,
-rollover, page boundaries, call/result scoping, unpublished tails and corruption.
+rollover, complete snapshots beyond the old page limit, compatibility paging,
+call/result scoping, unpublished tails, corruption and read-only route behavior.
 The browser test reads the same actual fixture files through the HTTP routes and
 checks every item style, atomic mixed-message cards, exact JSON equality,
-message prominence, collapsed supporting records, numbered agent attribution,
-roster availability, bulk expansion, link-driven disclosure, conditional preview
-expansion, responsive indentation, keyboard interaction, escaped content, image
-restrictions, no polling and stale-page handling.
+message prominence, numbered agent attribution, immediate roster navigation,
+absent DOM for unexpanded bodies, one-time construction and reuse, bulk expansion,
+deep links into unbuilt blocks, conditional preview expansion, responsive
+indentation, keyboard interaction, escaped content, image restrictions and CSP.
+It also verifies one snapshot request per visit, no detail fetches or polling,
+no automatic retry, and a new revision only after an explicit reload.

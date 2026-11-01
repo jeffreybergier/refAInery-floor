@@ -152,12 +152,16 @@ export function createAppServer(_preview?: undefined, production?: Store,
       }
       return;
     }
-    const jobAPI = /^\/api\/jobs\/(run-[a-zA-Z0-9-]+)$/.exec(pathname);
+    const jobAPI = /^\/api\/jobs\/(run-[a-zA-Z0-9-]+)(\/snapshot)?$/.exec(pathname);
     if (jobAPI && production) {
       const query = new URL(request.url!, "http://localhost").searchParams;
+      const fullSnapshot = jobAPI[2] === "/snapshot";
       const offset = Number(query.get("offset") ?? 0), limit = Number(query.get("limit") ?? 100);
-      if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 200 ||
-          (offset > 0 && !query.has("revision"))) {
+      if (fullSnapshot && [...query.keys()].some(key => key !== "revision")) {
+        sendJSON(400, { error: "A full snapshot does not accept paging parameters." }); return;
+      }
+      if (!fullSnapshot && (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 200 ||
+          (offset > 0 && !query.has("revision")))) {
         sendJSON(400, { error: "Invalid page. Continuation pages require a snapshot revision." }); return;
       }
       try {
@@ -166,7 +170,9 @@ export function createAppServer(_preview?: undefined, production?: Store,
           sendJSON(409, { error: "Saved progress changed. Reload the page to read a new snapshot." }); return;
         }
         if (offset > timeline.totalItems) { sendJSON(400, { error: "Invalid offset." }); return; }
-        sendJSON(200, { ...timelinePage(timeline, offset, limit), environment });
+        // The viewer reads one complete validated snapshot. Keep the existing
+        // bounded, revision-pinned page API for other saved-record consumers.
+        sendJSON(200, { ...(fullSnapshot ? timeline : timelinePage(timeline, offset, limit)), environment });
       } catch {
         sendJSON(503, { error: "Job records are unavailable or invalid. Nothing was resumed or repaired." });
       }

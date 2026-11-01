@@ -2,14 +2,13 @@ import { structuredValue, structuredPreview } from './json-preview.js';
 
 const timeline = document.querySelector('#timeline');
 const loadStatus = document.querySelector('#load-status');
-const more = document.querySelector('#load-more');
 const runId = location.pathname.split('/').at(-1);
-let snapshot;
-let nextOffset = 0;
-let loading = false;
 const agents = new Map();
 const groups = new Map();
-const pendingLinks = [];
+// Index targets from the snapshot, not the DOM: a call block may not exist yet.
+const targetRecords = new Map();
+const recordDisclosures = new Map();
+const lazyBodies = new WeakMap();
 const rosterLinks = new Map();
 const technicalToggle = document.querySelector('#technical-toggle');
 let technicalExpanded = false;
@@ -51,11 +50,28 @@ function itemSummary(item) {
     ? `${block.title.replace('Tool Call · ', '')}: ${blockSummary(block)}`
     : block.kind === 'fields' ? block.title : blockSummary(block)).join(' · '));
 }
-function supportDisclosure(summary, body, keepOpen = false) {
+function deferBody(details, build) {
+  const ensure = () => {
+    if (!lazyBodies.has(details)) return;
+    details.append(build());
+    lazyBodies.delete(details);
+  };
+  lazyBodies.set(details, ensure);
+  details.addEventListener('toggle', () => { if (details.open) ensure(); });
+  return details;
+}
+function openDisclosure(details) {
+  if (!details) return;
+  // Synchronous construction also supports links into not-yet-built call blocks.
+  lazyBodies.get(details)?.();
+  details.open = true;
+}
+function supportDisclosure(summary, build, keepOpen = false) {
   const details = node('details', 'support-disclosure');
-  details.open = keepOpen || technicalExpanded;
   if (keepOpen) details.dataset.keepOpen = 'true';
-  details.append(summary, body);
+  details.append(summary);
+  deferBody(details, build);
+  if (keepOpen || technicalExpanded) openDisclosure(details);
   return details;
 }
 function node(tag, className, value) {
@@ -68,10 +84,10 @@ function date(value) { return new Date(value).toLocaleString(); }
 function code(value) {
   return node('pre', 'item-code', typeof value === 'string' ? value : JSON.stringify(value, null, 2));
 }
-function disclosure(label, content, className = '') {
+function disclosure(label, build, className = '') {
   const details = node('details', className);
-  details.append(node('summary', '', label), content);
-  return details;
+  details.append(node('summary', '', label));
+  return deferBody(details, build);
 }
 function statusLabel(status) { return status.charAt(0).toUpperCase() + status.slice(1); }
 function depthClass(agent) { return `depth-${Math.min(agent?.depth ?? 0, 4)}`; }
@@ -108,14 +124,14 @@ function renderHeader(data) {
     const parent = agents.get(agent.parentId);
     link.append(node('span', 'roster-parent', parent ? `↳ From ${agentLabel(parent)}` : 'Root agent'));
     link.append(node('span', 'roster-state', `${statusLabel(agent.status)} · ${agent.id}`));
-    link.append(node('span', 'roster-availability', 'Activity not loaded yet'));
+    link.append(node('span', 'roster-availability', 'No published activity'));
     entry.append(link); document.querySelector('#agent-roster').append(entry);
     rosterLinks.set(agent.id, link);
     const row = node('div', 'agent-directory-row');
     row.append(node('p', 'agent-name', `${agent.name} · ${agent.id} · ${statusLabel(agent.status)}`));
     row.append(node('p', 'agent-path', agent.ancestry.join(' › ')));
     row.append(node('p', 'text-body-secondary small', `Definition: ${agent.definition} · ${agent.sessions.length} conversation(s) · ${agent.title}`));
-    row.append(disclosure('Frozen Instructions', code(agent.instructions || 'No instructions recorded.')));
+    row.append(disclosure('Frozen Instructions', () => code(agent.instructions || 'No instructions recorded.')));
     document.querySelector('#agent-tree').append(row);
   }
   document.querySelector('#agent-directory').hidden = false;
@@ -165,27 +181,29 @@ function preview(text, id, formatted, structured = false) {
   previewUpdates.set(content, update); previewObserver.observe(content);
   return wrapper;
 }
-// Links reveal enclosing disclosures, including when a target arrives on a later
-// manually loaded page. This only changes local layout; it never fetches data.
+// Links materialize only the required record/block from the in-memory snapshot.
+// A deep link never fetches data or expands unrelated supporting records.
 function revealTarget(id) {
+  openDisclosure(recordDisclosures.get(targetRecords.get(id)));
   const target = document.getElementById(id);
   if (!target) return;
   for (let parent = target.parentElement; parent; parent = parent.parentElement) {
-    if (parent.tagName === 'DETAILS') parent.open = true;
+    if (parent.tagName === 'DETAILS') openDisclosure(parent);
   }
-  const ownDetails = target.querySelector(':scope > .support-disclosure');
-  if (ownDetails) ownDetails.open = true;
+  openDisclosure(target.querySelector(':scope > .support-disclosure'));
   requestAnimationFrame(() => target.scrollIntoView({ block: 'start' }));
 }
 function revealHash() { revealTarget(location.hash.slice(1)); }
 window.addEventListener('hashchange', revealHash);
 function related(target, id, label) {
+  if (!targetRecords.has(id)) {
+    target.append(node('span', 'text-body-secondary small', 'Related record is unavailable in this saved snapshot.'));
+    return;
+  }
   const link = node('a', 'related-item', label);
   link.href = `#${id}`;
   link.addEventListener('click', () => revealTarget(id));
-  const unavailable = node('span', 'text-body-secondary small', 'Related record is on a page not yet loaded.');
-  target.append(link, unavailable);
-  pendingLinks.push({ link, unavailable, target: id });
+  target.append(link);
 }
 function renderBlock(block, item, index) {
   const section = node('li', `record-block block-${block.kind}`);
@@ -199,13 +217,16 @@ function renderBlock(block, item, index) {
   heading.append(node('h5', 'block-title', block.title));
   const location = block.contentIndex !== undefined ? `content[${block.contentIndex}]` : block.field;
   if (location) heading.append(node('span', 'block-location', location));
-  const body = node('div', 'block-body');
   if (collapsible) {
     heading.append(node('span', 'detail-teaser', blockSummary(block)));
-    section.append(supportDisclosure(heading, body, !!item.isError));
-  } else section.append(heading, body);
+    section.append(supportDisclosure(heading, () => renderBlockBody(block, item, section.id), !!item.isError));
+  } else section.append(heading, renderBlockBody(block, item, section.id));
+  return section;
+}
+function renderBlockBody(block, item, id) {
+  const body = node('div', 'block-body');
   const formatted = item.kind === 'tool-result' || !['text', 'reasoning', 'notice', 'workflow'].includes(block.kind);
-  body.append(preview(block.text, `${section.id}-preview`, formatted,
+  body.append(preview(block.text, `${id}-preview`, formatted,
     !['reasoning', 'shell', 'notice', 'workflow', 'image'].includes(block.kind)));
   if (block.image) {
     const image = node('img', 'item-attachment');
@@ -216,7 +237,7 @@ function renderBlock(block, item, index) {
   if (block.callId) body.append(node('p', 'block-call-id', `Call ${block.callId}`));
   if (block.relatedItemId) related(body, block.relatedItemId, 'View Recorded Result');
   else if (block.kind === 'tool-call') body.append(node('p', 'text-body-secondary small mb-0', 'No matching result in this saved snapshot.'));
-  return section;
+  return body;
 }
 function renderItem(item) {
   const prominent = isProminent(item);
@@ -242,14 +263,18 @@ function renderItem(item) {
   const time = node('time', 'item-time', new Date(item.at).toLocaleTimeString());
   time.dateTime = item.at; time.title = date(item.at);
   heading.append(identity, time);
-  const body = node('div', 'record-body');
-  if (prominent) article.append(heading, body);
+  if (prominent) article.append(heading, renderRecordBody(item));
   else {
     heading.append(node('span', 'record-teaser', itemSummary(item)));
-    const details = supportDisclosure(heading, body);
+    const details = supportDisclosure(heading, () => renderRecordBody(item));
     details.classList.add('record-disclosure');
+    recordDisclosures.set(item.id, details);
     article.append(details);
   }
+  return article;
+}
+function renderRecordBody(item) {
+  const body = node('div', 'record-body');
   const count = item.blocks.filter(block => block.contentIndex !== undefined).length;
   const description = item.source.annotation ? 'Workflow annotation · not a Pi message'
     : item.kind === 'user' ? 'User-role input · may be controller-generated'
@@ -263,18 +288,15 @@ function renderItem(item) {
   else if (item.kind === 'tool-result') body.append(node('p', 'text-body-secondary small', 'No matching call on this saved session branch.'));
   const footer = node('footer', 'record-footer');
   footer.append(node('p', 'record-description', description));
-  const payload = node('details', 'json-payload');
-  payload.append(node('summary', '', 'JSON Payload'));
-  payload.append(node('p', 'item-source', `${item.source.path}${item.source.line ? `:${item.source.line}` : ''} · Journal #${item.source.sequence}${item.source.entryId ? ` · Entry ${item.source.entryId}` : ''}`));
-  payload.addEventListener('toggle', () => {
-    if (payload.open && !payload.querySelector('pre')) {
-      // Exact parsed source record, pretty-printed as text. No filtering, HTML,
-      // signature decoding, or duplicate per-block payloads. Build only on demand.
-      payload.append(code(item.payload));
-    }
-  });
+  const payload = disclosure('JSON Payload', () => {
+    const content = document.createDocumentFragment();
+    content.append(node('p', 'item-source', `${item.source.path}${item.source.line ? `:${item.source.line}` : ''} · Journal #${item.source.sequence}${item.source.entryId ? ` · Entry ${item.source.entryId}` : ''}`));
+    // Exact source record; no filtering, HTML, or duplicate per-block payloads.
+    content.append(code(item.payload));
+    return content;
+  }, 'json-payload');
   footer.append(payload); body.append(footer);
-  return article;
+  return body;
 }
 function appendGroup(group) {
   let target = groups.get(group.id);
@@ -313,46 +335,39 @@ function appendGroup(group) {
   }
   for (const item of group.items) target.append(renderItem(item));
 }
-async function loadPage() {
-  if (loading || nextOffset === null) return;
-  loading = true; more.disabled = true;
-  loadStatus.hidden = false; loadStatus.textContent = 'Loading saved activity…';
+async function loadSnapshot() {
+  timeline.setAttribute('aria-busy', 'true');
   try {
-    const query = new URLSearchParams({ offset: String(nextOffset), limit: '100' });
-    if (snapshot) query.set('revision', snapshot);
-    const response = await fetch(`/api/jobs/${encodeURIComponent(runId)}?${query}`);
+    // Exactly one snapshot request per visit: no paging, polling, or detail fetches.
+    const response = await fetch(`/api/jobs/${encodeURIComponent(runId)}/snapshot`);
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || 'Saved job unavailable.');
     if (data.schemaVersion !== 2) throw new Error('The server is using an older timeline format. Restart it before reloading.');
-    if (!snapshot) { renderHeader(data); snapshot = data.revision; }
-    const hadHashTarget = !!document.getElementById(location.hash.slice(1));
-    for (const group of data.groups) appendGroup(group);
-    for (const { link, unavailable, target } of pendingLinks) {
-      const loaded = !!document.getElementById(target);
-      link.hidden = !loaded; unavailable.hidden = loaded;
+    renderHeader(data);
+    for (const group of data.groups) for (const item of group.items) {
+      targetRecords.set(item.id, item.id);
+      item.blocks.forEach((_, index) => targetRecords.set(`${item.id}-block-${index}`, item.id));
     }
-    nextOffset = data.nextOffset;
+    for (const group of data.groups) appendGroup(group);
     const count = timeline.querySelectorAll('.timeline-item').length;
-    document.querySelector('#item-count').textContent = `${count} of ${data.totalItems} records / annotations loaded`;
-    technicalToggle.hidden = false;
-    if (!hadHashTarget) revealHash();
+    document.querySelector('#item-count').textContent = `${count} saved records / annotations · Complete snapshot`;
+    technicalToggle.hidden = count === 0;
+    revealHash();
     requestAnimationFrame(() => { for (const update of previewUpdates.values()) update(); });
     loadStatus.textContent = count ? '' : 'No published activity yet.';
     loadStatus.hidden = count > 0;
-    more.hidden = nextOffset === null;
   } catch (error) {
-    loadStatus.textContent = `${error.message} Reload manually to try again. Existing items remain the original snapshot.`;
-    // Never silently blend pages from different snapshots or retry uncertain reads.
-    nextOffset = null; more.hidden = true;
-  } finally { loading = false; more.disabled = false; }
+    loadStatus.textContent = `${error.message} Reload manually to try again. No automatic retry was attempted.`;
+    // Never fetch a replacement snapshot behind the reader's back.
+  } finally { timeline.setAttribute('aria-busy', 'false'); }
 }
 technicalToggle.addEventListener('click', () => {
   technicalExpanded = !technicalExpanded;
   technicalToggle.setAttribute('aria-pressed', String(technicalExpanded));
   technicalToggle.textContent = technicalExpanded ? 'Collapse Supporting Details' : 'Expand Supporting Details';
   for (const details of timeline.querySelectorAll('.support-disclosure')) {
-    details.open = technicalExpanded || details.dataset.keepOpen === 'true';
+    if (technicalExpanded || details.dataset.keepOpen === 'true') openDisclosure(details);
+    else details.open = false;
   }
 });
-more.addEventListener('click', loadPage);
-void loadPage();
+void loadSnapshot();

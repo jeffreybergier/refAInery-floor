@@ -34,36 +34,46 @@ try {
   await page.locator(`a[href="/jobs/${flow.state.runId}"]`).click();
   await page.locator('.timeline-item').first().waitFor();
   assert.match(await page.locator('#job-meta').textContent(), /Test/);
-  assert.equal(await page.locator('.timeline-item').count(), 100);
+  assert.equal(await page.locator('.timeline-item').count(), expected.totalItems);
+  assert.equal(await page.locator('#load-more').count(), 0);
+  assert.match(await page.locator('#item-count').textContent(), /Complete snapshot/);
+  const jobRequests = () => requests.filter(request => request.url().includes('/api/jobs/'));
+  assert.equal(jobRequests().length, 1, 'the entire job comes from one request');
+  assert.equal(jobRequests()[0].url(), `${origin}/api/jobs/${flow.state.runId}/snapshot`);
   const before = requests.length;
   await page.waitForTimeout(1200);
-  assert.equal(requests.length, before, 'no automatic paging, polling or refresh');
+  assert.equal(requests.length, before, 'no paging, polling or refresh');
   assert.equal(await page.locator('#agent-roster .roster-entry').count(), 7);
   assert.equal(new Set(await page.locator('#agent-roster .agent-number').allTextContents()).size, 7);
-  assert(await page.locator('#agent-roster .roster-link[aria-disabled="true"]').count() > 0,
-    'unloaded agents never jump to absent records or trigger automatic paging');
+  assert.equal(await page.locator('#agent-roster .roster-link[aria-disabled="true"]').count(), 0,
+    'all published agent activity is immediately navigable');
   assert.match(await page.locator('#job-stats').textContent(), /7Agent instances/);
   assert(await page.locator('.item-user.message-card').first().isVisible(), 'harness inputs are prominent');
   assert(await page.locator('.compact-record .record-disclosure:not([open])').count() > 0);
   assert.equal(await page.locator('.compact-record .record-disclosure[open]').count(), 0);
+  assert.equal(await page.locator('.compact-record .record-body').count(), 0,
+    'collapsed records have no hidden preview/table/image/payload DOM');
+  assert.equal(await page.locator('.message-card .support-disclosure:not([open]) .block-body').count(), 0,
+    'mixed-message reasoning and tool bodies are also deferred');
+  assert.equal(await page.locator('#agent-tree pre, .item-source, .json-payload pre').count(), 0,
+    'frozen instructions and source provenance are lazy too');
+  assert(await page.locator('.item-error .block-body').count() > 0, 'errors build their visible diagnostics immediately');
   const compact = page.locator('.compact-record').first();
-  assert.equal(await compact.locator('.record-body').isVisible(), false);
+  assert.equal(await compact.locator('.record-body').count(), 0);
   await compact.locator(':scope > details > summary').focus(); await page.keyboard.press('Enter');
+  await compact.locator('.record-body').waitFor();
+  const compactElements = await compact.locator('*').count();
   assert(await compact.locator('.record-body').isVisible(), 'supporting records are keyboard-expandable');
   await page.keyboard.press('Enter');
   assert.equal(await compact.locator('.record-body').isVisible(), false);
+  await page.keyboard.press('Enter');
+  assert.equal(await compact.locator('.record-body').count(), 1);
+  assert.equal(await compact.locator('*').count(), compactElements, 'reopening reuses the built content');
+  await page.keyboard.press('Enter');
   assert.equal(requests.length, before, 'disclosures are local, not storage reads');
-  while (await page.locator('#load-more').isVisible()) {
-    const response = page.waitForResponse(response => response.url().includes('/api/jobs/'));
-    await page.locator('#load-more').click(); await response;
-    await page.waitForFunction(() => !document.querySelector('#load-more').disabled);
-  }
   const count = await page.locator('.timeline-item').count();
   assert.equal(count, expected.totalItems);
   assert.equal(new Set(await page.locator('.timeline-item').evaluateAll(items => items.map(i => i.id))).size, count);
-  const kinds = new Set(await page.locator('.timeline-item, .record-block').evaluateAll(items => items.map(i => i.dataset.kind)));
-  for (const kind of ['user', 'system', 'developer', 'agent', 'reasoning', 'tool-call', 'tool-result', 'nested-tool',
-    'image', 'shell', 'extension', 'notice', 'unknown', 'usage', 'context', 'session', 'handoff', 'return', 'rollover', 'lifecycle']) assert(kinds.has(kind), kind);
   assert.notEqual(await page.locator('.group-a').first().evaluate(e => getComputedStyle(e).backgroundColor),
     await page.locator('.group-b').first().evaluate(e => getComputedStyle(e).backgroundColor));
   assert.equal(await page.locator('#timeline .depth-1').first().evaluate(e => getComputedStyle(e).marginLeft), '16px');
@@ -101,18 +111,36 @@ try {
   assert(page.url().endsWith(`#${expectedMixed.id}-block-3`));
   assert(await linkedCall.locator('.block-body').isVisible());
 
-  // Bulk expansion is local and does not open source payloads. Newly loaded
-  // records use the same mode; collapsing retains attention-worthy diagnostics.
+  // A result link can construct a tool-only call record whose block does not yet
+  // exist in the DOM. It reveals only the target, not every supporting record.
+  const toolOnly = expected.groups.flatMap(group => group.items).find(item =>
+    item.blocks.length === 1 && item.blocks[0].callId === 'session-local-call');
+  const toolOnlyResult = page.locator(`#${toolOnly.blocks[0].relatedItemId}`);
+  const toolOnlyCall = page.locator(`#${toolOnly.id}`);
+  assert.equal(await toolOnlyCall.locator('.record-body').count(), 0);
+  await toolOnlyResult.locator(':scope > details > summary').click();
+  await toolOnlyResult.locator('.record-body > .related-item').click();
+  assert(await toolOnlyCall.locator('.record-body').isVisible());
+  assert(page.url().endsWith(`#${toolOnly.id}-block-0`));
+  assert(await page.locator('.compact-record:not(:has(.record-body))').count() > 0);
+
+  // Bulk expansion builds all supporting details locally, but not JSON payloads.
+  // Collapse preserves attention-worthy diagnostics and reuses already-built DOM.
   const localRequests = requests.length;
   await page.locator('#technical-toggle').click();
   assert.equal(await page.locator('#technical-toggle').getAttribute('aria-pressed'), 'true');
   assert.equal(await page.locator('.support-disclosure:not([open])').count(), 0);
   assert.equal(await page.locator('.json-payload[open]').count(), 0);
+  const expandedElements = await page.locator('#timeline *').count();
   await page.locator('#technical-toggle').click();
   assert.equal(await page.locator('.support-disclosure[open]:not([data-keep-open])').count(), 0);
   assert(await page.locator('.item-error.message-card').count() >= 3);
   assert.equal(requests.length, localRequests);
   await page.locator('#technical-toggle').click();
+  assert.equal(await page.locator('#timeline *').count(), expandedElements);
+  const kinds = new Set(await page.locator('.timeline-item, .record-block').evaluateAll(items => items.map(i => i.dataset.kind)));
+  for (const kind of ['user', 'system', 'developer', 'agent', 'reasoning', 'tool-call', 'tool-result', 'nested-tool',
+    'image', 'shell', 'extension', 'notice', 'unknown', 'usage', 'context', 'session', 'handoff', 'return', 'rollover', 'lifecycle']) assert(kinds.has(kind), kind);
 
   // The assistant record is one card, with ordered, labeled native content blocks.
   assert.equal(await mixed.locator('.json-payload').count(), 1);
@@ -310,6 +338,11 @@ try {
   assert((await page.locator('.item-attachment').evaluateAll(images => images.map(i => i.src))).every(src => src.startsWith('data:image/png;base64,')));
   await page.locator('#agent-directory > summary').click();
   assert.equal(await page.locator('.agent-directory-row').count(), 7);
+  assert.equal(await page.locator('#agent-tree pre').count(), 0);
+  await page.locator('.agent-directory-row details > summary').first().click();
+  await page.locator('#agent-tree pre').waitFor();
+  assert.equal(await page.locator('#agent-tree pre').count(), 1);
+  assert.equal(await page.locator('#agent-tree pre').textContent(), expected.agents[0].instructions);
   await page.locator('#agent-directory > summary').click();
   await page.setViewportSize({ width: 375, height: 1000 });
   await responsive.locator('.preview-toggle').waitFor({ state: 'visible' });
@@ -333,57 +366,58 @@ try {
     return !host.style.height && host.clientHeight >= element.clientHeight;
   }), 'tables grow with the page instead of using fixed-height editor viewports');
 
-  // A direct fragment opens a collapsed result, without opening its JSON payload.
-  await page.goto(`${origin}/jobs/${flow.state.runId}#${expectedMixed.blocks[3].relatedItemId}`);
-  await page.reload(); // A fragment-only navigation otherwise keeps the old DOM.
-  await page.locator('.timeline-item').first().waitFor();
-  assert.equal(await page.locator('.timeline-item').count(), 100);
-  assert(await firstResult.locator('.record-body').isVisible());
-  assert.equal(await page.locator('.json-payload[open]').count(), 0);
-  await page.locator('#technical-toggle').click();
-  const pageResponse = page.waitForResponse(response => response.url().includes('/api/jobs/'));
-  await page.locator('#load-more').click(); await pageResponse;
-  await page.waitForFunction(() => !document.querySelector('#load-more').disabled);
-  assert(await page.locator('.timeline-item').count() > 100);
-  assert.equal(await page.locator('.support-disclosure:not([open])').count(), 0,
-    'manual paging inherits the expanded-details mode');
-
-  // A fragment on an unloaded page never fetches automatically; it is revealed
-  // once explicit paging reaches it, and subsequent pages do not jump backwards.
-  const lateResult = expected.groups.flatMap(group => group.items).slice(100).find(item => item.kind === 'tool-result');
+  // Fresh fragment navigation reaches records beyond the old first page, and
+  // even blocks inside unbuilt compact records, using just one snapshot request.
+  const lateResult = expected.groups.flatMap(group => group.items).slice(100).find(item => item.kind === 'tool-result' && !item.isError);
   assert(lateResult);
-  await page.goto(`${origin}/jobs/${flow.state.runId}#${lateResult.id}`);
-  await page.reload(); await page.locator('.timeline-item').first().waitFor();
-  assert.equal(await page.locator(`#${lateResult.id}`).count(), 0);
-  const lateRequests = requests.length;
-  await page.waitForTimeout(300);
-  assert.equal(requests.length, lateRequests);
-  while (!await page.locator(`#${lateResult.id}`).count()) {
-    await page.locator('#load-more').click();
-    await page.waitForFunction(() => !document.querySelector('#load-more').disabled);
+  for (const target of [lateResult.id, `${toolOnly.id}-block-0`, `${expectedMixed.id}-block-3`]) {
+    const fresh = await browser.newPage();
+    let reads = 0;
+    fresh.on('request', request => { if (request.url().includes('/api/jobs/')) reads++; });
+    await fresh.goto(`${origin}/jobs/${flow.state.runId}#${target}`);
+    await fresh.locator('.timeline-item').first().waitFor();
+    assert.equal(await fresh.locator('.timeline-item').count(), expected.totalItems);
+    assert(await fresh.locator(`#${target}`).isVisible());
+    assert.equal(await fresh.locator('.json-payload[open], .json-payload pre').count(), 0);
+    assert.equal(await fresh.locator('.compact-record .record-body').count(), target.startsWith(expectedMixed.id) ? 0 : 1);
+    assert.equal(reads, 1);
+    await fresh.close();
   }
-  assert(await page.locator(`#${lateResult.id} .record-body`).isVisible());
-  assert.equal(await page.locator('.json-payload[open]').count(), 0);
 
-  // Refresh reads storage only; changed revisions cannot be mixed into later pages.
+  // A later storage checkpoint cannot change details expanded from this page's
+  // captured data. Only an explicit reload requests another complete snapshot.
+  const savedNote = await page.locator('#snapshot-note').textContent();
+  const oldReads = jobRequests().length;
+  await flow.save();
+  await page.locator('#technical-toggle').click();
+  await page.locator('#technical-toggle').click();
+  await page.waitForTimeout(350);
+  assert.equal(await page.locator('#snapshot-note').textContent(), savedNote);
+  assert.equal(jobRequests().length, oldReads);
+  await page.evaluate(() => history.replaceState(null, '', location.pathname));
+  const nextSnapshot = page.waitForResponse(response => response.url().endsWith('/snapshot'));
   await page.reload(); await page.locator('.timeline-item').first().waitFor();
-  await flow.save(); await page.locator('#load-more').click();
-  await page.waitForFunction(() => document.querySelector('#load-status').textContent.includes('Saved progress changed'));
-  assert.equal(await page.locator('.timeline-item').count(), 100);
-  assert.equal(await page.locator('#load-more').isVisible(), false);
+  assert.notEqual((await (await nextSnapshot).json()).revision, expected.revision);
+  assert.equal(jobRequests().length, oldReads + 1);
+  assert.equal(await page.locator('.timeline-item').count(), expected.totalItems);
+  assert.equal(await page.locator('.compact-record .record-body').count(), 0, 'reload starts with deferred details again');
   await page.goto(`${origin}/jobs/${interrupted.flow.state.runId}`);
   await page.locator('.timeline-item').first().waitFor();
   assert.match(await page.locator('#job-status').textContent(), /Archived.*Interrupted/);
+  await page.locator('#technical-toggle').click();
   assert.match(await page.locator('#timeline').textContent(), /No matching result in this saved snapshot/);
   await page.goto(`${origin}/jobs/run-missing`);
   await page.waitForFunction(() => document.querySelector('#load-status').textContent.includes('unavailable'));
   assert.equal(await page.locator('.timeline-item').count(), 0);
+  const failedReads = jobRequests().length;
+  await page.waitForTimeout(350);
+  assert.equal(jobRequests().length, failedReads, 'unavailable snapshots never retry automatically');
   const noJS = await browser.newPage({ javaScriptEnabled: false });
   await noJS.goto(`${origin}/jobs/${flow.state.runId}`);
   assert.match(await noJS.locator('noscript').textContent(), /never executes a job/);
   await noJS.close();
   assert.deepEqual(errors, []);
-  console.log('Timeline browser passed: message-first hierarchy, agent roster, keyboard disclosures and deep links, atomic records, inline tables, safe content/CSP, exact payloads, mobile layout and manual paging.');
+  console.log('Timeline browser passed: one complete snapshot, lazy record/block/instruction bodies, local bulk expansion, deep-link materialization, atomic records, exact payloads, safe content/CSP, mobile layout and no polling or detail fetches.');
 } finally {
   await browser?.close();
   if (server) await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });

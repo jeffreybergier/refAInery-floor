@@ -36,7 +36,7 @@
       <div class="job-workspace">
         <aside class="agent-sidebar" aria-labelledby="agents-heading" hidden>
           <div class="sidebar-heading"><h2 id="agents-heading">Agents in this run</h2><span id="agent-count"></span></div>
-          <p class="sidebar-note">Each number is a distinct instance. Select an agent to jump to its loaded activity.</p>
+          <p class="sidebar-note">Each number is a distinct instance. Select an agent to jump to its saved activity.</p>
           <nav aria-label="Agent activity"><ol id="agent-roster" class="agent-roster"></ol></nav>
           <details id="agent-directory" class="agent-directory" hidden>
             <summary>Agents and Frozen Instructions</summary>
@@ -52,7 +52,6 @@
           <p class="timeline-explainer">Messages first. Tools, reasoning and setup are tucked into expandable rows. Nothing is omitted; the original order is preserved.</p>
           <p id="load-status" role="status" class="text-body-secondary">Loading saved activity…</p>
           <div id="timeline"></div>
-          <button id="load-more" class="btn btn-outline-secondary mt-4" type="button" hidden>Load More Saved Records</button>
           <details class="mt-4" id="session-downloads" hidden><summary>Source JSONL Downloads</summary><ul id="session-links" class="mt-3"></ul></details>
         </section>
       </div>

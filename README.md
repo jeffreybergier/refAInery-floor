@@ -308,12 +308,16 @@ expansion. The job page puts agent speech and harness/input messages first, with
 compact expandable rows for tools, results, reasoning and setup. Errors remain
 prominent. A numbered agent roster and sticky task headers make each instance,
 assignment, parent and resumed conversation explicit, including repeated agent
-definitions. The roster jumps only to loaded activity; it never auto-pages.
+definitions. All published activity is available immediately from one complete
+saved snapshot; there is no Load More button or background paging.
 Published native JSONL records retain the workflow journal's causal order, with
 indented groups and explicit handoffs/returns and context rollover. Each native
 record stays intact: assistant text, reasoning and tool calls remain ordered
-sub-blocks; tool results remain separate records. Expand Supporting Details opens
-technical disclosures locally without opening payloads or refreshing storage.
+sub-blocks; tool results remain separate records. Collapsed records and supporting
+blocks build their previews, tables and images only when opened. Frozen instructions
+and source payloads are also built on demand. Reopening reuses the same content.
+Expand Supporting Details builds technical disclosures locally without opening
+payloads or refreshing storage; links can reveal an unbuilt call/result directly.
 Plain text has five-line/1,600-character previews. Structured JSON uses simple
 read-only HTML tables, initially showing five items/fields per collection. CSS
 caps collapsed samples at the smaller of 240px or 30% of viewport height, without
@@ -327,9 +331,12 @@ Browser checks generate comprehensive synthetic timeline examples in disposable
 storage, including nested execution and archived interruptions. They never seed
 shared history or make model calls.
 
-Each page loads a storage snapshot on each visit. Job timelines offer manual,
-revision-pinned paging for longer histories. There is no polling, automatic
-refresh or automatic navigation after submission: manually reload to see updates.
+Each page loads a storage snapshot on each visit. Job timelines fetch all saved
+records in one request, avoiding repeated reconstruction of the same history.
+Lazy detail rendering reduces initial DOM work, not the amount of saved data kept
+in memory. The bounded, revision-pinned paging API remains available to other
+consumers. There is no polling, automatic refresh or automatic navigation after
+submission: manually reload to see updates.
 Submission returns success only after initial request/run checkpoints are durable.
 Only one request runs at a time; the existing writer lock and recovery checks also
 prevent concurrent CLI execution. Requests are not queued or retried automatically.
