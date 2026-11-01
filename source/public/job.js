@@ -375,7 +375,7 @@ function renderItem(item) {
   const title = batch ? `${toolCalls(item).length} Tool Calls · One Saved Record`
     : item.kind === 'agent' ? item.blocks.some(block => block.kind === 'text' && block.text.trim()) ? 'Agent Message'
       : item.blocks.some(block => block.kind === 'reasoning') ? 'Reasoning' : item.title
-    : item.kind === 'user' ? 'Harness Input'
+    : item.kind === 'user' ? 'Harness Message'
     : item.kind === 'system' ? 'System Instructions' : item.title;
   identity.append(node('h4', 'item-title', `${title}${item.isError ? ' · Needs Attention' : ''}`));
   const time = node('time', 'item-time', new Date(item.at).toLocaleTimeString());

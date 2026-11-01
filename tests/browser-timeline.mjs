@@ -96,7 +96,7 @@ try {
   assert.equal(await page.locator('.timeline-item:not(.workflow-annotation) .item-actor').count(), 0,
     'agent ownership comes from the section, not repeated sender labels');
   assert.equal(await mixed.locator('.item-title').textContent(), 'Agent Message');
-  assert.equal(await page.locator('.item-user .item-title').first().textContent(), 'Harness Input');
+  assert.equal(await page.locator('.item-user .item-title').first().textContent(), 'Harness Message');
   assert(await deep.getAttribute('aria-labelledby'), 'sections expose their agent identity to assistive technology');
   assert.equal(await page.locator('.item-error.compact-record').count(), 0, 'errors never collapse out of sight');
   assert.equal(await page.locator('#agent-roster .roster-link[aria-disabled]').count(), 0);
