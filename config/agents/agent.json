@@ -4,10 +4,10 @@
   "instructions": "",
   "availableTools": [
     "get_goal",
+    "get_task",
     "update_goal",
     "spawn_agent",
     "context_get",
-    "get_task",
     "agent_type_list",
     "read",
     "write",

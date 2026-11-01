@@ -21,7 +21,7 @@ export interface InheritedAgentDefinition extends AgentFields {
   sources: { reference: string; sha256: string }[];
 }
 export type AgentDefinition = LegacyAgentDefinition | InheritedAgentDefinition;
-export const agentTools = ["get_goal", "update_goal", "spawn_agent", "context_get", "task_get", "agent_type_list",
+export const agentTools = ["get_goal", "update_goal", "spawn_agent", "context_get", "get_task", "agent_type_list",
   "read", "write", "edit", "bash", "skill_list", "skill_read", "web_search", "web_fetch"];
 export interface AgentConfiguration {
   schemaVersion: 2 | 3; rootAgent: string; agents: AgentDefinition[];

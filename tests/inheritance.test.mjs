@@ -125,13 +125,13 @@ test('SUPER injection order is frozen and executes without granting the inherite
   await save('template', { schemaVersion: 3, id: 'template', extends: 'builtin:agent',
     prompts: { firstReply: { text: 'Parent seed', tools: ['get_goal', 'get_goal'] } } });
   definitions.root.extends = 'config:template';
-  definitions.root.prompts = { firstReply: { text: '{{ SUPER }}\nChild seed', tools: ['task_get', '{{ SUPER }}', 'agent_type_list'] } };
+  definitions.root.prompts = { firstReply: { text: '{{ SUPER }}\nChild seed', tools: ['get_task', '{{ SUPER }}', 'agent_type_list'] } };
   await save('root');
   const contexts = capture(t);
   const { run: saved } = await run(options);
-  assert.deepEqual(injected(contexts[0].messages).map(message => message.toolName), ['task_get', 'get_goal', 'get_goal', 'agent_type_list']);
+  assert.deepEqual(injected(contexts[0].messages).map(message => message.toolName), ['get_task', 'get_goal', 'get_goal', 'agent_type_list']);
   assert(contexts[0].messages.some(message => message.role === 'assistant' && plain(message) === 'Parent seed\nChild seed'));
-  assert.deepEqual(saved.state.configuration.agents[0].prompts.firstReply.tools, ['task_get', 'get_goal', 'get_goal', 'agent_type_list']);
+  assert.deepEqual(saved.state.configuration.agents[0].prompts.firstReply.tools, ['get_task', 'get_goal', 'get_goal', 'agent_type_list']);
   assert(!saved.state.configuration.agents[0].availableTools.includes('get_goal'));
   await rm(join(config, 'agents/template.json'));
   assert.equal(saved.state.configuration.agents[0].prompts.firstReply.text, 'Parent seed\nChild seed');

@@ -17,9 +17,9 @@ for (const field of ["availableTools", "allowedAgents", "allowedSkills"]) {
   // SUPER is authoring syntax, never a permission in frozen definitions.
   resolvedDefinition.properties[field].items = resolvedDefinition.properties[field].items.anyOf[0];
 }
-// Accept the former getter name only when reading frozen run history.
+// Accept former getter names only when reading frozen run history.
 // New configuration uses the authoring schema and current tool registry.
-resolvedDefinition.properties.availableTools.items.enum.push("assignment_get");
+resolvedDefinition.properties.availableTools.items.enum.push("assignment_get", "task_get");
 resolvedDefinition.required = ["schemaVersion", "id", "name", "instructions", "availableTools", "allowedAgents", "allowedSkills", "prompts", "sources"];
 resolvedDefinition.properties.prompts.required = Object.keys(resolvedDefinition.properties.prompts.properties);
 resolvedDefinition.$defs.message.required = ["text", "tools"];

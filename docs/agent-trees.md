@@ -79,7 +79,7 @@ A root is only a scheduling position. Tool grants do not depend on tree depth.
 The backend checks the active instance/session and its configured permissions,
 not whether it is the initial caller. V2 execution retains its legacy root rules.
 
-Both v3 specializations explicitly inject `get_goal`, `task_get`, and
+Both v3 specializations explicitly inject `get_goal`, `get_task`, and
 `agent_type_list` through `firstReply.tools`. These return the original goal,
 `{task}` for the current assignment, and the frozen allowed agent IDs/names.
 They grant model access to `agent_type_list`; explicit permission overrides must

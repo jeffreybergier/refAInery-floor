@@ -80,7 +80,7 @@ test('meta tools are explicit, argument-free, scoped to frozen grants, and injec
   const initial = contexts[0].messages;
   assert.deepEqual(initial.filter(message => message.role === 'user').map(plain), ['Only authored startup text.']);
   assert.deepEqual(contextText(initial), ['null']);
-  assert.deepEqual(JSON.parse(plain(injected(initial, 'task_get')[0])), { task: options.prompt });
+  assert.deepEqual(JSON.parse(plain(injected(initial, 'get_task')[0])), { task: options.prompt });
   assert.deepEqual(JSON.parse(plain(injected(initial, 'get_goal')[0])), { objective: options.prompt, status: 'active' });
   const available = [{ id: 'helper', name: 'Helper' }, { id: 'leaf', name: 'Leaf' }];
   assert.deepEqual(JSON.parse(plain(injected(initial, 'agent_type_list')[0])), available);
@@ -88,27 +88,29 @@ test('meta tools are explicit, argument-free, scoped to frozen grants, and injec
   assert.deepEqual(JSON.parse(plain(actualList)), available);
   const declared = initial.filter(message => message.role === 'system').flatMap(message => message.toolsAdded ?? []);
   assert(declared.some(tool => tool.name === 'agent_type_list'));
-  assert(!declared.some(tool => ['get_goal', 'task_get', 'context_get'].includes(tool.name)));
+  assert(!declared.some(tool => ['get_goal', 'get_task', 'context_get'].includes(tool.name)));
   const leaf = contexts.find(context => context.agent === 'leaf').messages;
-  assert.deepEqual(JSON.parse(plain(injected(leaf, 'task_get')[0])), { task: 'Assigned work for leaf' });
+  assert.deepEqual(JSON.parse(plain(injected(leaf, 'get_task')[0])), { task: 'Assigned work for leaf' });
   assert.deepEqual(JSON.parse(plain(injected(leaf, 'agent_type_list')[0])), []);
   assert(!leaf.filter(message => message.role === 'user').map(plain).join('').includes(options.prompt));
 });
 
-test('task_get is model-callable and old getter names remain readable only in history', async t => {
+test('get_task is model-callable and old getter names remain readable only in history', async t => {
   const { definitions, save, options, run, config } = await setup(t);
-  definitions.leaf.availableTools = ['task_get'];
+  definitions.leaf.availableTools = ['get_task'];
   await save('leaf');
-  options.scenario.responses = [spawn('coordinator', 'leaf'), call('leaf', 'task_get'),
+  options.scenario.responses = [spawn('coordinator', 'leaf'), call('leaf', 'get_task'),
     { agent: 'leaf', text: 'Leaf report' }, ...finish()];
   const { saved, messages } = await run();
-  const actual = results(messages, 'task_get').find(message => message.details?.source !== 'harness-injection');
+  const actual = results(messages, 'get_task').find(message => message.details?.source !== 'harness-injection');
   assert.deepEqual(JSON.parse(plain(actual)), { task: 'Assigned work for leaf' });
-  const historical = JSON.parse(JSON.stringify(saved.state).replaceAll('task_get', 'assignment_get'));
-  validateAgentCheckpoint(historical);
-  definitions.leaf.availableTools = ['assignment_get'];
-  await save('leaf');
-  await assert.rejects(async () => loadAgentConfiguration(config));
+  for (const retired of ['assignment_get', 'task_get']) {
+    const historical = JSON.parse(JSON.stringify(saved.state).replaceAll('get_task', retired));
+    validateAgentCheckpoint(historical);
+    definitions.leaf.availableTools = [retired];
+    await save('leaf');
+    await assert.rejects(async () => loadAgentConfiguration(config));
+  }
 });
 
 test('one latest response handles nested returns, siblings, repeated reads and final-answer reminders', async t => {
@@ -149,7 +151,7 @@ test('context_get returns the same handover after rollover; firstReply seeds do 
   assert.equal(contextText(contexts[4].messages).at(-1), 'Saved continuation: verify the remaining work.');
   assert.equal(contextText(contexts[5].messages).at(-1), 'Completed helper task.');
   assert.deepEqual(recorded, ['Saved continuation: verify the remaining work.', 'Completed helper task.', 'Final verified result.']);
-  assert.equal(injected(contexts[3].messages, 'task_get').length, 1);
+  assert.equal(injected(contexts[3].messages, 'get_task').length, 1);
   assert(!contexts[3].messages.filter(message => message.role === 'user').some(message => plain(message).includes('Saved continuation:')));
 });
 

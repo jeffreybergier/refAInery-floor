@@ -121,12 +121,12 @@ Each prompt is `{ "text": "...", "tools": ["get_goal"] }`. Message names are
 permissions, including at context limits. Boot/intake validate that the tool has
 an executor and accepts `{}`; there is no additional approval list. Paired calls
 and actual results are saved as harness injections. No task/context JSON is
-silently appended. Both specialized templates inject `get_goal`, `task_get`,
+silently appended. Both specialized templates inject `get_goal`, `get_task`,
 and `agent_type_list` in `firstReply`, and `context_get` in `contextResume` and
 `spawnFinished`. The empty base seeds nothing. Overridden lists replace these
 injections unless they include `{{ SUPER }}`.
 
-`task_get` returns only the current task. `agent_type_list` lists the caller's
+`get_task` returns only the current task. `agent_type_list` lists the caller's
 allowed agent IDs/names from frozen config. `context_get` returns the latest
 successful model final-response text in the request, or null before any response;
 reads do not clear it. It is one request-local latest-value slot, not an inbox or
