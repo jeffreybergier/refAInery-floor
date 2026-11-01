@@ -2,7 +2,22 @@
   "schemaVersion": 3,
   "id": "agent",
   "instructions": "",
-  "availableTools": [],
+  "availableTools": [
+    "get_goal",
+    "update_goal",
+    "spawn_agent",
+    "context_get",
+    "get_task",
+    "agent_type_list",
+    "read",
+    "write",
+    "edit",
+    "bash",
+    "skill_list",
+    "skill_read",
+    "web_search",
+    "web_fetch"
+  ],
   "allowedAgents": [],
   "allowedSkills": [],
   "prompts": {
