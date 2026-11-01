@@ -1,5 +1,9 @@
 # Supervised Pi workflow
 
+> Historical commands and environment layout below are retired. Use the
+> [current README](../README.md) and [shared layout](shared-layout.md).
+> There is no interactive `test run` or `test reset` action now.
+
 Historical milestone design. Tool protocol v11 removes `update_plan`, plan
 bookkeeping and plan prompt markers from both execution paths. The descriptions
 of plans below document older runs only. See `docs/agent-trees.md` for current

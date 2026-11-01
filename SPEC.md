@@ -15,27 +15,18 @@ It is not a roadmap for a larger agent platform.
 
 ## 0. Current environment contract
 
-All application, Pi, tool, automated-test and browser execution runs in Docker.
-`refinery.py test|prod` is the host launcher, not a host Node implementation.
-Each environment reads the corresponding `test/` or `prod/` directory in both
-sibling repositories. There are no ordinary config/storage-root overrides or
-backend-enable switches. Test uses real Pi with its faux provider, scripted
-text/tool calls and a local catalog; no 1Password or OpenRouter calls. Production
-uses OpenRouter; only explicit execution retrieves the API key from 1Password.
-Model selection lives in the selected config directory's `model.json`.
+See [shared layout and migration](docs/shared-layout.md) and the [README](README.md).
+All application, Pi, tool, automated-test and browser execution runs in one Docker
+Compose app service. `refinery.py test|prod` selects execution permission, never
+a different dataset. Both modes read sibling `config/` and `storage/` repositories;
+request workspaces live in sibling `workspace/`, outside the storage repository.
 
-Both environments use the same workflow/storage schemas and saved-record reader.
-The dashboard's `/v2` route redirects to `/v1`. Historical UI fixtures described
-below are retained only for regression checks; V1 fixtures moved into
-`refAInery-storage/test/legacy/v1/`. Executable extensions and their tests moved
-from configuration into the app's `source/extensions/` and `tests/`.
-
-Use `python3 refinery.py test build`, `test run`, `test serve`, `test check`, and
-`test reset`; use `prod run --prompt-file request.md` for paid execution and
-`prod serve` for viewing. Generated check records are disposable and separate
-from interactive test runs. Existing worker isolation and workflow limits remain;
-no additional environment enforcement was introduced. Existing scratch artifacts
-under `build/` are preserved, not another supported environment.
+Test startup is viewer-only, with no credentials, registry refresh, or execution.
+Only explicit production execution retrieves keys. Offline scripted checks use
+application-owned fixtures and disposable `/tmp` storage. Shared-data `test run`,
+`reset`, and `seed-demo` actions are no longer supported. Old interactive test data
+and storage design fixtures were deleted with operator approval; references to
+those files and old environments below are historical, not current instructions.
 
 This section and README supersede the historical preview setup below.
 

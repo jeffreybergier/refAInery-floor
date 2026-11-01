@@ -18,14 +18,19 @@ services:
       - type: volume
         target: /app/node_modules
       - type: bind
-        source: ../refAInery-config
+        source: ../config
         target: /config-repo
         read_only: true
         bind:
           create_host_path: false
       - type: bind
-        source: ../refAInery-storage
+        source: ../storage
         target: /storage-repo
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ../workspace
+        target: /workspace
         bind:
           create_host_path: false
       - type: bind

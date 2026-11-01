@@ -8,9 +8,10 @@ storage as a trust boundary to strengthen later if needed.
 ## Non-negotiable direction
 
 - Run the server, controller, Pi sessions, Node/npm, tests, and Altivec toolchain
-  in the same development container for each environment. `run` executes inside
-  the existing Compose app service. Test and production use separate services
-  via separate Compose projects, not nested worker containers.
+  in one development container. `run` executes inside the existing Compose app
+  service. There is one Compose project, `refainery`, and one shared config,
+  storage, and workspace layout. Test/prod select permission, not datasets.
+  Test startup is viewer-only; offline checks use disposable fixtures.
 - Use Pi's built-in `read`, `write`, `edit`, and `bash` tools directly. Do not
   replace their execution operations, proxy individual tools through Docker,
   translate paths to another container, or invent filesystem/tool sandboxes.
@@ -34,6 +35,7 @@ storage as a trust boundary to strengthen later if needed.
 
 - Core checkout: `/app`, read-only.
 - Entire config repository: `/config-repo`, read-only.
+- Request workspaces: `/workspace`, read/write, outside the storage repository.
 - Entire storage repository: `/storage-repo`, read/write. Agents can modify or
   delete storage, including run records and Git history. This is an accepted
   limitation, not a security guarantee; checkpoints are not an external backup.
@@ -57,10 +59,17 @@ Start with README.md, Dockerfile, compose.yaml, and refinery.py. Use:
 ```sh
 python3 refinery.py test build
 python3 refinery.py test check
-python3 refinery.py test run
 python3 refinery.py test serve
 python3 refinery.py test stop
 ```
+
+Run these commands from the inner `refAInery/` application checkout. Its sibling
+folders are `config/`, `storage/`, and `workspace/`; no active test/prod subfolders.
+Test mode never dispatches, archives, refreshes the registry, or receives keys.
+There is no shared-data reset/demo command. Offline scenarios live under
+`tests/fixtures/config/` and checks use temporary storage under `/tmp`.
+Switching execution modes recreates the same service and clears authorization;
+stop active work deliberately before switching. Do not run both old projects.
 
 Preserve frozen configuration, native Pi sessions, workflow checkpoints, scoped
 local Git publication, and historical run readability during refactors. Keep

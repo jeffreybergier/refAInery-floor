@@ -13,7 +13,7 @@ let prompt = '';
 process.stdin.setEncoding('utf8');
 for await (const chunk of process.stdin) prompt += chunk;
 try {
-  const config = '/config-repo/test';
+  const config = '/app/tests/fixtures/config';
   const model = await modelConfiguration(config);
   const scenario = await loadScenario(config, 'happy-path');
   const { values } = parseArgs({ options: {

@@ -7,9 +7,11 @@ export function environment(): Environment {
   if (mode !== "test" && mode !== "prod") throw new Error("Unknown environment");
   return mode;
 }
-export const configRoot = `/config-repo/${environment()}`;
+// Execution mode controls permission, never the data location.
+export const configRoot = "/config-repo";
 export const storageRepositoryRoot = "/storage-repo";
-export const storageRoot = `${storageRepositoryRoot}/${environment()}`;
+export const storageRoot = storageRepositoryRoot;
+export const workspaceRoot = "/workspace";
 
 export interface ModelConfiguration extends ModelLimits {
   provider: "openrouter" | "faux";

@@ -1,0 +1,7 @@
+{
+  "provider": "faux",
+  "model": "scripted-workflow",
+  "contextWindow": 250000,
+  "compactionReserveTokens": 16384,
+  "registry": "catalog.json"
+}

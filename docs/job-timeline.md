@@ -164,14 +164,10 @@ repairs files, clears locks or dispatches work.
 
 ## Offline visual fixtures
 
-```sh
-python3 refinery.py test seed-demo
-```
-
-This explicit, test-only command adds two saved jobs without clearing existing
-test data or contacting any model/provider. Re-running it reuses matching demos;
-it does not replace or repair them. Nothing seeds at server startup. The normal
-writer lock excludes active execution while demo records are being created.
+`python3 refinery.py test check` creates these examples only in disposable
+browser-test storage. There is no interactive `seed-demo` command: test mode
+reads shared real history, so synthetic jobs must not be added there. Nothing
+seeds at server startup and no fixture makes model calls.
 
 - **Structured JSON Showcase — Synthetic Offline Data**: seven instances, repeated
   definitions, depth five, parent resumption, context rollover, all item styles,

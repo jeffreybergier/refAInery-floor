@@ -4,24 +4,25 @@ A personal AI workshop with config-defined agents, sequential nested delegation,
 durable workflow checkpoints, and native Pi conversations. Submit requests from
 the web form or CLI, and review saved request history below the form.
 
-## One development container per environment
+## One development container and shared data
 
-Keep these repositories beside each other:
+The outer directory is an organizational folder, not another Git repository:
 
 ```text
-Vibing/
-  refAInery/          # Application, extensions, Docker setup, tests
-  refAInery-config/
-    test/            # Agent catalog, skills, model, scripted scenarios
-    prod/            # Agent catalog, skills, model
-  refAInery-storage/
-    test/            # Offline scripted runs
-    prod/            # Real runs
+Vibing/refAInery/
+  config/            # Configuration Git repo: agents, skills, model, runtime
+  storage/           # Storage Git repo: requests, runs, registry
+  workspace/         # Per-request workspaces; may contain project Git repos
+  refAInery/         # Application Git repo, Docker setup, tests, launcher
 ```
+
+Run launcher commands from the inner `refAInery/` checkout. There are no active
+`test/` or `prod/` data folders. Both modes read the same configuration and saved
+history. Test mode is a credential-free viewer, not a separate synthetic dataset.
 
 The server, controller, Pi sessions, Node/npm, browsers and Altivec toolchain run
 in the same Compose app service. `run` uses Compose `exec`, not another container.
-Test and production use separate Compose projects. Agents use Pi's built-in
+Both modes use the single `refainery` Compose project. Agents use Pi's built-in
 `read`, `write`, `edit`, and `bash` directly; no tool proxy or nested sandbox is
 involved. See [architecture policy](AGENTS.md).
 
@@ -33,8 +34,9 @@ when dependencies change.
 | Host directory | Container path | Access |
 | --- | --- | --- |
 | `refAInery/` | `/app` | Read-only |
-| `refAInery-config/` | `/config-repo` | Read-only |
-| `refAInery-storage/` | `/storage-repo` | Read/write |
+| `../config/` | `/config-repo` | Read-only |
+| `../storage/` | `/storage-repo` | Read/write |
+| `../workspace/` | `/workspace` | Read/write |
 | `~/.altivec/altivec-sdk` | `/sdk-archives` | Read-only |
 
 The SDK archive mount falls back to `~/.altivec/.altivec-sdk` if the preferred
@@ -47,28 +49,27 @@ isolation between agents and the controller. Agents with shell access can modify
 storage, run records, and Git history. Read-only mounts do not prevent disclosure.
 Normal outbound networking remains available. Files and background services can
 survive assignments; fresh conversations do not imply fresh processes or storage.
-Only storage survives container replacement. Checkpoints are not external backups.
+Storage and workspaces survive container replacement. Checkpoints are not external backups.
 
 ## Start here
 
 ```sh
 python3 refinery.py test build
-python3 refinery.py test run --scenario happy-path
-python3 refinery.py test run --scenario nested-agents
+python3 refinery.py test check
 python3 refinery.py test serve
 ```
 
-Open `http://127.0.0.1:8080`. `run` starts the app service if needed and leaves it
-running. `serve` attaches to the service without dispatching anything. `--detach` leaves
-it running in the background. Test web submissions use the offline happy-path
-scenario. Production web submission requires explicit authorization below. Use
-`--port 8090` consistently for one environment when opening both. Ctrl-C stops
-the service and active work. `python3 refinery.py test stop` removes the service
-and dependency volume, not stored runs.
+Open `http://127.0.0.1:8080`. `serve` attaches without dispatching anything;
+`--detach` leaves it running in the background. Test mode cannot submit, execute,
+or archive requests. It reads saved registry data without refreshing or writing
+it. Live execution requires explicit authorization below. Use the same `--port`
+for all commands. Ctrl-C stops the service and active work; `test stop` removes
+the service and dependency volume, never saved data or workspaces.
 
-`test reset` explicitly deletes generated test requests, runs, workspaces,
-registry data and writer lock. Stop test work first. Nothing resets at startup;
-production is never reset by this command.
+Switching between test/prod recreates the same service and clears in-memory
+credentials. Stop active work deliberately before switching; the launcher does
+not resume interrupted requests. There is no shared-data `reset` or `seed-demo`
+command. Automated checks use disposable fixtures, never shared run storage.
 
 ## One agent concept
 
@@ -77,7 +78,7 @@ The application has one generic agent runtime for catalog-based runs.
 built-in runtime roles.** Each invocation creates a new agent instance; each
 instance can have multiple conversations when its context fills.
 
-Each environment supplies `agents.json`:
+The shared config repository supplies `agents.json`:
 
 ```json
 {
@@ -149,7 +150,7 @@ orchestrator
     └── tester
 ```
 
-The current config repo enables this hierarchy in both environments.
+The current shared config repo enables this hierarchy.
 `spawn_agent` accepts only `agent`, `title` (1–128 characters), and `task`:
 
 ```json
@@ -160,8 +161,8 @@ The current config repo enables this hierarchy in both environments.
 }
 ```
 
-A request resolves its root from `--root-agent`, then the test scenario's
-`rootAgent`, then the catalog default. The resolved ID is saved on the immutable
+A live request resolves its root from `--root-agent`, then the catalog default.
+Disposable offline tests may also specify a scenario's `rootAgent`. The resolved ID is saved on the immutable
 request. Any catalog definition can start a request; tree position grants no tools:
 
 ```sh
@@ -206,8 +207,8 @@ extra runtime gate.
 
 ## Production and credentials
 
-Review `refAInery-config/prod/model.json`, `prod/agents.json`, and its agent
-files before running. Production execution makes **paid model calls**:
+Review `../config/model.json`, `../config/agents.json`, and its agent files
+before running. Production execution makes **paid model calls**:
 
 ```sh
 python3 refinery.py prod serve                  # Viewer only on a fresh server
@@ -230,7 +231,7 @@ secret isolation from trusted agents sharing the container.
 
 Production publishes scoped **local checkpoint commits** in the storage repo.
 It requires an initialized repo with an attached branch, preserves unrelated
-staged/unstaged work, and never pushes. Interactive test runs are uncommitted;
+staged/unstaged work, and never pushes. Interactive test-mode runs are disabled;
 Git tests use disposable repositories. No normal check invokes paid services.
 
 ## Runtime, context and interruptions
@@ -286,7 +287,8 @@ Docker checks include TypeScript, Node and Python contracts, native Pi tools,
 nested delegation, root selection, historical plan readability, context rollover, cancellation,
 run-wide budgets, persistence failures, frozen config, and independently
 reconstructed Git checkpoints. Chromium checks cover submission, snapshot request history, error states,
-keyboard/mobile behavior, no polling, and sandboxed Pi exports. Checks use disposable storage under `test/.checks/`.
+keyboard/mobile behavior, no polling, and sandboxed Pi exports. Checks use disposable storage under `/tmp`, with
+scripted configuration in `tests/fixtures/config/`.
 
 `/` contains the branded request form and newest-first saved request history:
 original prompt, status, timestamps, model/root agent, phase and result summary.
@@ -308,15 +310,9 @@ long text expand inline. Each card has one complete, unfiltered JSON Payload
 disclosure as source text. Workflow annotations are labeled separately.
 See [saved job timelines](docs/job-timeline.md) for coverage, provenance and safety.
 
-Generate comprehensive offline visual examples without replacing existing test data:
-
-```sh
-python3 refinery.py test seed-demo
-```
-
-The two clearly labeled synthetic jobs cover nested execution and all item styles,
-plus an archived interrupted job. No production data is copied and no model calls
-are made. Seeding is explicit—never part of server startup.
+Browser checks generate comprehensive synthetic timeline examples in disposable
+storage, including nested execution and archived interruptions. They never seed
+shared history or make model calls.
 
 Each page loads a storage snapshot on each visit. Job timelines offer manual,
 revision-pinned paging for longer histories. There is no polling, automatic

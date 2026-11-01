@@ -13,29 +13,29 @@ async function fixture(t) {
   const git = async (...args) => (await execute('git', ['-c', 'user.name=Strappy', '-c', 'user.email=strappy@jeffburg.com', ...args], { cwd: root })).stdout.trim();
   await git('init', '-b', 'main');
   await writeFile(join(root, 'README.md'), 'Fixture\n');
-  await writeFile(join(root, '.gitignore'), 'test/runs/\n');
+  await writeFile(join(root, '.gitignore'), 'runs/\n');
   await git('add', 'README.md', '.gitignore'); await git('commit', '-m', 'chore: initialize fixture');
   const path = 'runs/run-fixture/workflow.jsonl';
-  await mkdir(join(root, 'test/runs/run-fixture'), { recursive: true });
-  await writeFile(join(root, 'test', path), '{"fixture":true}\n');
-  const publisher = new GitPublisher(root, 'test');
+  await mkdir(join(root, 'runs/run-fixture'), { recursive: true });
+  await writeFile(join(root, path), '{"fixture":true}\n');
+  const publisher = new GitPublisher(root);
   await publisher.preflight();
-  return { root, git, publisher, path, files: [{ path, source: join(root, 'test', path) }] };
+  return { root, git, publisher, path, files: [{ path, source: join(root, path) }] };
 }
 
 test('checkpoint Git commits use exact owned files and preserve unrelated index and working changes', async t => {
   const { root, git, publisher, files, path } = await fixture(t);
   await writeFile(join(root, 'staged.txt'), 'User staged work\n'); await git('add', 'staged.txt');
   await writeFile(join(root, 'README.md'), 'User unstaged work\n');
-  await writeFile(join(root, 'test/runs/run-fixture/secret.txt'), 'Not a publication artifact');
+  await writeFile(join(root, 'runs/run-fixture/secret.txt'), 'Not a publication artifact');
   const staged = await git('diff', '--cached');
   await publisher.publish(files, 'chore(storage): fixture checkpoint');
-  assert.equal(await git('show', '--format=', '--name-only', 'HEAD'), `test/${path}`);
+  assert.equal(await git('show', '--format=', '--name-only', 'HEAD'), path);
   assert.equal(await git('diff', '--cached'), staged);
   assert.equal(await readFile(join(root, 'README.md'), 'utf8'), 'User unstaged work\n');
   assert.equal(await git('show', '-s', '--format=%an <%ae>|%cn <%ce>'), 'Strappy <strappy@jeffburg.com>|Strappy <strappy@jeffburg.com>');
   await assert.rejects(git('cat-file', '-e', 'HEAD:staged.txt'));
-  await assert.rejects(git('cat-file', '-e', 'HEAD:test/runs/run-fixture/secret.txt'));
+  await assert.rejects(git('cat-file', '-e', 'HEAD:runs/run-fixture/secret.txt'));
   const head = await git('rev-parse', 'HEAD');
   await publisher.publish(files, 'chore(storage): unchanged checkpoint');
   assert.equal(await git('rev-parse', 'HEAD'), head);
@@ -44,10 +44,10 @@ test('checkpoint Git commits use exact owned files and preserve unrelated index 
 test('archive metadata is an allowed scoped Git publication', async t => {
   const { root, git, publisher } = await fixture(t);
   const path = 'runs/run-fixture/metadata.json';
-  const source = join(root, 'test', path);
+  const source = join(root, path);
   await writeFile(source, JSON.stringify({ schemaVersion: 1, isArchived: true }));
   await publisher.publish([{ path, source }], 'chore(storage): archive fixture');
-  assert.equal(await git('show', '--format=', '--name-only', 'HEAD'), `test/${path}`);
+  assert.equal(await git('show', '--format=', '--name-only', 'HEAD'), path);
 });
 
 test('publisher never executes repository hooks or requires a signing credential', async t => {
@@ -63,9 +63,9 @@ test('publisher never executes repository hooks or requires a signing credential
 test('publisher rejects managed operator staging, foreign files, source mismatch and symlinks', async t => {
   const { root, git, publisher, files, path } = await fixture(t);
   const head = await git('rev-parse', 'HEAD');
-  await git('add', '-f', `test/${path}`);
+  await git('add', '-f', path);
   await assert.rejects(publisher.publish(files, 'chore: refuse staging'), /operator-staged/);
-  await git('reset', '-q', 'HEAD', '--', `test/${path}`);
+  await git('reset', '-q', 'HEAD', '--', path);
   await assert.rejects(publisher.publish([{ path: '../README.md', source: join(root, 'README.md') }], 'chore: refuse escape'), /Forbidden/);
   await assert.rejects(publisher.publish([{ path, source: join(root, 'README.md') }], 'chore: refuse mismatch'), /mismatch/);
   await rm(files[0].source); await symlink(join(root, 'README.md'), files[0].source);
@@ -85,5 +85,5 @@ test('Git preflight rejects missing repository and detached HEAD', async t => {
   const { root, git, publisher } = await fixture(t);
   await git('checkout', '--detach');
   await assert.rejects(publisher.preflight());
-  await assert.rejects(new GitPublisher(join(root, 'test'), 'test').preflight(), /mismatch/);
+  await assert.rejects(new GitPublisher(join(root, 'runs')).preflight(), /mismatch/);
 });

@@ -29,7 +29,7 @@ export class RequestDispatcher implements WebDispatch {
     this.mode = mode;
     this.runner = runner;
   }
-  enabled() { return !this.stopping && (this.mode === "test" || !!this.credentials); }
+  enabled() { return !this.stopping && this.mode === "prod" && !!this.credentials; }
   busy() { return !!this.child; }
   enable(credentials: Record<string, string>) {
     if (this.mode !== "prod" || this.stopping || this.busy() ||

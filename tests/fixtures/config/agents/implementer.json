@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 3,
+  "id": "implementer",
+  "name": "Implementer",
+  "extends": "builtin:worker",
+  "availableTools": ["{{ SUPER }}", "get_goal", "update_goal", "spawn_agent", "read", "write", "edit", "bash", "web_search", "web_fetch", "skill_list", "skill_read"],
+  "allowedAgents": ["tester"],
+  "allowedSkills": ["development-environment.md", "c-objective-c.md", "git-github.md"],
+  "prompts": {
+    "firstPrompt": {
+      "text": "Call skill_list before starting. Read relevant skills using skill_read.\nIf no skills are available, continue.\n\nImplement the delegated change with focused edits that follow the project's conventions. Run relevant checks and report what changed, what was verified, and any remaining risks. Distinguish observed results from assumptions.\n\nYou may delegate independent verification to tester. Review its findings and address defects before returning your final response."
+    }
+  }
+}

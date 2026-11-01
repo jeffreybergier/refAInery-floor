@@ -32,11 +32,11 @@ async function setup(t) {
   };
   const save = async (id, value = definitions[id]) => json(join(config, `agents/${id}.json`), value);
   await save('root'); await save('child');
-  const model = JSON.parse(await readFile('/config-repo/test/model.json', 'utf8'));
+  const model = JSON.parse(await readFile('/app/tests/fixtures/config/model.json', 'utf8'));
   const options = { config, storage, prompt: 'Complete the task', apiKey: '',
     selectedModel: model.model, contextWindow: model.contextWindow,
     compactionReserveTokens: model.compactionReserveTokens,
-    registryURL: join('/config-repo/test', model.registry),
+    registryURL: join('/app/tests/fixtures/config', model.registry),
     scenario: { prompt: 'Complete the task', responses: finish() } };
   return { dir, config, storage, definitions, save, options };
 }

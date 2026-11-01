@@ -1,9 +1,7 @@
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { runOnce } from "./backend/runner.ts";
-import { loadScenario } from "./backend/scenario.ts";
-import { configRoot, storageRoot, storageRepositoryRoot, environment, modelConfiguration } from "./environment.ts";
+import { configRoot, storageRoot, storageRepositoryRoot, workspaceRoot, environment, modelConfiguration } from "./environment.ts";
 import { configureGitHubEnvironment } from "./backend/credentials.ts";
 
 const controller = new AbortController();
@@ -13,26 +11,26 @@ delete process.env.OPENROUTER_API_KEY;
 try {
   const { values } = parseArgs({ options: {
     "prompt-file": { type: "string" }, "prompt-stdin": { type: "boolean" },
-    scenario: { type: "string", default: "happy-path" },
     "root-agent": { type: "string" },
   } });
   const mode = environment();
+  if (mode !== "prod") throw new Error("Test mode is viewer-only; use disposable checks for offline execution");
+  if (!apiKey.trim()) throw new Error("Live runs require OPENROUTER_API_KEY");
   configureGitHubEnvironment(mode);
   if (values["prompt-file"] && values["prompt-stdin"]) throw new Error("Choose one prompt source");
   const model = await modelConfiguration();
-  const scenario = mode === "test" ? await loadScenario(configRoot, values.scenario!) : undefined;
-  let prompt = values["prompt-file"] ? await readFile(values["prompt-file"], "utf8") : scenario?.prompt;
+  let prompt = values["prompt-file"] ? await readFile(values["prompt-file"], "utf8") : undefined;
   if (values["prompt-stdin"]) {
     process.stdin.setEncoding("utf8");
     prompt = "";
     for await (const chunk of process.stdin) prompt += chunk;
   }
   if (!prompt) throw new Error("A production request needs --prompt-file or --prompt-stdin");
-  const result = await runOnce({ storage: storageRoot, config: configRoot, prompt,
+  const result = await runOnce({ storage: storageRoot, workspaceRoot, config: configRoot, prompt,
     selectedModel: model.model, contextWindow: model.contextWindow,
-    compactionReserveTokens: model.compactionReserveTokens, registryURL: scenario ? join(configRoot, model.registry) : model.registry,
-    apiKey, scenario, rootAgent: values["root-agent"], signal: controller.signal,
-    git: mode === "prod" ? { root: storageRepositoryRoot, environment: "prod" } : undefined,
+    compactionReserveTokens: model.compactionReserveTokens, registryURL: model.registry,
+    apiKey, rootAgent: values["root-agent"], signal: controller.signal,
+    git: { root: storageRepositoryRoot },
     onAccepted: (record) => process.send?.({ type: "accepted", ...record }),
     onProgress: (stage) => console.log(`refAInery ${mode}: ${stage}`) });
   console.log(JSON.stringify(result));

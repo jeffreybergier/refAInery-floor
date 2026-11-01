@@ -38,6 +38,7 @@ export const agentDocuments = (state: AgentCheckpoint) => state.agents.flatMap(a
 export class AgentWorkflow {
   state: AgentCheckpoint;
   readonly store: Store;
+  readonly workspace: string;
   readonly journal: Journal;
   readonly publications = new Map<string, SessionPublication>();
   private documents = new Map<string, string>();
@@ -50,8 +51,10 @@ export class AgentWorkflow {
   recordFinalResponse(text: string) { this.latestResponse = text; }
   flushSessions: () => Promise<void> = async () => {};
   publishCheckpoint: () => Promise<void> = async () => {};
-  constructor(store: Store, request: RequestRecord, configuration: AgentCheckpoint["configuration"]) {
+  constructor(store: Store, request: RequestRecord, configuration: AgentCheckpoint["configuration"],
+    workspace = store.path("workspaces", request.id)) {
     this.store = store;
+    this.workspace = workspace;
     const at = now(), id = "agent-001";
     this.state = { schemaVersion: 3, runId: identity("run"), requestId: request.id,
       number: 0, savedAt: at, startedAt: at, endedAt: null, status: "running", phase: "created",
@@ -175,7 +178,7 @@ export class AgentWorkflow {
   context(id: string) {
     const agent = this.instance(id);
     return { instanceId: id, parentId: agent.parentId, root: agent.parentId === null,
-      workspace: this.store.path("workspaces", this.state.requestId), goal: this.state.goal,
+      workspace: this.workspace, goal: this.state.goal,
       assignment: agent.assignment,
       children: this.state.agents.filter(child => child.parentId === id).map(child => ({
         id: child.id, agent: child.agent, assignment: child.assignment, status: child.status,

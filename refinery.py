@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Docker-only refAInery: one shared development container per environment."""
+"""Docker-only refAInery: shared data, one service, explicit live authorization."""
 import argparse
 import json
 import os
@@ -34,7 +34,7 @@ def sdk_archives(home=None):
 
 
 def compose(args):
-    return ["docker", "compose", "--project-name", f"refainery-{args.environment}",
+    return ["docker", "compose", "--project-name", "refainery",
             "--file", str(ROOT / "compose.yaml")]
 
 
@@ -62,18 +62,16 @@ def command(args):
     if args.action == "run":
         return execution + ["app", "node", "source/run-once.ts",
                             *(["--prompt-stdin"] if args.prompt_file else []),
-                            *(["--scenario", args.scenario] if args.scenario else []),
                             *(["--root-agent", args.root_agent] if args.root_agent else [])]
     if args.action == "check":
-        return execution + ["app", "bash", "tests/check.sh"]
-    if args.action == "seed-demo":
-        return execution + ["app", "node", "tests/seed-timeline.mjs"]
-    return execution + ["app", "node", "source/reset-test.ts"]
+        return execution + ["--env", "REFAINERY_MODE=test", "app", "bash", "tests/check.sh"]
+    raise ValueError("Unknown action")
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("environment", choices=["test", "prod"])
+    parser.add_argument("environment", choices=["test", "prod"],
+                        help="Execution permission only; both modes use the same data")
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("build", help="Build/update the Docker image, including test tools")
     serve = sub.add_parser("serve", help="Start/view the app service; does not dispatch work")
@@ -82,25 +80,24 @@ def main(argv=None):
     serve.add_argument("--detach", action="store_true", help="Leave the server running in the background")
     run = sub.add_parser("run", help="Execute a request inside the app service")
     run.add_argument("--prompt-file", type=Path)
-    run.add_argument("--scenario", help="Test response script (default: happy-path)")
     run.add_argument("--root-agent", help="Agent catalog ID to use as this request's root")
     archive = sub.add_parser("archive", help="Archive a stopped run without replaying or deleting history")
     archive.add_argument("--run-id", required=True)
     check = sub.add_parser("check", help="Run type, unit, integration and browser checks in Docker")
-    demo = sub.add_parser("seed-demo", help="Add synthetic timeline showcase jobs (test only; no model calls)")
-    reset = sub.add_parser("reset", help="Remove generated test records, retaining fixtures")
     sub.add_parser("stop", help="Stop the service and remove its disposable dependency volume")
-    for action in (serve, run, archive, check, reset, demo):
+    for action in (serve, run, archive, check):
         action.add_argument("--port", type=int, default=8080,
-                            help="Local viewer port (use the same value for this environment's commands)")
+                            help="Local viewer port (use the same value for all service commands)")
     args = parser.parse_args(argv)
     if getattr(args, "enable_submit", False) and args.environment != "prod":
-        parser.error("--enable-submit is production-only; test submission uses offline scenarios")
-    if args.action in ("reset", "check", "seed-demo") and args.environment != "test":
-        parser.error(f"{args.action} is a test action")
+        parser.error("--enable-submit is production-only; test mode is viewer-only")
+    if args.action == "check" and args.environment != "test":
+        parser.error("check is a test action")
+    if args.environment == "test" and args.action in ("run", "archive"):
+        parser.error("test mode is viewer-only; use test check for disposable offline execution")
     if args.action == "run":
-        if args.environment == "prod" and (not args.prompt_file or args.scenario):
-            parser.error("prod run requires --prompt-file and does not use scenarios")
+        if not args.prompt_file:
+            parser.error("prod run requires --prompt-file")
         if args.prompt_file and not args.prompt_file.is_file():
             parser.error("prompt file does not exist")
     env = dict(os.environ)
@@ -138,7 +135,7 @@ def main(argv=None):
         # not continue after the operator has cancelled execution.
         if args.action != "build":
             subprocess.run(compose(args) + ["stop", "--timeout", "60", "app"],
-                           check=False, stdout=subprocess.DEVNULL)
+                           cwd=ROOT, env=env, check=False, stdout=subprocess.DEVNULL)
         return 130
 
 

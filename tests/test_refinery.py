@@ -46,10 +46,10 @@ class LauncherTests(unittest.TestCase):
 
     @patch.dict("os.environ", {"GITHUB_TOKEN": "ambient-secret", "GH_TOKEN": "ambient-secret"})
     def test_test_actions_only_use_docker_without_credentials_or_extra_mounts(self):
-        for action in ["build", "serve", "run", "check", "reset", "stop"]:
+        for action in ["build", "serve", "check", "stop"]:
             with self.subTest(action=action):
                 command, env = self.launch("test", action)
-                self.assertEqual(command[:2], ["docker", "compose"])
+                self.assertEqual(command[:4], ["docker", "compose", "--project-name", "refainery"])
                 self.assertEqual(env["REFAINERY_ENV"], "test")
                 self.assertEqual(env["REFAINERY_SDK_ARCHIVES"], str(refinery.sdk_archives()))
                 self.assertEqual(env["OPENROUTER_API_KEY"], "")
@@ -115,7 +115,7 @@ class LauncherTests(unittest.TestCase):
         self.key.assert_called_once()
 
     def test_archive_runs_in_service_without_requesting_credentials(self):
-        for mode in ["prod", "test"]:
+        for mode in ["prod"]:
             command, env = self.launch(mode, "archive", "--run-id", "run-example")
             self.assertEqual(command[-4:], ["node", "source/archive-run.ts", "--run-id", "run-example"])
             self.assertIn("exec", command)
@@ -124,24 +124,28 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(env["GITHUB_TOKEN"], "")
         self.key.assert_not_called()
 
-    def test_demo_seeding_is_explicit_test_only_and_has_no_credentials(self):
-        command, env = self.launch("test", "seed-demo")
-        self.assertEqual(command[-3:], ["app", "node", "tests/seed-timeline.mjs"])
-        self.assertEqual(env["OPENROUTER_API_KEY"], "")
+    def test_shared_data_has_no_reset_or_seed_commands(self):
+        for mode in ["test", "prod"]:
+            for action in ["reset", "seed-demo"]:
+                with self.assertRaises(SystemExit):
+                    refinery.main([mode, action])
         self.key.assert_not_called()
-        with self.assertRaises(SystemExit):
-            refinery.main(["prod", "seed-demo"])
-        self.key.assert_not_called()
+        self.call.assert_not_called()
 
-    def test_test_run_accepts_scenario(self):
-        command, _ = self.launch("test", "run", "--scenario", "happy-path")
-        self.assertEqual(command[-2:], ["--scenario", "happy-path"])
-        self.assertIn("exec", command)
+    def test_test_mode_rejects_all_shared_data_mutation(self):
+        for args in [["run"], ["archive", "--run-id", "run-example"]]:
+            with self.assertRaises(SystemExit):
+                refinery.main(["test", *args])
+        self.key.assert_not_called()
+        self.call.assert_not_called()
 
     def test_request_can_select_root_agent(self):
-        command, _ = self.launch("test", "run", "--root-agent", "tester")
+        with tempfile.TemporaryDirectory() as directory:
+            prompt = Path(directory) / "request.md"
+            prompt.write_text("Test")
+            command, _ = self.launch("prod", "run", "--prompt-file", str(prompt), "--root-agent", "tester")
         self.assertEqual(command[-2:], ["--root-agent", "tester"])
-        self.key.assert_not_called()
+        self.key.assert_called_once()
 
     def test_no_custom_environment_roots(self):
         for option in ["--storage", "--config"]:

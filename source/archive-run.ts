@@ -8,8 +8,9 @@ try {
   const { values } = parseArgs({ options: { "run-id": { type: "string" } } });
   if (!values["run-id"]) throw new Error("Archive requires --run-id");
   const mode = environment();
+  if (mode !== "prod") throw new Error("Test mode is viewer-only; archive requires prod mode");
   const result = await archiveRun(new Store(storageRoot), values["run-id"],
-    mode === "prod" ? new GitPublisher(storageRepositoryRoot, mode) : undefined);
+    new GitPublisher(storageRepositoryRoot));
   console.log(JSON.stringify(result));
 } catch (error) {
   console.error(error instanceof Error ? error.message : "Archive failed");

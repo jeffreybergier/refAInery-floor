@@ -18,7 +18,8 @@ test('web dispatch uses the real offline runner, durable acceptance and shared i
   const directory = await mkdtemp(join(tmpdir(), 'refainery-web-dispatch-'));
   const previous = process.env.REFAINERY_WEB_TEST_STORAGE;
   process.env.REFAINERY_WEB_TEST_STORAGE = directory;
-  const dispatcher = new RequestDispatcher('test', new URL('./helpers/web-runner.mjs', import.meta.url));
+  const dispatcher = new RequestDispatcher('prod', new URL('./helpers/web-runner.mjs', import.meta.url));
+  dispatcher.enable({ OPENROUTER_API_KEY: 'fake-model', GITHUB_TOKEN: 'fake-github' });
   t.after(async () => {
     await dispatcher.stop();
     if (previous === undefined) delete process.env.REFAINERY_WEB_TEST_STORAGE;
@@ -61,7 +62,8 @@ test('dispatch passes a non-default root agent to the runner without changing th
     process.send({ type: 'accepted', requestId: 'request-test', runId: 'run-test' });
     process.disconnect();
   `);
-  const dispatcher = new RequestDispatcher('test', pathToFileURL(entry));
+  const dispatcher = new RequestDispatcher('prod', pathToFileURL(entry));
+  dispatcher.enable({ OPENROUTER_API_KEY: 'fake-model', GITHUB_TOKEN: 'fake-github' });
   t.after(async () => { await dispatcher.stop(); await rm(directory, { recursive: true, force: true }); });
   await dispatcher.submit('  Original goal\n', 'alternate');
   await settle(dispatcher);
@@ -85,7 +87,8 @@ test('shutdown waits for the execution child to handle cancellation', async t =>
     });
     process.send({ type: 'accepted', requestId: 'request-test', runId: 'run-test' });
   `);
-  const dispatcher = new RequestDispatcher('test', pathToFileURL(entry));
+  const dispatcher = new RequestDispatcher('prod', pathToFileURL(entry));
+  dispatcher.enable({ OPENROUTER_API_KEY: 'fake-model', GITHUB_TOKEN: 'fake-github' });
   t.after(async () => { await dispatcher.stop(); await rm(directory, { recursive: true, force: true }); });
   await dispatcher.submit('Explicit work');
   assert.equal(dispatcher.busy(), true);
@@ -93,6 +96,13 @@ test('shutdown waits for the execution child to handle cancellation', async t =>
   assert.equal(dispatcher.busy(), false);
   assert.equal(dispatcher.enabled(), false);
   assert.equal(await readFile(join(directory, 'stopped'), 'utf8'), 'cancelled');
+});
+test('test mode rejects submission and activation even with supplied credentials', async () => {
+  const dispatcher = new RequestDispatcher('test');
+  assert.equal(dispatcher.enabled(), false);
+  assert.throws(() => dispatcher.enable({ OPENROUTER_API_KEY: 'fake', GITHUB_TOKEN: 'fake' }), /Cannot enable/);
+  await assert.rejects(dispatcher.submit('Forbidden'), error => error.status === 503);
+  assert.equal(dispatcher.busy(), false);
 });
 test('production activation is memory-only, explicit, and does not dispatch', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'refainery-activation-'));

@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { Store, identity } from "./storage.ts";
 import { loadAgentConfiguration, AgentConfigurationError } from "./agent-config.ts";
 import { AgentWorkflow } from "./agent-workflow.ts";
@@ -33,7 +34,7 @@ export async function runAgentTree(options: RunOptions) {
   options.signal?.addEventListener("abort", abort);
   try {
     stage("preflight");
-    const publisher = options.git ? new GitPublisher(options.git.root, options.git.environment) : null;
+    const publisher = options.git ? new GitPublisher(options.git.root) : null;
     await publisher?.preflight();
     if ((await queuedRequests(store)).length) throw new Error("Queued intake requires explicit operator selection; no automatic dispatch");
     const config = await loadAgentConfiguration(options.config);
@@ -56,11 +57,11 @@ export async function runAgentTree(options: RunOptions) {
         ...resolveModelLimits(options, selected.context_length) };
     });
     const request = await enqueue(store, options.prompt, rootAgent);
-    const workspace = store.path("workspaces", request.id);
+    const workspace = join(options.workspaceRoot ?? store.path("workspaces"), request.id);
     await createWorkspace(workspace);
     for (const definition of config.agents) definition.instructions = resolveWorkspaceInstructions(definition.instructions, workspace);
     flow = new AgentWorkflow(store, request, { ...config, id: identity("config"),
-      models });
+      models }, workspace);
     await flow.save();
     for (const extension of config.extensions) await store.document(`${flow.prefix}/config/extensions/${extension.name}.ts`, extension.code);
     if (publisher) {

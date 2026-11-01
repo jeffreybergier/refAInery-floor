@@ -60,7 +60,7 @@ async function loadRequests() {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error);
     // History remains readable even if the current catalog cannot be loaded.
-    document.querySelector('#history-count').textContent = `${data.requests.length} total · ${data.environment === 'prod' ? 'Production' : 'Test'}`;
+    document.querySelector('#history-count').textContent = `${data.requests.length} total · Shared history`;
     document.querySelector('#history-note').textContent = `Snapshot ${date(data.asOf)}. Reload this page for updates; no live refresh.`;
     for (const request of data.requests) renderRequest(request);
     historyStatus.textContent = data.requests.length ? '' : 'No goals yet. Your first goal will appear here after you submit and reload.';
@@ -86,9 +86,9 @@ async function loadRequests() {
       showStatus(error.message || 'Agent configuration is unavailable. Reload to try again.');
       return;
     }
-    if (!data.enabled) showStatus('Viewing only. Start production with serve --enable-submit to authorize execution.');
+    if (!data.enabled) showStatus('Viewing only. Start with prod serve --enable-submit to authorize live execution.');
     else if (data.busy) showStatus('A goal is already starting or running. Reload to see saved progress before submitting another.');
-    else if (data.environment === 'prod') showStatus('Production goals use paid model calls and can modify the storage workspace.');
+    else if (data.environment === 'prod') showStatus('Live goals use paid model calls and can modify shared storage and workspaces.');
   } catch (error) {
     historyStatus.textContent = error.message || 'Could not load saved requests. Reload to try again.';
     showStatus('Submission is unavailable until saved requests can be loaded.');

@@ -4,7 +4,8 @@ import { readFile, readdir, mkdir, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { runOnce } from '../source/backend/runner.ts';
 import { loadScenario } from '../source/backend/scenario.ts';
-import { modelConfiguration, configRoot } from '../source/environment.ts';
+import { modelConfiguration } from '../source/environment.ts';
+const configRoot = '/app/tests/fixtures/config';
 import { Store } from '../source/backend/storage.ts';
 import { loadProduction, loadRun } from '../source/backend/workflow.ts';
 import { createAppServer } from '../source/server.ts';
@@ -13,7 +14,8 @@ const storage = process.env.REFAINERY_CHECK_STORAGE;
 assert.ok(storage, 'check.sh supplies disposable storage');
 const model = await modelConfiguration(configRoot);
 const scenario = await loadScenario(configRoot, 'happy-path');
-const options = { storage, config: configRoot, prompt: scenario.prompt, scenario,
+const workspaceRoot = join(storage, 'separate-workspace');
+const options = { storage, workspaceRoot, config: configRoot, prompt: scenario.prompt, scenario,
   selectedModel: model.model, contextWindow: model.contextWindow,
   compactionReserveTokens: model.compactionReserveTokens,
   registryURL: join(configRoot, model.registry), apiKey: '' };
@@ -32,7 +34,8 @@ const run = data.runs[0];
 assert.equal(run.checkpoints.at(-1).status, 'completed');
 assert.deepEqual(run.checkpoints.at(-1).goal, { objective: scenario.prompt, status: 'complete' });
 assert.match(result.requestId, /^request-[0-9a-f]{8}-[0-9a-f]{4}$/);
-const workspace = store.path('workspaces', result.requestId);
+const workspace = join(workspaceRoot, result.requestId);
+assert(!(await readdir(storage)).includes('workspaces'));
 assert.equal(await readFile(join(workspace, 'hello.txt'), 'utf8'), 'Hello from refAInery.\n');
 assert.deepEqual((await loadRun(store, result.runId)).execution,
   { mode: 'shared-container', tools: 'pi-built-in', workspace });

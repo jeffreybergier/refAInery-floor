@@ -8,13 +8,12 @@ import { digest } from "./journal.ts";
 const execute = promisify(execFile);
 export interface PublishedFile { path: string; source: string }
 /** Trusted controller only. Explicit files, private index, no pushes or hooks.
- * The selected environment's working files must be quiescent until this returns.
+ * The managed working files must be quiescent until this returns.
  */
 export class GitPublisher {
   readonly root: string;
-  readonly environment: "test" | "prod";
-  constructor(root: string, environment: "test" | "prod") {
-    this.root = resolve(root); this.environment = environment;
+  constructor(root: string) {
+    this.root = resolve(root);
   }
   private async git(args: string[], index?: string) {
     const env = { ...process.env };
@@ -39,7 +38,7 @@ export class GitPublisher {
       const paths: string[] = [];
       for (const file of files) {
         if (!/^(requests\/[\w-]+\.json|runs\/run-[\w-]+\/(workflow\.jsonl|metadata\.json|config\/frozen\.json|config\/extensions\/[\w-]+\.ts|sessions\/[\w-]+\.jsonl)|registry\/snapshots\/[\w.-]+\.json)$/.test(file.path)) throw new Error("Forbidden Git publication path");
-        const path = `${this.environment}/${file.path}`, target = join(this.root, path);
+        const path = file.path, target = join(this.root, path);
         if (await realpath(target) !== target || digest(await readFile(target)) !== digest(await readFile(file.source))) throw new Error("Git publication source mismatch");
         paths.push(path);
       }

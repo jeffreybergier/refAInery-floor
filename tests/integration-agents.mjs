@@ -8,7 +8,8 @@ import { promisify } from 'node:util';
 import { runOnce } from '../source/backend/runner.ts';
 import { loadAgentConfiguration } from '../source/backend/agent-config.ts';
 import { loadScenario } from '../source/backend/scenario.ts';
-import { modelConfiguration, configRoot } from '../source/environment.ts';
+import { modelConfiguration } from '../source/environment.ts';
+const configRoot = '/app/tests/fixtures/config';
 import { Store } from '../source/backend/storage.ts';
 import { loadProduction } from '../source/backend/workflow.ts';
 import { GitPublisher } from '../source/backend/git-publisher.ts';
@@ -16,16 +17,12 @@ import { loadTimeline } from '../source/backend/timeline.ts';
 
 const base = process.env.REFAINERY_CHECK_STORAGE;
 assert.ok(base, 'check.sh supplies disposable storage');
-for (const environment of ['test', 'prod']) {
-  const config = await loadAgentConfiguration(`/config-repo/${environment}`);
-  assert.equal(config.rootAgent, 'orchestrator');
-  assert.deepEqual(config.agents.find(agent => agent.id === 'implementer').allowedAgents, ['tester']);
-  for (const agent of config.agents) {
-    assert(agent.availableTools.includes('agent_type_list'), `${environment}/${agent.id} retains the inherited discovery grant`);
-    for (const tool of ['get_goal', 'task_get', 'agent_type_list']) assert(agent.prompts.firstReply.tools.includes(tool));
-    for (const event of ['contextResume', 'spawnFinished']) assert(agent.prompts[event].tools.includes('context_get'));
-  }
-}
+// Validate shared operator configuration without imposing fixture-specific
+// agent names, delegation choices, or lifecycle injections on it.
+await loadAgentConfiguration('/config-repo');
+const fixtureConfig = await loadAgentConfiguration(configRoot);
+assert.equal(fixtureConfig.rootAgent, 'orchestrator');
+assert.deepEqual(fixtureConfig.agents.find(agent => agent.id === 'implementer').allowedAgents, ['tester']);
 const model = await modelConfiguration(configRoot);
 const options = { config: configRoot, selectedModel: model.model, apiKey: '',
   contextWindow: model.contextWindow, compactionReserveTokens: model.compactionReserveTokens,
@@ -47,7 +44,7 @@ for (const name of ['happy-path', 'nested-agents']) {
     name === 'happy-path' ? 'Hello from refAInery.\n' : 'Hello from nested agents.\n');
 }
 const execute = promisify(execFile), root = join(base, 'agent-git-repository');
-await mkdir(join(root, 'test'), { recursive: true });
+await mkdir(root, { recursive: true });
 const git = async (...args) => (await execute('git', ['-c', 'user.name=Strappy', '-c', 'user.email=strappy@jeffburg.com', ...args],
   { cwd: root, maxBuffer: 8 * 1024 * 1024 })).stdout;
 await git('init', '-b', 'main');
@@ -60,11 +57,11 @@ const scenario = { ...nested, responses: [
   { agent: 'orchestrator', text: 'Context observations for handoff. '.repeat(6000), tool: 'get_goal', arguments: {} },
   { agent: 'orchestrator', text: 'Continue the same goal and preserve the recorded workflow.' }, ...nested.responses,
 ] };
-const result = await runOnce({ ...options, storage: join(root, 'test'), prompt: scenario.prompt, scenario,
-  contextWindow: 60000, compactionReserveTokens: 20000, git: { root, environment: 'test' } });
+const result = await runOnce({ ...options, storage: root, workspaceRoot: join(base, 'git-workspace'), prompt: scenario.prompt, scenario,
+  contextWindow: 60000, compactionReserveTokens: 20000, git: { root } });
 assert.equal(result.outcome, 'completed');
 assert.equal(await git('diff', '--cached'), staged);
-const data = await loadProduction(new Store(join(root, 'test')));
+const data = await loadProduction(new Store(root));
 assert.deepEqual(data.runs[0].checkpoints[0].agents[0].sessions.map(session => session.stopReason), ['context-limit', 'final-response']);
 assert.equal(data.runs[0].sessions.length, 4);
 const paths = (await git('ls-tree', '-r', '--name-only', 'HEAD')).trim().split('\n');
@@ -75,12 +72,12 @@ let prior = 0;
 for (const revision of revisions) {
   const snapshot = await mkdtemp(join(tmpdir(), 'refainery-agent-git-'));
   try {
-    const files = (await git('ls-tree', '-r', '--name-only', revision)).trim().split('\n').filter(path => path.startsWith('test/'));
+    const files = (await git('ls-tree', '-r', '--name-only', revision)).trim().split('\n').filter(path => /^(requests|runs|registry)\//.test(path));
     for (const path of files) {
       await mkdir(dirname(join(snapshot, path)), { recursive: true });
       await writeFile(join(snapshot, path), await git('show', `${revision}:${path}`));
     }
-    const state = (await loadProduction(new Store(join(snapshot, 'test')))).runs[0].checkpoints[0];
+    const state = (await loadProduction(new Store(snapshot))).runs[0].checkpoints[0];
     assert(state.number > prior); prior = state.number;
   } finally { await rm(snapshot, { recursive: true, force: true }); }
 }
@@ -90,13 +87,13 @@ GitPublisher.prototype.publish = async function(files, message) {
   if (message.endsWith(' ended')) throw new Error('Injected final tree publication failure');
   return publish.call(this, files, message);
 };
-const failOptions = { ...options, storage: join(root, 'test'), prompt: 'Test final publication',
-  git: { root, environment: 'test' }, scenario: { prompt: 'Test final publication', rootAgent: 'tester', responses: [
+const failOptions = { ...options, storage: root, workspaceRoot: join(base, 'git-workspace'), prompt: 'Test final publication',
+  git: { root }, scenario: { prompt: 'Test final publication', rootAgent: 'tester', responses: [
     { agent: 'tester', tool: 'update_goal', arguments: { status: 'complete' } }, { agent: 'tester', text: 'Done.' },
   ] } };
 try { await assert.rejects(runOnce(failOptions), error => /Injected final tree publication failure/.test(error.cause?.message)); }
 finally { GitPublisher.prototype.publish = publish; }
-assert.match(await readFile(join(root, 'test/.writer-lock/owner.json'), 'utf8'), /pid/);
+assert.match(await readFile(join(root, '.writer-lock/owner.json'), 'utf8'), /pid/);
 await assert.rejects(runOnce(failOptions), /EEXIST/);
 assert.equal(await git('diff', '--cached'), staged);
-console.log(`Agent integration passed: current test/prod catalogs, native tools, nested delegation, root rollover, ${revisions.length} independently reconstructed Git checkpoints, and failed-publication lock.`);
+console.log(`Agent integration passed: shared catalog and offline fixtures, native tools, nested delegation, root rollover, ${revisions.length} independently reconstructed Git checkpoints, and failed-publication lock.`);

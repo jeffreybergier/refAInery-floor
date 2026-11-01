@@ -5,9 +5,11 @@ import type { ModelLimits } from "./model-limits.ts";
 export interface RunOptions extends ModelLimits {
   storage: string; config: string; prompt: string; selectedModel: string;
   registryURL: string; apiKey: string; signal?: AbortSignal;
+  /** Live entry points always supply /workspace. Omission is for disposable fixtures. */
+  workspaceRoot?: string;
   scenario?: Scenario;
   rootAgent?: string;
-  git?: { root: string; environment: "test" | "prod" };
+  git?: { root: string };
   onProgress?: (stage: string) => void;
   onAccepted?: (record: { requestId: string; runId: string }) => void;
 }
