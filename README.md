@@ -234,6 +234,14 @@ It requires an initialized repo with an attached branch, preserves unrelated
 staged/unstaged work, and never pushes. Interactive test-mode runs are disabled;
 Git tests use disposable repositories. No normal check invokes paid services.
 
+Production registry refreshes also commit each catalog snapshot immediately,
+including refreshes while no run is active. A snapshot becomes current only after
+its scoped local commit succeeds. Consequently, `prod serve` requires a usable
+storage Git repository even without execution credentials; `test serve` remains
+read-only. Failed publication retains the snapshot for recovery and records an
+explicit registry error, rather than silently accumulating more untracked files.
+See [registry snapshot publication](docs/registry-snapshots.md).
+
 ## Runtime, context and interruptions
 
 `model.json` selects the default model and optionally sets `contextWindow`

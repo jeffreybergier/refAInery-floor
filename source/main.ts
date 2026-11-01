@@ -2,6 +2,7 @@ import { RequestDispatcher, listenForActivation } from "./backend/web-dispatch.t
 import { createAppServer } from "./server.ts";
 import { Store } from "./backend/storage.ts";
 import { Registry } from "./backend/registry.ts";
+import { GitPublisher } from "./backend/git-publisher.ts";
 import { loadAgentConfiguration } from "./backend/agent-config.ts";
 import { configRoot, storageRoot, environment, modelConfiguration } from "./environment.ts";
 
@@ -13,7 +14,9 @@ async function main() {
   const store = new Store(storageRoot);
   // Viewers read the saved registry through the HTTP reader. No refresh, locks,
   // or writes on test startup; a live run refreshes its own catalog at intake.
-  const registry = mode === "prod" ? new Registry(store, model.registry) : undefined;
+  const registry = mode === "prod"
+    ? new Registry(store, model.registry, fetch, "openrouter", new GitPublisher(storageRoot))
+    : undefined;
   await registry?.start();
   const dispatcher = new RequestDispatcher(mode);
   const activation = mode === "prod" ? await listenForActivation(dispatcher) : undefined;

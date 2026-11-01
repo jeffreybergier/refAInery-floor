@@ -3,17 +3,35 @@ import { promisify } from "node:util";
 import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { digest } from "./journal.ts";
 
 const execute = promisify(execFile);
 export interface PublishedFile { path: string; source: string }
 /** Trusted controller only. Explicit files, private index, no pushes or hooks.
  * The managed working files must be quiescent until this returns.
+ * All publishers share a repository lock, including registry refreshes in other
+ * processes. Wait for normal contention, but never reclaim an uncertain lock.
  */
 export class GitPublisher {
   readonly root: string;
-  constructor(root: string) {
+  readonly lockWaitMs: number;
+  constructor(root: string, lockWaitMs = 60000) {
     this.root = resolve(root);
+    if (!Number.isFinite(lockWaitMs) || lockWaitMs < 0) throw new Error("Invalid Git lock wait");
+    this.lockWaitMs = lockWaitMs;
+  }
+  private async acquire(lock: string) {
+    const deadline = performance.now() + this.lockWaitMs;
+    for (;;) {
+      try { await mkdir(lock); return; }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) throw new Error("Git publisher lock is busy; inspect it before retrying");
+        await delay(Math.min(100, remaining));
+      }
+    }
   }
   private async git(args: string[], index?: string) {
     const env = { ...process.env };
@@ -32,7 +50,7 @@ export class GitPublisher {
   async publish(files: PublishedFile[], message: string) {
     const gitDirectory = await this.git(["rev-parse", "--absolute-git-dir"]);
     const lock = join(gitDirectory, "refainery-publisher-lock");
-    await mkdir(lock); // Never reclaim an uncertain publisher's lock automatically.
+    await this.acquire(lock); // Failure must not remove another publisher's lock.
     let temp: string | undefined;
     try {
       const paths: string[] = [];

@@ -77,8 +77,35 @@ test('uncertain publisher lock blocks publication without deleting another owner
   const { root, publisher, files } = await fixture(t);
   const lock = join(root, '.git/refainery-publisher-lock');
   await mkdir(lock); await writeFile(join(lock, 'owner'), 'prior writer');
-  await assert.rejects(publisher.publish(files, 'chore: blocked'));
+  await assert.rejects(new GitPublisher(root, 20).publish(files, 'chore: blocked'), /lock is busy/);
   assert.equal(await readFile(join(lock, 'owner'), 'utf8'), 'prior writer');
+});
+
+test('registry and checkpoint commits serialize across processes and preserve operator staging', async t => {
+  const { root, git, publisher, files } = await fixture(t);
+  await writeFile(join(root, 'operator.txt'), 'staged'); await git('add', 'operator.txt');
+  const staged = await git('diff', '--cached');
+  const snapshot = 'registry/snapshots/catalog-fixture.json';
+  await mkdir(join(root, 'registry/snapshots'), { recursive: true });
+  await writeFile(join(root, snapshot), '{}');
+  const head = await git('rev-parse', 'HEAD');
+  const lock = join(root, '.git/refainery-publisher-lock');
+  await mkdir(lock);
+  const code = `import { GitPublisher } from ${JSON.stringify(new URL('../source/backend/git-publisher.ts', import.meta.url).href)};
+    const root = process.argv[1], path = process.argv[2];
+    await new GitPublisher(root).publish([{ path, source: root + '/' + path }], 'chore(registry): fixture');`;
+  const registry = execute(process.execPath, ['--input-type=module', '-e', code, root, snapshot]);
+  const checkpoint = publisher.publish(files, 'chore(storage): checkpoint');
+  // Both processes must wait rather than failing on ordinary contention.
+  await new Promise(resolve => setTimeout(resolve, 250));
+  assert.equal(await git('rev-parse', 'HEAD'), head);
+  await rm(lock, { recursive: true });
+  await Promise.all([registry, checkpoint]);
+  assert.equal(await git('rev-list', '--count', `${head}..HEAD`), '2');
+  assert.equal(await git('diff', '--cached'), staged);
+  await git('cat-file', '-e', `HEAD:${snapshot}`);
+  await git('cat-file', '-e', `HEAD:${files[0].path}`);
+  await assert.rejects(readFile(join(lock, 'owner')), { code: 'ENOENT' });
 });
 
 test('Git preflight rejects missing repository and detached HEAD', async t => {

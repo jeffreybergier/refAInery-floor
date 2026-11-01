@@ -20,8 +20,10 @@ type Conversation = Awaited<ReturnType<PiAdapter["create"]>>;
 export async function runAgentTree(options: RunOptions) {
   const store = new Store(options.storage);
   const scripted = options.scenario ? new ScriptedResponses(options.scenario) : undefined;
+  const publisher = options.git ? new GitPublisher(options.git.root) : undefined;
   const registry = scripted ? new Registry(store, options.registryURL,
-    async () => Response.json(await readJSON(options.registryURL)), "faux") : new Registry(store, options.registryURL);
+    async () => Response.json(await readJSON(options.registryURL)), "faux", publisher)
+    : new Registry(store, options.registryURL, fetch, "openrouter", publisher);
   const conversations = new Map<string, Conversation>();
   let flow: AgentWorkflow | undefined;
   const abort = () => { for (const conversation of conversations.values()) conversation.session.agent.abort(); };
@@ -34,7 +36,6 @@ export async function runAgentTree(options: RunOptions) {
   options.signal?.addEventListener("abort", abort);
   try {
     stage("preflight");
-    const publisher = options.git ? new GitPublisher(options.git.root) : null;
     await publisher?.preflight();
     if ((await queuedRequests(store)).length) throw new Error("Queued intake requires explicit operator selection; no automatic dispatch");
     const config = await loadAgentConfiguration(options.config);

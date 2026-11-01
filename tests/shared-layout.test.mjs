@@ -59,6 +59,19 @@ test('test boot never constructs the registry refresher or activation listener',
   assert.match(result.stdout, /no automatic dispatch/);
 });
 
+test('production server wires registry publication without starting agent execution', () => {
+  const result = invoke('main', 'prod', `
+    if (url.endsWith('/source/backend/registry.ts')) return { format: 'module', shortCircuit: true,
+      source: 'export class Registry { constructor(store, source, fetcher, provider, publisher) { if (provider !== "openrouter" || publisher?.root !== "/storage-repo" || typeof publisher.publish !== "function") throw Error("MISSING_REGISTRY_PUBLISHER"); } async start() {} async stop() {} }' };
+    if (url.endsWith('/source/backend/web-dispatch.ts')) return { format: 'module', shortCircuit: true,
+      source: 'export class RequestDispatcher { stop() {} } export const listenForActivation = async () => ({ close() {} });' };
+    if (url.endsWith('/source/server.ts')) return { format: 'module', shortCircuit: true,
+      source: 'export const createAppServer = () => ({ listen(port, host, ready) { ready(); }, close() {} });' };
+  `);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no automatic dispatch/);
+});
+
 test('destructive interactive scripts are gone and checks use temporary storage', async () => {
   await assert.rejects(access('source/reset-test.ts'), { code: 'ENOENT' });
   await assert.rejects(access('tests/seed-timeline.mjs'), { code: 'ENOENT' });

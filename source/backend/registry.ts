@@ -1,5 +1,6 @@
 import { mkdir, rm } from "node:fs/promises";
 import { Store, identity, now, names, readJSON } from "./storage.ts";
+import type { GitPublisher } from "./git-publisher.ts";
 
 export interface RegistryModel {
   id: string;
@@ -34,7 +35,12 @@ export function validateCatalog(value: unknown): RegistryModel[] {
   return data.data;
 }
 
-/** Single-flight hourly catalog service. It does not touch agent model choices. */
+/** Single-flight hourly catalog service. It does not touch agent model choices.
+ * Durable callers supply a publisher: snapshots become current only after their
+ * scoped local commit. Failed publication retains the file and is retried before
+ * fetching another catalog, including after process restart. Disposable fixtures
+ * may omit publication. stop() waits for any in-flight publication to finish.
+ */
 export class Registry {
   current: Catalog | null = null;
   private flight?: Promise<void>;
@@ -44,20 +50,17 @@ export class Registry {
   readonly source: string;
   readonly fetcher: typeof fetch;
   readonly provider: "openrouter" | "faux";
+  readonly publisher?: Pick<GitPublisher, "preflight" | "publish">;
   constructor(store: Store, source: string, fetcher: typeof fetch = fetch,
-    provider: "openrouter" | "faux" = "openrouter") {
+    provider: "openrouter" | "faux" = "openrouter",
+    publisher?: Pick<GitPublisher, "preflight" | "publish">) {
+    this.publisher = publisher;
     this.provider = provider;
     this.store = store; this.source = source; this.fetcher = fetcher;
     // V1 has exactly one reviewed public source, not an arbitrary credential URL.
     if (provider === "openrouter" && source !== "https://openrouter.ai/api/v1/models") throw new Error("Unsupported registry source");
   }
   async start() {
-    const files = (await names(this.store.path("registry/snapshots"))).filter((p) => p.endsWith(".json"));
-    if (files.length) {
-      this.current = await readJSON<Catalog>(this.store.path("registry/snapshots", files.at(-1)!));
-      validateCatalog({ data: this.current.models });
-      if (!Number.isFinite(Date.parse(this.current.fetchedAt))) throw new Error("Invalid registry date");
-    }
     await this.refresh();
     if (this.provider !== "faux") this.schedule();
   }
@@ -91,7 +94,25 @@ export class Registry {
   private async perform() {
     const attemptedAt = now();
     let failure: string | null = null;
+    let stage = "registry-publication-failed";
     try {
+      await this.publisher?.preflight();
+      // The refresh lock covers recovery as well as fetch/save/commit. Another
+      // process cannot adopt a newly saved snapshot before its commit completes.
+      // A failed commit leaves at most one pending latest snapshot; recover it
+      // before creating more files. Previously committed snapshots are a no-op.
+      stage = "registry-refresh-failed";
+      const files = (await names(this.store.path("registry/snapshots"))).filter(p => p.endsWith(".json"));
+      if (files.length) {
+        const path = `registry/snapshots/${files.at(-1)!}`;
+        const cached = await readJSON<Catalog>(this.store.path(path));
+        validateCatalog({ data: cached.models });
+        if (!Number.isFinite(Date.parse(cached.fetchedAt))) throw new Error("Invalid registry date");
+        stage = "registry-publication-failed";
+        await this.publish(path, cached);
+        this.current = cached;
+      }
+      stage = "registry-refresh-failed";
       const response = await this.fetcher(this.source, { signal: AbortSignal.timeout(30000), redirect: "error" });
       if (!response.ok) throw new Error("Registry HTTP failure");
       const text = await response.text();
@@ -102,11 +123,14 @@ export class Registry {
       const snapshot: Catalog = { schemaVersion: 1, id: identity("catalog"), provider: this.provider,
         source: this.source, fetchedAt: now(), currency: "USD", tokenPriceUnit: "per-token",
         models: validateCatalog(body) };
-      await this.store.save(`registry/snapshots/${snapshot.fetchedAt.replace(/[:.]/g, "-")}-${snapshot.id}.json`, snapshot);
+      const path = `registry/snapshots/${snapshot.fetchedAt.replace(/[:.]/g, "-")}-${snapshot.id}.json`;
+      await this.store.save(path, snapshot);
+      stage = "registry-publication-failed";
+      await this.publish(path, snapshot);
       this.current = snapshot;
       this.failures = 0;
     } catch {
-      failure = "registry-refresh-failed";
+      failure = stage;
       this.failures++;
     }
     const at = this.current?.fetchedAt ?? null;
@@ -116,6 +140,10 @@ export class Registry {
       provider: this.provider,
       error: failure,
     });
+  }
+  private async publish(path: string, snapshot: Catalog) {
+    await this.publisher?.publish([{ path, source: this.store.path(path) }],
+      `chore(registry): save ${snapshot.id}`);
   }
   reference() {
     return { registrySnapshotId: this.current?.id ?? null,

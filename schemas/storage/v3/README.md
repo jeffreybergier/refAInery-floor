@@ -60,10 +60,14 @@ IDs and paths, terminal boundaries and frozen delegation grants. Inference
 records use schema v2 with `agentId` (definition) and `agentInstanceId` (invocation),
 not `personalityId`, and must reference a conversation owned by that instance. The reader does not load Pi or execute extensions.
 
-Local storage Git publication continues to include only request records, journal,
-frozen configuration/extensions, referenced registry snapshots and published
-sessions. Workspace/private files are excluded. Failed publication retains the
-writer lock even if a terminal checkpoint reached the journal.
+Run-checkpoint Git publication includes request records, journal, frozen
+configuration/extensions, referenced registry snapshots and published sessions.
+Registry refreshes independently commit every new catalog snapshot before making
+it current, even without a run. Both use the same repository publication lock.
+Workspace/private files and mutable registry status are excluded. Failed run
+publication retains the writer lock even if a terminal checkpoint reached the
+journal; failed registry publication retains its snapshot for recovery and
+records a registry status error. See [registry publication](../../../docs/registry-snapshots.md).
 
 No migration of existing runs is required. The saved-record API can still read
 v2 records through the existing validator; new v3 records never synthesize a

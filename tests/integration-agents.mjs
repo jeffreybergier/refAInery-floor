@@ -68,7 +68,7 @@ const paths = (await git('ls-tree', '-r', '--name-only', 'HEAD')).trim().split('
 assert(!paths.includes('unrelated.txt'));
 assert(!paths.some(path => /\/(workspaces|pi-private)\//.test(path)));
 const revisions = (await git('rev-list', '--reverse', 'HEAD')).trim().split('\n').slice(1);
-let prior = 0;
+let prior = 0, registryCommits = 0;
 for (const revision of revisions) {
   const snapshot = await mkdtemp(join(tmpdir(), 'refainery-agent-git-'));
   try {
@@ -77,10 +77,19 @@ for (const revision of revisions) {
       await mkdir(dirname(join(snapshot, path)), { recursive: true });
       await writeFile(join(snapshot, path), await git('show', `${revision}:${path}`));
     }
-    const state = (await loadProduction(new Store(snapshot))).runs[0].checkpoints[0];
-    assert(state.number > prior); prior = state.number;
+    const saved = await loadProduction(new Store(snapshot));
+    if (!saved.runs.length) {
+      // The catalog is durable before intake creates its first run checkpoint.
+      assert(files.length > 0 && files.every(path => path.startsWith('registry/snapshots/')));
+      registryCommits++;
+    } else {
+      const state = saved.runs[0].checkpoints[0];
+      assert(state.number > prior); prior = state.number;
+    }
   } finally { await rm(snapshot, { recursive: true, force: true }); }
 }
+assert.equal(registryCommits, 1);
+assert.equal((await git('ls-files', '--others', '--exclude-standard', 'registry/snapshots')).trim(), '');
 // Even a terminal-looking journal cannot unlock intake after publication fails.
 const publish = GitPublisher.prototype.publish;
 GitPublisher.prototype.publish = async function(files, message) {
@@ -96,4 +105,4 @@ finally { GitPublisher.prototype.publish = publish; }
 assert.match(await readFile(join(root, '.writer-lock/owner.json'), 'utf8'), /pid/);
 await assert.rejects(runOnce(failOptions), /EEXIST/);
 assert.equal(await git('diff', '--cached'), staged);
-console.log(`Agent integration passed: shared catalog and offline fixtures, native tools, nested delegation, root rollover, ${revisions.length} independently reconstructed Git checkpoints, and failed-publication lock.`);
+console.log(`Agent integration passed: shared catalog and offline fixtures, native tools, nested delegation, root rollover, ${revisions.length - registryCommits} independently reconstructed Git checkpoints plus ${registryCommits} pre-intake registry commit, and failed-publication lock.`);
