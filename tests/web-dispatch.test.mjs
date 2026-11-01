@@ -28,12 +28,13 @@ test('web dispatch uses the real offline runner, durable acceptance and shared i
   const store = new Store(directory);
   assert.equal(dispatcher.enabled(), true);
   assert.deepEqual(await names(store.path('requests')), []); // Boot is idle.
-  const accepting = dispatcher.submit('Preserve this web prompt.');
+  const accepting = dispatcher.submit('Preserve this web prompt.', 'orchestrator');
   await assert.rejects(dispatcher.submit('Duplicate'), error => error.status === 409);
   const accepted = await accepting;
   const snapshot = await loadProduction(store);
   assert.equal(snapshot.requests[0].id, accepted.requestId);
   assert.equal(snapshot.requests[0].prompt, 'Preserve this web prompt.');
+  assert.equal(snapshot.requests[0].rootAgent, 'orchestrator');
   assert.equal(snapshot.runs[0].id, accepted.runId);
   await settle(dispatcher);
   assert.equal((await loadProduction(store)).runs[0].checkpoints[0].status, 'completed');
@@ -45,6 +46,28 @@ test('web dispatch uses the real offline runner, durable acceptance and shared i
   await dispatcher.stop();
   assert.equal(dispatcher.enabled(), false);
   await assert.rejects(dispatcher.submit('Stopped'), error => error.status === 503);
+});
+test('dispatch passes a non-default root agent to the runner without changing the goal', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'refainery-web-root-'));
+  const entry = join(directory, 'runner.mjs');
+  await writeFile(entry, `
+    import { writeFile } from 'node:fs/promises';
+    let prompt = '';
+    process.stdin.setEncoding('utf8');
+    for await (const chunk of process.stdin) prompt += chunk;
+    await writeFile(new URL('./received.json', import.meta.url), JSON.stringify({
+      args: process.argv.slice(2), prompt,
+    }));
+    process.send({ type: 'accepted', requestId: 'request-test', runId: 'run-test' });
+    process.disconnect();
+  `);
+  const dispatcher = new RequestDispatcher('test', pathToFileURL(entry));
+  t.after(async () => { await dispatcher.stop(); await rm(directory, { recursive: true, force: true }); });
+  await dispatcher.submit('  Original goal\n', 'alternate');
+  await settle(dispatcher);
+  assert.deepEqual(JSON.parse(await readFile(join(directory, 'received.json'), 'utf8')), {
+    args: ['--prompt-stdin', '--root-agent', 'alternate'], prompt: '  Original goal\n',
+  });
 });
 test('shutdown waits for the execution child to handle cancellation', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'refainery-web-stop-'));

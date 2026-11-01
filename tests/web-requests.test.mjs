@@ -8,11 +8,14 @@ import { createAppServer } from '../source/server.ts';
 import { Store, identity } from '../source/backend/storage.ts';
 import { enqueue, Workflow } from '../source/backend/workflow.ts';
 import { SubmissionError } from '../source/backend/web-dispatch.ts';
+import { webConfig } from './helpers/web-config.mjs';
 
 async function setup(t, dispatch) {
   const directory = await mkdtemp(join(tmpdir(), 'refainery-web-'));
   const store = new Store(directory);
-  const server = createAppServer(undefined, store, 'test', dispatch);
+  const config = join(directory, 'config');
+  await webConfig(config);
+  const server = createAppServer(undefined, store, 'test', dispatch, config);
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(async () => {
     await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
@@ -20,7 +23,7 @@ async function setup(t, dispatch) {
   });
   const origin = `http://127.0.0.1:${server.address().port}`;
   const headers = { Origin: origin, 'Content-Type': 'application/json', 'X-Refainery-Request': 'submit' };
-  return { store, origin, headers, post: (body, extra = {}) => fetch(origin + '/api/requests', {
+  return { store, config, origin, headers, post: (body, extra = {}) => fetch(origin + '/api/requests', {
     method: 'POST', headers: { ...headers, ...extra }, body: JSON.stringify(body),
   }) };
 }
@@ -53,12 +56,12 @@ test('history reads saved requests newest first, without dispatch or frozen conf
 test('submission accepts only explicit same-origin JSON and preserves prompt', async t => {
   const prompts = [];
   const { origin, post } = await setup(t, { enabled: () => true, busy: () => false,
-    submit: async prompt => { prompts.push(prompt); return { requestId: 'request-test', runId: 'run-test' }; } });
+    submit: async (prompt, rootAgent) => { prompts.push({ prompt, rootAgent }); return { requestId: 'request-test', runId: 'run-test' }; } });
   const prompt = '  Original request\n<script>not HTML</script>  ';
   const response = await post({ prompt });
   assert.equal(response.status, 202);
   assert.deepEqual(await response.json(), { requestId: 'request-test', runId: 'run-test' });
-  assert.deepEqual(prompts, [prompt]);
+  assert.deepEqual(prompts, [{ prompt, rootAgent: 'orchestrator' }]);
   for (const headers of [{ Origin: 'https://evil.example' }, { Origin: '' },
     { 'X-Refainery-Request': '' }, { 'Sec-Fetch-Site': 'cross-site' },
     { Host: 'evil.example', Origin: 'http://evil.example' }]) {
@@ -66,14 +69,45 @@ test('submission accepts only explicit same-origin JSON and preserves prompt', a
   }
   assert.equal((await post({ prompt }, { 'Content-Type': 'text/plain' })).status, 415);
   for (const body of [{ prompt: '' }, { prompt: '  ' }, { prompt: 5 }, {},
-    { prompt: 'x', apiKey: 'not-allowed' }, { prompt: 'x'.repeat(65537) }]) {
+    { prompt: 'x', apiKey: 'not-allowed' }, { prompt: 'x'.repeat(65537) },
+    ...['', '../orchestrator', 'unknown', 'reader', 'finisher', null, 42, ['orchestrator']]
+      .map(rootAgent => ({ prompt: 'x', rootAgent }))]) {
     assert.equal((await post(body)).status, 400);
   }
   assert.equal((await post({ prompt: 'x'.repeat(600000) })).status, 413);
   const invalid = await fetch(origin + '/api/requests', { method: 'POST', headers: {
     Origin: origin, 'Content-Type': 'application/json', 'X-Refainery-Request': 'submit' }, body: '{' });
   assert.equal(invalid.status, 400);
-  assert.deepEqual(prompts, [prompt]);
+  assert.deepEqual(prompts, [{ prompt, rootAgent: 'orchestrator' }]);
+  assert.equal((await post({ prompt, rootAgent: 'alternate' })).status, 202);
+  assert.deepEqual(prompts.at(-1), { prompt, rootAgent: 'alternate' });
+});
+test('root chooser exposes only eligible identities and revalidates current permissions', async t => {
+  let calls = 0;
+  const { config, origin, post } = await setup(t, { enabled: () => true, busy: () => false,
+    submit: async () => { calls++; return { requestId: 'request-test', runId: 'run-test' }; } });
+  const catalog = async () => (await fetch(origin + '/api/agents')).json();
+  assert.deepEqual(await catalog(), { rootAgent: 'orchestrator', agents: [
+    { id: 'orchestrator', name: 'Orchestrator' },
+    { id: 'alternate', name: '<script>Alternate</script>' },
+  ] });
+  assert.equal((await fetch(origin + '/api/agents', { method: 'HEAD' })).status, 200);
+  // Inherited permissions qualify; an explicit replacement removes eligibility.
+  const save = (id, extra) => writeFile(join(config, `agents/${id}.json`), JSON.stringify({
+    schemaVersion: 3, id, name: id, extends: 'builtin:worker', ...extra,
+  }));
+  await save('alternate', { extends: 'config:orchestrator' });
+  assert.deepEqual((await catalog()).agents.map(a => a.id), ['orchestrator', 'alternate']);
+  await save('orchestrator', { availableTools: ['get_goal'] });
+  assert.equal((await post({ prompt: 'Stale selection', rootAgent: 'orchestrator' })).status, 400);
+  assert.deepEqual(await catalog(), { rootAgent: null, agents: [] });
+  assert.equal((await post({ prompt: 'No eligible default' })).status, 400);
+  await save('alternate', { availableTools: ['get_goal', 'update_goal'] });
+  assert.equal((await catalog()).rootAgent, 'alternate');
+  await writeFile(join(config, 'agents/alternate.json'), '{');
+  assert.equal((await fetch(origin + '/api/agents')).status, 503);
+  assert.equal((await post({ prompt: 'Invalid config', rootAgent: 'alternate' })).status, 503);
+  assert.equal(calls, 0);
 });
 test('viewer mode cannot submit; busy and preflight failures remain explicit', async t => {
   const viewer = await setup(t);

@@ -3,12 +3,18 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { chromium } from 'playwright-core';
 import { createAppServer } from '../source/server.ts';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { webConfig } from './helpers/web-config.mjs';
 
 const submitted = [];
+const config = await mkdtemp(join(tmpdir(), 'refainery-browser-config-'));
+await webConfig(config);
 const server = createAppServer(undefined, undefined, 'test', {
   enabled: () => true, busy: () => false,
-  submit: async prompt => { submitted.push(prompt); return { requestId: 'request-new', runId: 'run-new' }; },
-});
+  submit: async (prompt, rootAgent) => { submitted.push({ prompt, rootAgent }); return { requestId: 'request-new', runId: 'run-new' }; },
+}, config);
 let browser;
 try {
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
@@ -34,7 +40,13 @@ try {
       asOf: '2026-10-30T10:03:00Z', requests: records } });
   });
   await page.goto(origin);
-  const prompt = page.getByRole('textbox', { name: 'Request', exact: true });
+  const prompt = page.getByRole('textbox', { name: 'Goal', exact: true });
+  const chooser = page.getByRole('combobox', { name: 'Root agent', exact: true });
+  await page.waitForFunction(() => !document.querySelector('#root-agent').disabled);
+  assert.equal(await chooser.inputValue(), 'orchestrator');
+  assert.deepEqual(await chooser.locator('option').evaluateAll(options => options.map(o => o.value)), ['orchestrator', 'alternate']);
+  assert.equal(await chooser.locator('script').count(), 0);
+  await chooser.selectOption('alternate');
   const submit = page.locator('#submit-request');
   await page.locator('.request-card').first().waitFor();
   assert.equal(await page.locator('.request-card').count(), 5);
@@ -57,10 +69,13 @@ try {
   const text = '  <script>window.pwned = true</script>\nKeep my request.  ';
   await prompt.fill(text);
   await prompt.focus(); await page.keyboard.press('Tab');
+  assert.equal(await chooser.evaluate(e => e === document.activeElement), true);
+  await page.keyboard.press('Tab');
   assert.equal(await submit.evaluate(e => e === document.activeElement), true);
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => document.querySelector('#submit-status').textContent.startsWith('Started'));
-  assert.deepEqual(submitted, [text]);
+  assert.deepEqual(submitted, [{ prompt: text, rootAgent: 'alternate' }]);
+  assert(await chooser.isDisabled());
   assert.equal(await prompt.inputValue(), text);
   assert(await submit.isDisabled());
   assert.equal(snapshots, 1);
@@ -76,7 +91,7 @@ try {
   for (const width of [1280, 375]) {
     await page.setViewportSize({ width, height: 900 });
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    assert(await prompt.isVisible()); assert(await submit.isVisible());
+    assert(await prompt.isVisible()); assert(await submit.isVisible()); assert(await chooser.isVisible());
   }
   // Lost response: never claim failure or automatically retry an uncertain POST.
   await page.route('**/api/requests', async route => {
@@ -99,11 +114,24 @@ try {
   await viewer.goto(origin);
   await viewer.waitForFunction(() => document.querySelector('#submit-status').textContent.includes('Viewing only'));
   assert(await viewer.locator('#submit-request').isDisabled());
-  assert.match(await viewer.locator('#history-status').textContent(), /No requests yet/);
+  assert.match(await viewer.locator('#history-status').textContent(), /No goals yet/);
+  assert(await viewer.locator('#root-agent').isDisabled());
   await viewer.close();
+  const unavailable = await browser.newPage();
+  await unavailable.route('**/api/agents', route => route.fulfill({ json: { rootAgent: null, agents: [] } }));
+  await unavailable.goto(origin);
+  await unavailable.waitForFunction(() => document.querySelector('#submit-status').textContent.includes('No valid root agent'));
+  assert(await unavailable.locator('#submit-request').isDisabled());
+  assert(await unavailable.locator('#root-agent').isDisabled());
+  await unavailable.route('**/api/agents', route => route.fulfill({ status: 503,
+    json: { error: 'Agent configuration is unavailable or invalid.' } }));
+  await unavailable.reload();
+  await unavailable.waitForFunction(() => document.querySelector('#submit-status').textContent.includes('Agent configuration'));
+  assert(await unavailable.locator('#submit-request').isDisabled());
+  await unavailable.close();
   const noJS = await browser.newPage({ javaScriptEnabled: false });
   await noJS.goto(origin);
-  assert(await noJS.getByRole('button', { name: 'Submit' }).isDisabled());
+  assert(await noJS.getByRole('button', { name: 'Submit Goal' }).isDisabled());
   assert.match(await noJS.locator('noscript').textContent(), /Enable JavaScript/);
   await noJS.close();
   const reference = await browser.newPage();
@@ -122,4 +150,5 @@ try {
 } finally {
   await browser?.close();
   await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+  await rm(config, { recursive: true, force: true });
 }

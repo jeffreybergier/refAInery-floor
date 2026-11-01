@@ -8,7 +8,7 @@ export interface Acceptance { requestId: string; runId: string }
 export interface WebDispatch {
   enabled(): boolean;
   busy(): boolean;
-  submit(prompt: string): Promise<Acceptance>;
+  submit(prompt: string, rootAgent?: string): Promise<Acceptance>;
 }
 export class SubmissionError extends Error {
   readonly status: number;
@@ -40,10 +40,11 @@ export class RequestDispatcher implements WebDispatch {
     this.credentials = { OPENROUTER_API_KEY: credentials.OPENROUTER_API_KEY,
       GITHUB_TOKEN: credentials.GITHUB_TOKEN };
   }
-  async submit(prompt: string): Promise<Acceptance> {
+  async submit(prompt: string, rootAgent?: string): Promise<Acceptance> {
     if (!this.enabled()) throw new SubmissionError(503, "Submission is disabled. Start with serve --enable-submit.");
     if (this.busy()) throw new SubmissionError(409, "A request is already starting or running. Reload to see its saved progress.");
-    const child = fork(this.runner, ["--prompt-stdin"], {
+    const child = fork(this.runner, ["--prompt-stdin",
+      ...(rootAgent === undefined ? [] : ["--root-agent", rootAgent])], {
       stdio: ["pipe", "inherit", "inherit", "ipc"],
       env: { ...process.env, OPENROUTER_API_KEY: "", GITHUB_TOKEN: "", GH_TOKEN: "", ...this.credentials },
     });

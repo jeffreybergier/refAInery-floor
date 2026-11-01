@@ -55,7 +55,7 @@ body {
   .request-card-header { flex-direction: column-reverse; gap: .65rem; }
 }
 textarea.form-control { resize: vertical; min-height: 180px; }
-.form-control:focus { border-color: var(--furnace); box-shadow: 0 0 0 .2rem #ff9a5526; }
+.form-control:focus, .form-select:focus { border-color: var(--furnace); box-shadow: 0 0 0 .2rem #ff9a5526; }
 .btn-submit {
   --bs-btn-color: #17110d;
   --bs-btn-bg: var(--furnace);
@@ -71,4 +71,4 @@ textarea.form-control { resize: vertical; min-height: 180px; }
 }
 .skip-link { position: absolute; top: -100px; left: 1rem; z-index: 10; padding: .75rem 1rem; background: #101112; }
 .skip-link:focus { top: .5rem; }
-:where(a, button, textarea):focus-visible { outline: 3px solid #ffb57e; outline-offset: 4px; }
+:where(a, button, textarea, select):focus-visible { outline: 3px solid #ffb57e; outline-offset: 4px; }

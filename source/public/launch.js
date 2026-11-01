@@ -1,5 +1,6 @@
 const form = document.querySelector('#request-form');
 const prompt = document.querySelector('#request');
+const rootAgent = document.querySelector('#root-agent');
 const status = document.querySelector('#submit-status');
 const submit = document.querySelector('#submit-request');
 const list = document.querySelector('#request-list');
@@ -58,16 +59,36 @@ async function loadRequests() {
     const response = await fetch('/api/requests');
     const data = await response.json();
     if (!response.ok) throw new Error(data.error);
-    enabled = data.enabled && !data.busy;
-    submit.disabled = !enabled;
+    // History remains readable even if the current catalog cannot be loaded.
     document.querySelector('#history-count').textContent = `${data.requests.length} total · ${data.environment === 'prod' ? 'Production' : 'Test'}`;
     document.querySelector('#history-note').textContent = `Snapshot ${date(data.asOf)}. Reload this page for updates; no live refresh.`;
     for (const request of data.requests) renderRequest(request);
-    historyStatus.textContent = data.requests.length ? '' : 'No requests yet. Your first request will appear here after you submit and reload.';
+    historyStatus.textContent = data.requests.length ? '' : 'No goals yet. Your first goal will appear here after you submit and reload.';
     historyStatus.hidden = data.requests.length > 0;
+    try {
+      const catalogResponse = await fetch('/api/agents');
+      const catalog = await catalogResponse.json();
+      if (!catalogResponse.ok) throw new Error(catalog.error);
+      if (!catalog.agents?.length || !catalog.agents.some(agent => agent.id === catalog.rootAgent)) {
+        throw new Error('No valid root agent is available.');
+      }
+      rootAgent.replaceChildren(...catalog.agents.map(agent => {
+        const option = element('option', '', `${agent.name} (${agent.id})`);
+        option.value = agent.id;
+        return option;
+      }));
+      rootAgent.value = catalog.rootAgent;
+      enabled = data.enabled && !data.busy;
+      rootAgent.disabled = !enabled;
+      submit.disabled = !enabled;
+    } catch (error) {
+      rootAgent.replaceChildren(element('option', '', 'Agents unavailable'));
+      showStatus(error.message || 'Agent configuration is unavailable. Reload to try again.');
+      return;
+    }
     if (!data.enabled) showStatus('Viewing only. Start production with serve --enable-submit to authorize execution.');
-    else if (data.busy) showStatus('A request is already starting or running. Reload to see saved progress before submitting another.');
-    else if (data.environment === 'prod') showStatus('Production requests use paid model calls and can modify the storage workspace.');
+    else if (data.busy) showStatus('A goal is already starting or running. Reload to see saved progress before submitting another.');
+    else if (data.environment === 'prod') showStatus('Production goals use paid model calls and can modify the storage workspace.');
   } catch (error) {
     historyStatus.textContent = error.message || 'Could not load saved requests. Reload to try again.';
     showStatus('Submission is unavailable until saved requests can be loaded.');
@@ -77,23 +98,25 @@ form.addEventListener('submit', async event => {
   event.preventDefault();
   if (pending || submitted || !enabled) return;
   if (!prompt.value.trim()) {
-    prompt.setCustomValidity('Enter a request.');
+    prompt.setCustomValidity('Enter a goal.');
     prompt.reportValidity();
     return;
   }
+  if (!rootAgent.value || !form.reportValidity()) return;
   pending = true;
+  rootAgent.disabled = true;
   submit.disabled = true;
   prompt.readOnly = true;
   submit.textContent = 'Starting…';
-  showStatus('Checking the saved workflow and starting your request…');
+  showStatus('Checking the saved workflow and starting your goal…');
   try {
     const response = await fetch('/api/requests', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Refainery-Request': 'submit' },
-      body: JSON.stringify({ prompt: prompt.value }),
+      body: JSON.stringify({ prompt: prompt.value, rootAgent: rootAgent.value }),
     });
     const data = await response.json();
     if (!response.ok) {
-      showStatus(data.error || 'The request could not start. Reload to inspect saved records.');
+      showStatus(data.error || 'The goal could not start. Reload to inspect saved records.');
       // Intake may have written records before failing. Require a fresh snapshot
       // rather than accidentally resubmitting an uncertain request.
       submitted = true;
@@ -103,10 +126,10 @@ form.addEventListener('submit', async event => {
     showStatus(`Started ${data.requestId}. Reload this page to see its saved progress. The list below remains the snapshot you loaded.`);
   } catch {
     submitted = true;
-    showStatus('Could not confirm submission. It may have started. Reload to inspect saved requests before trying again.');
+    showStatus('Could not confirm submission. It may have started. Reload to inspect saved goals before trying again.');
   } finally {
     pending = false;
-    submit.textContent = submitted ? 'Reload to Submit Again' : 'Submit';
+    submit.textContent = submitted ? 'Reload to Submit Again' : 'Submit Goal';
     submit.disabled = submitted || !enabled;
     prompt.readOnly = false;
   }

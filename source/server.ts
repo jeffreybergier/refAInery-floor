@@ -6,6 +6,8 @@ import { readSession } from "./backend/sessions.ts";
 import { SCRIPT_FREE_DOCUMENT_POLICY } from "./backend/pi-export.ts";
 import { SubmissionError, type WebDispatch } from "./backend/web-dispatch.ts";
 import { loadTimeline, timelinePage } from "./backend/timeline.ts";
+import { loadAgentConfiguration } from "./backend/agent-config.ts";
+import { configRoot } from "./environment.ts";
 
 // Explicit routes keep source, configuration, and credentials out of the web root.
 const assets = new Map([
@@ -20,10 +22,21 @@ const assets = new Map([
   ]],
 ]);
 
+async function rootAgentCatalog(root: string) {
+  const configuration = await loadAgentConfiguration(root);
+  const agents = configuration.agents
+    .filter(agent => ["get_goal", "update_goal"].every(tool => agent.availableTools.includes(tool)))
+    .map(({ id, name }) => ({ id, name }));
+  const rootAgent = agents.some(agent => agent.id === configuration.rootAgent)
+    ? configuration.rootAgent : agents[0]?.id ?? null;
+  return { rootAgent, agents };
+}
+
 // Preserve the saved-record API and existing caller argument positions.
 // Historical design-fixture serving has been retired.
 export function createAppServer(_preview?: undefined, production?: Store,
-  environment: "test" | "prod" = "prod", dispatch?: WebDispatch) {
+  environment: "test" | "prod" = "prod", dispatch?: WebDispatch,
+  configurationRoot = configRoot) {
   return createServer(async (request, response) => {
     response.setHeader("X-Content-Type-Options", "nosniff");
     response.setHeader("Content-Security-Policy",
@@ -65,12 +78,22 @@ export function createAppServer(_preview?: undefined, production?: Store,
           chunks.push(Buffer.from(chunk));
         }
         let prompt: string;
+        let rootAgent: string | undefined;
         try {
           const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-          if (!body || Object.keys(body).length !== 1) throw new Error("Invalid body");
+          if (!body || Array.isArray(body) ||
+              Object.keys(body).some(key => !["prompt", "rootAgent"].includes(key))) throw new Error("Invalid body");
           prompt = requireText(body.prompt);
-        } catch { sendJSON(400, { error: "Enter a request of 1–65,536 characters." }); return; }
-        sendJSON(202, await dispatch.submit(prompt));
+          if (body.rootAgent !== undefined && (typeof body.rootAgent !== "string" ||
+              !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(body.rootAgent))) throw new Error("Invalid agent");
+          rootAgent = body.rootAgent;
+        } catch { sendJSON(400, { error: "Enter a goal of 1–65,536 characters and a valid root agent." }); return; }
+        const catalog = await rootAgentCatalog(configurationRoot);
+        rootAgent ??= catalog.rootAgent ?? undefined;
+        if (!rootAgent || !catalog.agents.some(agent => agent.id === rootAgent)) {
+          sendJSON(400, { error: "Choose a root agent with get_goal and update_goal access from the current catalog." }); return;
+        }
+        sendJSON(202, await dispatch.submit(prompt, rootAgent));
       } catch (error) {
         sendJSON(error instanceof SubmissionError ? error.status : 503,
           { error: error instanceof SubmissionError ? error.message : "Submission failed. Reload to inspect saved records before retrying." });
@@ -83,6 +106,15 @@ export function createAppServer(_preview?: undefined, production?: Store,
       return;
     }
 
+    // Expose only chooser metadata, not instructions, skills or configuration sources.
+    if (pathname === "/api/agents") {
+      try {
+        sendJSON(200, await rootAgentCatalog(configurationRoot));
+      } catch {
+        sendJSON(503, { error: "Agent configuration is unavailable or invalid. Submission is unavailable." });
+      }
+      return;
+    }
     // No user-supplied path is ever passed to the filesystem.
     if (pathname === "/api/requests") {
       try {
