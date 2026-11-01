@@ -36,6 +36,13 @@
       <div class="job-workspace">
         <aside class="agent-sidebar" aria-labelledby="agents-heading" hidden>
           <div class="sidebar-heading"><h2 id="agents-heading">Agents in this run</h2><span id="agent-count"></span></div>
+          <div class="timeline-order">
+            <label for="timeline-order">View order</label>
+            <select id="timeline-order" aria-controls="timeline agent-roster" disabled>
+              <option value="chronological">Chronological</option>
+              <option value="reverse">Reverse-Chronological</option>
+            </select>
+          </div>
           <p class="sidebar-note">Numbers identify agent instances. Highlighting follows the section you’re reading—not live execution.</p>
           <nav aria-label="Agent activity"><ol id="agent-roster" class="agent-roster"></ol></nav>
           <details id="agent-directory" class="agent-directory" hidden>
@@ -49,7 +56,7 @@
             <div><p class="eyebrow">Saved conversation</p><h2 id="activity-heading">Activity</h2><p id="item-count" class="item-count"></p></div>
             <button id="technical-toggle" class="technical-toggle" type="button" aria-pressed="false" aria-controls="timeline" hidden>Expand Supporting Details</button>
           </div>
-          <p class="timeline-explainer">Each section belongs to one agent. Call and Result rows share a tool reference (T01, T02…). Expand a row for details; the recorded order is preserved.</p>
+          <p class="timeline-explainer"><span id="timeline-order-note" role="status">Oldest first.</span> Each section belongs to one agent. Call and Result rows share a tool reference (T01, T02…). Message contents always keep their recorded order.</p>
           <p id="load-status" role="status" class="text-body-secondary">Loading saved activity…</p>
           <div id="timeline"></div>
           <details class="mt-4" id="session-downloads" hidden><summary>Source JSONL Downloads</summary><ul id="session-links" class="mt-3"></ul></details>

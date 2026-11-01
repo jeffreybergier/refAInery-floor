@@ -39,6 +39,11 @@ try {
   assert.equal(await page.locator('.timeline-item').count(), expected.totalItems);
   assert.equal(await page.locator('#load-more').count(), 0);
   assert.match(await page.locator('#item-count').textContent(), /Complete snapshot/);
+  const viewOrder = page.getByRole('combobox', { name: 'View order' });
+  assert(await viewOrder.isEnabled());
+  assert.equal(await viewOrder.inputValue(), 'chronological');
+  assert.deepEqual(await viewOrder.locator('option').allTextContents(), ['Chronological', 'Reverse-Chronological']);
+  assert.equal(await page.locator('#timeline-order-note').textContent(), 'Oldest first.');
   const jobRequests = () => requests.filter(request => request.url().includes('/api/jobs/'));
   assert.equal(jobRequests().length, 1, 'the entire job comes from one request');
   assert.equal(jobRequests()[0].url(), `${origin}/api/jobs/${flow.state.runId}/snapshot`);
@@ -198,6 +203,64 @@ try {
   const errorDirections = await page.locator('.tool-record.item-error .tool-row').evaluateAll(rows => rows.map(row => row.dataset.direction));
   assert(errorDirections.includes('call') && errorDirections.includes('result'));
   assert.equal(jobRequests().length, 1);
+
+  // Reverse the entire native-record sequence, not just agent groups or CSS
+  // paint order. Headers, IDs, message-block order and lazy/open state survive.
+  const chronologicalIds = allItems.map(item => item.id);
+  const chronologicalGroups = expected.groups.map(group => group.id);
+  const rosterIdentity = await page.locator('.roster-entry').evaluateAll(entries =>
+    entries.map(entry => [entry.dataset.agentId, entry.querySelector('.agent-number').textContent]));
+  const retained = await page.evaluateHandle(() => ({
+    nodes: [...document.querySelectorAll('#timeline *')],
+    details: [...document.querySelectorAll('#timeline details')].map(e => [e, e.open]),
+    references: [...document.querySelectorAll('.tool-ref')].map(e => [e, e.textContent]),
+    blocks: [...document.querySelectorAll('.record-blocks')].map(e => [e, [...e.children]]),
+  }));
+  const orderRequests = requests.filter(request => request.url().startsWith(origin)).length;
+  await viewOrder.focus(); await page.keyboard.press('ArrowDown');
+  assert.equal(await viewOrder.inputValue(), 'reverse', 'the native order control works from the keyboard');
+  for (const direction of ['reverse', 'chronological', 'reverse', 'chronological']) {
+    await viewOrder.selectOption(direction);
+    const reversed = direction === 'reverse';
+    assert.equal(await viewOrder.inputValue(), direction);
+    assert.equal(await page.locator('#timeline-order-note').textContent(), reversed ? 'Newest first.' : 'Oldest first.');
+    assert.deepEqual(await page.locator('.timeline-item').evaluateAll(items => items.map(item => item.id)),
+      reversed ? [...chronologicalIds].reverse() : chronologicalIds);
+    assert.deepEqual(await page.locator('#timeline > .activity-group').evaluateAll(items => items.map(item => item.id)),
+      reversed ? [...chronologicalGroups].reverse() : chronologicalGroups);
+    assert.deepEqual(await page.locator('.roster-entry').evaluateAll(entries =>
+      entries.map(entry => [entry.dataset.agentId, entry.querySelector('.agent-number').textContent])),
+      reversed ? [...rosterIdentity].reverse() : rosterIdentity, 'agent numbers stay attached to their instances');
+    assert(await retained.evaluate(({ nodes, details, references, blocks }) =>
+      nodes.every(node => node.isConnected) && nodes.length === document.querySelectorAll('#timeline *').length &&
+      details.every(([element, open]) => element.open === open) &&
+      references.every(([element, text]) => element.textContent === text) &&
+      blocks.every(([element, children]) => children.every((child, index) => element.children[index] === child))),
+    'reordering reuses every node, retains open state and references, and constructs no hidden detail bodies');
+    for (const agent of expected.agents) {
+      const visibleGroups = reversed ? [...expected.groups].reverse() : expected.groups;
+      const firstGroup = visibleGroups.find(group => group.agentId === agent.id);
+      assert.equal(await page.locator(`#agent-roster [data-agent-id="${agent.id}"] a`).getAttribute('href'), `#${firstGroup.id}`);
+    }
+    const upper = reversed ? toolOnlyResult : toolOnlyCall;
+    const lower = reversed ? toolOnlyCall : toolOnlyResult;
+    assert(await upper.evaluate(e => e.classList.contains('tool-pair-start')));
+    assert(await lower.evaluate(e => e.classList.contains('tool-pair-end')));
+    assert.equal(await upper.evaluate(e => e.nextElementSibling.id), await lower.getAttribute('id'));
+    assert.equal(await upper.evaluate(e => getComputedStyle(e, '::after').borderTopWidth), '1px');
+    assert.equal(await lower.evaluate(e => getComputedStyle(e, '::after').borderBottomWidth), '1px');
+    if (reversed) {
+      await roster.click();
+      await page.waitForFunction(() => document.querySelector('#agent-roster [data-agent-id="agent-006"] a').getAttribute('aria-current') === 'location');
+      const rootLink = page.locator('#agent-roster [data-agent-id="agent-001"] a');
+      await rootLink.click();
+      assert(page.url().endsWith(`#${expected.groups.findLast(group => group.agentId === 'agent-001').id}`));
+      await page.waitForFunction(() => document.querySelector('#agent-roster [data-agent-id="agent-001"] a').getAttribute('aria-current') === 'location');
+    }
+  }
+  await retained.dispose();
+  assert.equal(requests.filter(request => request.url().startsWith(origin)).length, orderRequests,
+    'changing order and navigation make no network reads');
 
   // Bulk expansion builds all supporting details locally, but not JSON payloads.
   // Collapse preserves attention-worthy diagnostics and reuses already-built DOM.
@@ -454,6 +517,36 @@ try {
     return !host.style.height && host.clientHeight >= element.clientHeight;
   }), 'tables grow with the page instead of using fixed-height editor viewports');
 
+  // Expanded source/table/preview state also survives reversal, including on
+  // phones. Reciprocal links and bulk collapse/expansion work in either order.
+  await mixed.locator('.json-payload > summary').click();
+  const expandedState = await page.evaluateHandle(() => ({
+    raw: document.querySelector('.json-payload[open] pre'),
+    nested: [...document.querySelectorAll('.structured-nested[open]')],
+  }));
+  for (const width of [1280, 375, 320]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await viewOrder.selectOption('reverse');
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert(await expandedState.evaluate(({ raw, nested }) => raw.isConnected && raw.closest('details').open &&
+      nested.length > 0 && nested.every(element => element.isConnected && element.open)));
+    assert.deepEqual(JSON.parse(await mixed.locator('.json-payload pre').textContent()), expectedMixed.payload);
+    await linkedCall.locator('.related-item').click();
+    assert(page.url().endsWith(`#${expectedMixed.blocks[3].relatedItemId}`));
+    await linkedResult.locator('.record-body > .related-item').click();
+    assert(page.url().endsWith(`#${expectedMixed.id}-block-3`));
+    assert(await linkedCall.locator('.block-body').isVisible());
+    await page.locator('#technical-toggle').click();
+    assert.equal(await page.locator('.support-disclosure[open]:not([data-keep-open])').count(), 0);
+    assert.equal(await page.locator('.tool-record.item-error > details:not([open])').count(), 0);
+    await page.locator('#technical-toggle').click();
+    await viewOrder.selectOption('chronological');
+  }
+  await expandedState.dispose();
+  await mixed.locator('.json-payload > summary').click();
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  assert.equal(jobRequests().length, 1);
+
   // Fresh fragment navigation reaches records beyond the old first page, and
   // even blocks inside unbuilt compact records, using just one snapshot request.
   const lateResult = expected.groups.flatMap(group => group.items).slice(100).find(item => item.kind === 'tool-result' && !item.isError);
@@ -469,6 +562,17 @@ try {
     assert.equal(await fresh.locator('.json-payload[open], .json-payload pre').count(), 0);
     assert.equal(await fresh.locator('.compact-record .record-body').count(),
       target === lateResult.id || target.startsWith(`${toolOnly.id}-`) ? 1 : 0);
+    await fresh.getByRole('combobox', { name: 'View order' }).selectOption('reverse');
+    await fresh.evaluate(id => {
+      history.replaceState(null, '', location.pathname);
+      location.hash = id;
+    }, target);
+    await fresh.waitForFunction(id => {
+      const rect = document.getElementById(id)?.getBoundingClientRect();
+      return rect && rect.top >= 0 && rect.top < innerHeight;
+    }, target);
+    assert(await fresh.locator(`#${target}`).isVisible());
+    assert.equal(await fresh.locator('.json-payload[open], .json-payload pre').count(), 0);
     assert.equal(reads, 1);
     await fresh.close();
   }
@@ -483,6 +587,8 @@ try {
   await page.waitForTimeout(350);
   assert.equal(await page.locator('#snapshot-note').textContent(), savedNote);
   assert.equal(jobRequests().length, oldReads);
+  await viewOrder.selectOption('reverse');
+  assert.equal(jobRequests().length, oldReads, 'order changes keep using the captured revision');
   await page.evaluate(() => history.replaceState(null, '', location.pathname));
   const nextSnapshot = page.waitForResponse(response => response.url().endsWith('/snapshot'));
   await page.reload(); await page.locator('.timeline-item').first().waitFor();
@@ -490,6 +596,8 @@ try {
   assert.equal(jobRequests().length, oldReads + 1);
   assert.equal(await page.locator('.timeline-item').count(), expected.totalItems);
   assert.equal(await page.locator('.compact-record .record-body').count(), 0, 'reload starts with deferred details again');
+  assert.equal(await viewOrder.inputValue(), 'chronological', 'each visit defaults to recorded order');
+  assert.deepEqual(await page.locator('.timeline-item').evaluateAll(items => items.map(item => item.id)), chronologicalIds);
   await page.goto(`${origin}/jobs/${interrupted.flow.state.runId}`);
   await page.locator('.timeline-item').first().waitFor();
   assert.match(await page.locator('#job-status').textContent(), /Archived.*Interrupted/);
@@ -498,6 +606,7 @@ try {
   await page.goto(`${origin}/jobs/run-missing`);
   await page.waitForFunction(() => document.querySelector('#load-status').textContent.includes('unavailable'));
   assert.equal(await page.locator('.timeline-item').count(), 0);
+  assert(await page.locator('#timeline-order').isDisabled());
   const failedReads = jobRequests().length;
   await page.waitForTimeout(350);
   assert.equal(jobRequests().length, failedReads, 'unavailable snapshots never retry automatically');
@@ -506,7 +615,7 @@ try {
   assert.match(await noJS.locator('noscript').textContent(), /never executes a job/);
   await noJS.close();
   assert.deepEqual(errors, []);
-  console.log('Timeline browser passed: agent-owned sections and reading indicator, equal call/result rows, scoped tool references and adjacent pairs, atomic/lazy records, exact payloads, deep links, safe content/CSP, mobile layout and one static snapshot request.');
+  console.log('Timeline browser passed: reversible full-view ordering, retained DOM/state and keyboard control, agent-owned sections and reading indicator, equal call/result rows, scoped tool references and adjacent pairs, atomic/lazy records, exact payloads, deep links, safe content/CSP, mobile layout and one static snapshot request.');
 } finally {
   await browser?.close();
   if (server) await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });

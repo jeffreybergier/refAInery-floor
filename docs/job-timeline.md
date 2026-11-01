@@ -11,15 +11,17 @@ The page is a message-first saved conversation, with a run overview and a sticky
 agent roster on desktop (a two-column roster above the conversation on phones).
 Each agent instance has a stable display number, frozen definition name, instance
 ID, task, parent and saved status. Repeated definitions remain distinguishable.
-Roster links jump to the first saved activity for that instance. All published
+Roster links jump to the first activity in the selected view order for that
+instance: earliest in chronological order, latest in reverse order. All published
 records arrive in one snapshot request, so every published agent is immediately
 navigable. Agents without published activity are explicitly labeled. The roster
 marks the section being read with **Reading this section** and `aria-current`.
 This is local scroll position, not worker liveness: passive scroll/resize events
 schedule a frame to locate the section, with no polling or storage reads.
 
-One list follows serial execution. A contiguous stretch from an agent instance
-is one group, with alternating dark backgrounds and a sticky header showing its
+One list follows serial execution, oldest first by default. A contiguous stretch
+from an agent instance is one group, with alternating dark backgrounds and a
+sticky header showing its
 number, name, assigned task, parent and conversation number. Root groups start
 flush left; each child adds 16px. Visual indentation stops at 64px on desktop and
 24px on phones; the full ancestry label remains. This does not limit nesting.
@@ -39,6 +41,26 @@ cards; they are never merged into calls. Record fields such as prompt sections,
 diagnostics and nested-call metadata are labeled separately from content-array
 blocks. An assistant message is not necessarily an entire agent turn.
 
+### View order
+
+The sidebar's keyboard-accessible **View order** dropdown offers **Chronological**
+and **Reverse-Chronological**. Reverse order shows newest activity first by
+reversing both the agent sections and the records inside each section, including
+workflow annotations. This is the exact reverse of recorded journal order, not a
+new timestamp sort. The agent roster also reverses, without renumbering instances.
+
+Changing direction moves existing DOM nodes in actual reading/tab order and shows
+the beginning of the selected conversation order. Section headers remain above
+their records. Reading-position highlighting and roster links follow the new
+order. Each message's internal content blocks, original payloads, source IDs,
+agent numbers and tool references stay unchanged. Built previews, expanded JSON,
+and open disclosures are retained; unbuilt details remain lazy. Pair brackets
+flip to surround result/call rows in reverse order, and reciprocal links work in
+both directions.
+
+This is a page-local view choice, with no additional requests or storage changes.
+Each new visit or manual reload starts in chronological order.
+
 ### Tool rows and references
 
 Calls and results use the same compact surface, padding, typography, summary,
@@ -55,9 +77,9 @@ call IDs remain available in expanded details and the unmodified JSON payload.
 
 Adjacent standalone call/result records in the same agent stretch get a subtle
 connecting bracket. No records are moved or merged to form a pair. Separated
-pairs, multiple-call messages, handoffs and resumed groups retain their original
-order and use the same reference plus **Jump to Call / Result** links. A tool-only
-message with several calls exposes lightweight per-call rows and interleaved
+pairs, multiple-call messages, handoffs and resumed groups follow the selected
+view order and use the same reference plus **Jump to Call / Result** links. A
+tool-only message with several calls exposes lightweight per-call rows and interleaved
 reasoning disclosures, with one source payload for the whole native record.
 
 ### Information levels
@@ -210,8 +232,9 @@ The viewer calls `GET /api/jobs/<run-id>/snapshot` exactly once per visit. It
 returns schema version 2 with metadata and **all** grouped records/annotations,
 including their complete payloads and a snapshot `revision`. There is no Load
 More button, continuation request, detail fetch, polling or automatic retry.
-Navigating between agents, expanding details, and following call/result links
-operate entirely on that captured data. Only a manual reload reads a new snapshot.
+Changing view order, navigating between agents, expanding details, and following
+call/result links operate entirely on that captured data. Only a manual reload
+reads a new snapshot.
 
 The server reconstructs and validates history once for this response, rather than
 once per page. All record shells, tool-row summaries and prominent messages are
@@ -268,7 +291,9 @@ call/result scoping, unpublished tails, corruption and read-only route behavior.
 The browser test reads the same actual fixture files through the HTTP routes and
 checks every item style, atomic mixed-message cards, exact JSON equality,
 message prominence, section ownership and accessible labels, reading-position
-highlighting, equal call/result styles at desktop and phone widths, adjacent-pair
+highlighting in both view orders, exact full-sequence reversal and restoration,
+stable identities and retained DOM/disclosure state, keyboard order selection,
+equal call/result styles at desktop and phone widths, adjacent-pair
 brackets, session/branch-safe references, multiple-call record order and lazy bodies,
 one-time construction and reuse, bulk expansion,
 deep links into unbuilt blocks, conditional preview expansion, responsive

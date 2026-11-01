@@ -309,14 +309,20 @@ compact expandable rows for tools, results, reasoning and setup. Errors remain
 prominent. Each section's numbered sticky header establishes agent ownership,
 assignment, parent and resumed conversation, without repeating the agent name on
 every row. The roster highlights the section being read, not live execution.
+Its View order dropdown switches between Chronological (the default) and
+Reverse-Chronological: the roster, timeline sections and records reverse locally,
+while message contents, identities and expanded details remain intact. Agent
+links jump to the earliest or latest stretch for the selected order. Changing
+order makes no new request; a new visit starts in chronological order.
 Tool calls and results use matching compact rows, distinct Call/Result labels,
 and shared T01/T02 display references based on the recorded links. Adjacent
-standalone pairs have a subtle bracket; other pairs stay in their original
-positions. All published activity is available immediately from one complete
+standalone pairs have a subtle bracket; other pairs stay in the selected
+record sequence. All published activity is available immediately from one complete
 saved snapshot; there is no Load More button or background paging.
-Published native JSONL records retain the workflow journal's causal order, with
-indented groups and explicit handoffs/returns and context rollover. Each native
-record stays intact: assistant text, reasoning and tool calls remain ordered
+Published native JSONL records retain the workflow journal's causal order, browsed
+in either direction, with indented groups and explicit handoffs/returns and
+context rollover. Each native record stays intact: assistant text, reasoning
+and tool calls remain ordered
 sub-blocks; tool results remain separate records. Multiple-call records expose a
 lightweight row for each call without splitting their source record. Collapsed
 records and supporting blocks build previews, tables and images only when opened.

@@ -17,6 +17,10 @@ let readingGroups = [];
 let readingAgent = null;
 let readingFrame = 0;
 const technicalToggle = document.querySelector('#technical-toggle');
+const orderSelect = document.querySelector('#timeline-order');
+// Order is a local presentation choice for this visit, never a storage sort.
+orderSelect.value = 'chronological';
+let reverseOrder = false;
 let technicalExpanded = false;
 function agentNumber(agent) { return `#${String([...agents.keys()].indexOf(agent.id) + 1).padStart(2, '0')}`; }
 function agentLabel(agent) { return agent ? `${agent.name} ${agentNumber(agent)}` : 'Workflow'; }
@@ -133,6 +137,53 @@ function scheduleReadingUpdate() {
 }
 window.addEventListener('scroll', scheduleReadingUpdate, { passive: true });
 window.addEventListener('resize', scheduleReadingUpdate);
+function updateActivityNavigation(orderedGroups) {
+  readingGroups = orderedGroups;
+  const seen = new Set();
+  for (const group of readingGroups) {
+    const agentId = group.dataset.agentId;
+    const link = rosterLinks.get(agentId);
+    if (!link || seen.has(agentId)) continue;
+    seen.add(agentId);
+    // Jump to the first visible stretch: earliest or latest, depending on order.
+    link.href = `#${group.id}`;
+    link.removeAttribute('aria-disabled');
+    if (agentId !== readingAgent) link.querySelector('.roster-availability').textContent = 'Jump to activity ↗';
+  }
+  scheduleReadingUpdate();
+}
+function setTimelineOrder(reverse) {
+  if (reverse === reverseOrder) return;
+  reverseOrder = reverse;
+  const orderedGroups = [...groups.values()];
+  const orderedAgents = [...rosterLinks.values()];
+  if (reverse) { orderedGroups.reverse(); orderedAgents.reverse(); }
+  // Move existing nodes in actual reading/tab order. Never rebuild records or
+  // reverse content blocks inside a message; open details and lazy bodies survive.
+  for (const group of orderedGroups) {
+    const items = [...group.querySelectorAll(':scope > .timeline-item')].reverse();
+    for (const item of items) group.append(item);
+    timeline.append(group);
+  }
+  const roster = document.querySelector('#agent-roster');
+  for (const link of orderedAgents) roster.append(link.parentElement);
+  // A result precedes its call in reverse order; brackets still enclose the pair.
+  for (const [id, position] of adjacentTools) {
+    const item = document.getElementById(id);
+    const start = (position === 'start') !== reverse;
+    item.classList.toggle('tool-pair-start', start);
+    item.classList.toggle('tool-pair-end', !start);
+  }
+  document.querySelector('#timeline-order-note').textContent = reverse ? 'Newest first.' : 'Oldest first.';
+  updateActivityNavigation(orderedGroups);
+  // Show the beginning of the new order, rather than leaving scroll anchoring
+  // on an arbitrary record halfway through the newly reversed conversation.
+  requestAnimationFrame(() => {
+    document.querySelector('.activity-column').scrollIntoView({ block: 'start' });
+    scheduleReadingUpdate();
+  });
+}
+orderSelect.addEventListener('change', () => setTimelineOrder(orderSelect.value === 'reverse'));
 function itemSummary(item) {
   return snippet(item.blocks.map(block => block.kind === 'tool-call'
     ? `${block.title.replace('Tool Call · ', '')}: ${blockSummary(block)}`
@@ -447,12 +498,6 @@ function appendGroup(group) {
       if (agent.parentId) heading.append(node('p', 'agent-path', agent.ancestry.join(' › ')));
     }
     if (agent) target.append(heading);
-    const rosterLink = rosterLinks.get(group.agentId);
-    if (rosterLink && !rosterLink.hasAttribute('href')) {
-      rosterLink.href = `#${group.id}`;
-      rosterLink.removeAttribute('aria-disabled');
-      rosterLink.querySelector('.roster-availability').textContent = 'Jump to activity ↗';
-    }
     groups.set(group.id, target);
     timeline.append(target);
   }
@@ -473,11 +518,11 @@ async function loadSnapshot() {
     }
     indexTools(data);
     for (const group of data.groups) appendGroup(group);
-    readingGroups = [...groups.values()];
-    scheduleReadingUpdate();
+    updateActivityNavigation([...groups.values()]);
     const count = timeline.querySelectorAll('.timeline-item').length;
     document.querySelector('#item-count').textContent = `${count} saved records / annotations · Complete snapshot`;
     technicalToggle.hidden = count === 0;
+    orderSelect.disabled = count === 0;
     revealHash();
     requestAnimationFrame(() => { for (const update of previewUpdates.values()) update(); });
     loadStatus.textContent = count ? '' : 'No published activity yet.';

@@ -25,6 +25,10 @@
 .sidebar-heading { display: flex; align-items: center; justify-content: space-between; }
 .sidebar-heading h2 { font-size: .9rem; font-weight: 600; margin: 0; }
 .sidebar-heading > span { font: .72rem ui-monospace, monospace; color: #b0aaa3; }
+.timeline-order { margin-top: 1rem; }
+.timeline-order label { display: block; font-size: .7rem; color: #bfb0a4; margin-bottom: .35rem; }
+.timeline-order select { width: 100%; min-width: 0; border: 1px solid #59514b; border-radius: 6px; padding: .55rem .5rem; background: #24211f; color: #dfc7b3; font-size: .76rem; }
+.timeline-order select:focus-visible { outline: 2px solid #ffb57e; outline-offset: 3px; }
 .sidebar-note { color: #aaa5a0; font-size: .72rem; line-height: 1.6; margin: .7rem 0 1rem; }
 .agent-roster { list-style: none; margin: 0; padding: 0; display: grid; gap: .6rem; }
 .roster-link { display: block; border: 1px solid #3b3b3c; border-radius: 8px; padding: .85rem; background: #1b1c1e; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
