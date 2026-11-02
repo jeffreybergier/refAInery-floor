@@ -319,9 +319,13 @@ lines, and historical publication hashes are checked in a forward pass.
 The viewer initially fetches at most 100 compact records (configurable up to 200),
 not the complete transcript or unopened payloads. Previous/Next links use pinned
 keyset cursors. Native GET filters retain level, literal full-text substring
-search, page size and chronological/reverse order in the URL. Levels are cumulative:
-Workflow, Conversation (default), Activity, and Details. Errors remain visible;
-mixed messages keep their source block indexes. Search includes full readable
+search, page size, chronological/reverse order and the tool-error override in the
+URL. Levels are cumulative: Workflow, Conversation (default), Activity, and
+Details. Tool failures belong to Activity (3). **Always Show Tool Errors** is on
+by default and also exposes them at lower levels; switching it off restores
+strict tool tiers, without hiding non-tool failures. The toggle applies immediately
+and still respects search. Mixed messages keep their source block indexes.
+Search includes full readable
 text even when a match is outside the preview, but excludes opaque signatures,
 image data and redacted reasoning. Search never accepts SQL.
 

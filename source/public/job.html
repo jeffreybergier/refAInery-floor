@@ -71,10 +71,12 @@
                 <input id="timeline-search" name="q" type="search" maxlength="512" placeholder="Literal text, including unopened details">
                 <button class="technical-toggle" type="submit">Apply filters</button><a id="clear-filters" href="">Clear</a>
               </div>
+              <input type="hidden" name="toolErrors" value="1">
+              <label class="updates-control" for="always-tool-errors"><input id="always-tool-errors" type="checkbox" checked> Always Show Tool Errors</label>
               <label class="updates-control" for="check-updates"><input id="check-updates" name="updates" type="checkbox" value="1"> Auto-refresh newest activity (every 5 seconds)</label>
             </fieldset>
           </form>
-          <p class="timeline-explainer"><span id="timeline-order-note"></span> Levels include the preceding levels; errors remain visible. Full records are fetched only when opened. Search includes full readable text, not opaque signatures or image data.</p>
+          <p class="timeline-explainer"><span id="timeline-order-note"></span> Levels include the preceding levels. Tool failures belong to Activity (3); Always Show Tool Errors also shows them at lower levels. Other run/message errors remain visible. Search still filters errors. Full records are fetched only when opened. Search includes full readable text, not opaque signatures or image data.</p>
           <p id="updates-status" class="updates-status" role="status"></p>
           <nav class="timeline-pagination" data-pagination aria-label="Activity pages"></nav>
           <p id="load-status" role="status" class="text-body-secondary">Loading saved activity…</p>

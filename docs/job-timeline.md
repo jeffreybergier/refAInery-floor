@@ -96,11 +96,12 @@ overlapping publication. It remains a separate compatibility API.
 The default URL is equivalent to:
 
 ```text
-/jobs/<run-id>?level=2&order=asc&limit=100
+/jobs/<run-id>?level=2&order=asc&limit=100&toolErrors=1
 ```
 
 The **Apply filters** form uses ordinary same-origin GET navigation. URLs retain
-level, search, order and page size; Back/Forward and bookmarks work normally.
+level, search, order, page size and the tool-error override; Back/Forward and
+bookmarks work normally.
 Changing filters does not need an endpoint per operation or a client-side router.
 The UI offers 25/50/100/200 records per page. Previous/Next links use keyset
 cursors, not increasingly large offsets or infinite scrolling. Groups may span
@@ -110,15 +111,29 @@ Levels are cumulative:
 
 1. **Workflow:** delegation, returns, rollover and run lifecycle markers.
 2. **Conversation:** harness/input and agent text/image notices.
-3. **Activity:** compact calls, results and other technical/session events.
+3. **Activity:** compact calls, results (including failures) and other technical/session events.
 4. **Details:** recorded reasoning and supporting block previews, with complete
    records available on demand. This does not expand/download every payload.
 
-Errors retain an attention marker and bounded diagnostics at every level. Search
-still filters nonmatching errors. A mixed assistant record remains one outer
-record; blocks have their own visibility levels and original content indexes.
-Hiding tools cannot hide the text in that same assistant message. Unknown entry
-families remain inspectable rather than being discarded.
+Tool failures are classified as level 3, not level 1. The separate **Always Show
+Tool Errors** checkbox is enabled by default, preserving their visibility at
+levels 1–2. Switching it off hides them at those levels; levels 3–4 still show
+them. This includes failed tool results, failed tool-only assistant records and
+failed/cancelled direct shell execution. Non-tool message/provider failures and
+run lifecycle errors retain their attention treatment independently.
+
+The checkbox applies immediately using the same GET form and resets the page
+cursor/source anchor. Its `toolErrors=0` or `toolErrors=1` setting survives paging,
+search/order changes, refresh, source navigation and browser history. Clearing
+filters restores the default. An overridden error includes bounded activity
+diagnostics, not hidden reasoning/full payloads. Search still filters nonmatching
+errors; the override does not bypass search, run scope or page limits. Counts,
+anchors and cursor validation use that same server-side predicate.
+
+A mixed assistant record remains one outer record; blocks have their own
+visibility levels and original content indexes. Hiding tools cannot hide the
+text in that same assistant message. Unknown entry families remain inspectable
+rather than being discarded.
 
 Initial record previews share a 1,600-Unicode-character text budget and expose at
 most 16 block summaries. Tool/configuration rows contain compact summaries, not
@@ -247,7 +262,7 @@ claims the saved worker is alive.
 ## HTTP contract
 
 ```text
-GET /api/jobs/<run>/timeline?level=2&q=...&order=asc&limit=100&cursor=...
+GET /api/jobs/<run>/timeline?level=2&q=...&order=asc&limit=100&toolErrors=1&cursor=...
 GET /api/jobs/<run>/timeline?level=4&anchor=group-7
 GET /api/jobs/<run>/records/item-12?revision=<revision>
 GET /api/jobs/<run>/records/item-12?revision=<revision>&download=1
@@ -258,7 +273,10 @@ GET /api/jobs/<run>/revision?revision=<revision>
 
 Timeline schema version 3 returns metadata, compact outline, bounded grouped rows,
 filter/count information, revision and Previous/Next cursors. Limits are 1–200.
-Cursors bind revision, filters, direction, page size and position. `anchor` and
+`toolErrors` accepts only `0` or `1` (default `1`); `query.toolErrors` returns the
+applied numeric value. Records expose their intrinsic `level` and `toolError`
+classification, even when the override makes level-3 errors visible at level 1.
+Cursors bind revision, filters (including `toolErrors`), direction, page size and position. `anchor` and
 `cursor` are exclusive. Duplicate/unknown parameters and invalid inputs return
 400; missing targets return 404; revision conflicts return 409; unavailable or
 invalid source records return 503. HEAD is supported; mutation methods return
@@ -284,14 +302,17 @@ fonts, frontend framework, database file download, or browser SQL engine is adde
 `python3 refinery.py test check` runs all existing checks plus:
 
 - Indexed/canonical timeline parity, v2/v3 history, all tiers and mixed blocks,
-  branch-safe tool links, keyset forward/back/reverse pages and target seeking.
+  the independent tool-error override (including query scope, diagnostics, counts
+  and old-cache rebuilding), branch-safe tool links, keyset forward/back/reverse
+  pages and target seeking.
 - Cold/warm/restarted/incremental indexing, exact payload/raw downloads, corruption,
   historical prefix boundaries, same-size edits, byte-preserving source hashes,
   valid journal rewrites, unpublished tails, archive/config/request invalidation,
   concurrent append detection, worker recovery and outside-storage caches.
 - Read-only SQL/HTTP, injection-shaped search, query/cursor validation, accounting
   attribution/ambiguity, static cache headers/compression and no dispatch.
-- Chromium URL filters/history, bounded DOM, keyboard/mobile layouts, on-demand
+- Chromium URL filters/history/BFCache, tool-error checkbox defaults/toggling and
+  persistence through navigation/refresh, bounded DOM, keyboard/mobile layouts, on-demand
   disclosure reuse, safe structured tables/images/CSP, source links, accounting,
   hidden-tab refresh pause, automatic latest-page reload and reading protection.
 - A 6,000-response / 3,000-tool-result offline performance fixture. It asserts structural budgets

@@ -79,7 +79,7 @@ test('cursor pages are reversible, revision/filter pinned, and deep links seek w
   assert.equal(flat(anchor)[0].id, forward[240].id); assert.equal(flat(anchor).length, 5);
   const group = await f.index.page(run, query({ limit: 5, anchor: first.outline.at(-2).id }));
   assert.equal(group.groups[0].id, first.outline.at(-2).id);
-  for (const values of [{ level: 2 }, { q: 'test' }, { order: 'desc' }, { limit: 9 }]) {
+  for (const values of [{ level: 2 }, { q: 'test' }, { order: 'desc' }, { limit: 9 }, { toolErrors: 0 }]) {
     await assert.rejects(f.index.page(run, query({ limit: 8, ...values, cursor: first.nextCursor })), { status: 400 });
   }
   await f.flow.save();
@@ -87,7 +87,7 @@ test('cursor pages are reversible, revision/filter pinned, and deep links seek w
   await assert.rejects(f.index.detail(run, 'item-1', first.revision), { status: 409 });
 });
 
-test('tiers are cumulative, mixed messages retain source block indexes, and errors remain visible', async t => {
+test('tiers are cumulative, mixed messages retain source block indexes, and the default override keeps errors visible', async t => {
   const f = await setup(t); const run = f.flow.state.runId;
   const levels = [];
   for (let level = 1; level <= 4; level++) levels.push(await collect(f.index, run, { level }));
@@ -99,6 +99,70 @@ test('tiers are cumulative, mixed messages retain source block indexes, and erro
   assert(mixed); assert.deepEqual(mixed.blocks.map(b => b.index), [1, 4]);
   assert.deepEqual(levels[2].find(i => i.id === mixed.id).blocks.map(b => b.index), [1, 3, 4, 5]);
   assert.deepEqual(levels[3].find(i => i.id === mixed.id).blocks.map(b => b.index), [0, 1, 2, 3, 4, 5]);
+});
+
+test('tool failures are tier 3; the override is independent of tiers and never bypasses search, paging or run scope', async t => {
+  const f = await setup(t), run = f.flow.state.runId;
+  const all = await collect(f.index, run, { toolErrors: 0 });
+  const failures = all.filter(item => item.toolError);
+  assert.equal(failures.length, 3, 'failed tool-only call, tool result and direct shell execution');
+  assert.deepEqual(new Set(failures.map(item => item.kind)), new Set(['agent', 'tool-result', 'shell']));
+  assert(failures.every(item => item.level === 3));
+  const provider = all.find(item => item.summary.includes('Synthetic provider error.'));
+  assert(provider.isError && !provider.toolError); assert.equal(provider.level, 1);
+  const parses = f.index.metrics.nativeParses;
+  for (let level = 1; level <= 4; level++) {
+    const off = await collect(f.index, run, { level, toolErrors: 0, limit: 7 });
+    const on = await collect(f.index, run, { level, toolErrors: 1, limit: 7 });
+    assert(on.some(item => item.id === provider.id) && off.some(item => item.id === provider.id));
+    if (level < 3) {
+      assert(off.every(item => !item.toolError));
+      assert.deepEqual(on.filter(item => !item.toolError), off);
+      assert.deepEqual(on.filter(item => item.toolError).map(item => item.id), failures.map(item => item.id));
+      for (const item of on.filter(item => item.toolError)) {
+        assert.equal(item.level, 3, 'override does not relabel activity as workflow');
+        assert(item.blocks.length > 0, 'error diagnostics remain readable');
+        assert(item.blocks.every(block => block.level === 3));
+        assert(!item.blocks.some(block => block.kind === 'reasoning'));
+      }
+    } else assert.deepEqual(on, off, 'tier 3/4 always includes failures, even with the override off');
+  }
+  assert.equal(f.index.metrics.nativeParses, parses, 'changing visibility does not rebuild the index');
+  const other = await timelineFixture(f.store.root);
+  await f.index.page(other.flow.state.runId, query());
+  const term = 'Synthetic error: file not found.';
+  const selected = await f.index.page(run, query({ level: 1, q: term, toolErrors: 1, limit: 1 }));
+  assert.equal(selected.query.toolErrors, 1); assert.equal(selected.matchingItems, 1);
+  assert.equal(flat(selected)[0].kind, 'tool-result');
+  assert.match(flat(selected)[0].blocks[0].text, /file not found/);
+  assert.equal((await f.index.page(run, query({ level: 1, q: term, toolErrors: 0 }))).matchingItems, 0);
+  assert.equal((await f.index.page(run, query({ level: 1, q: 'nonmatching search', toolErrors: 1 }))).matchingItems, 0);
+  const target = flat(selected)[0].id;
+  await assert.rejects(f.index.page(run, query({ level: 1, anchor: target, toolErrors: 0 })), { status: 404 });
+  assert.equal(flat(await f.index.page(run, query({ level: 1, anchor: target, toolErrors: 1 })))[0].id, target);
+  for (const toolErrors of [0, 1]) {
+    const values = { level: 1, toolErrors, limit: 2 };
+    const forward = await collect(f.index, run, values), reverse = await collect(f.index, run, { ...values, order: 'desc' });
+    assert.deepEqual(reverse.map(i => i.id), forward.map(i => i.id).reverse());
+    const first = await f.index.page(run, query(values));
+    assert.equal(first.matchingItems, forward.length);
+    const next = await f.index.page(run, query({ ...values, cursor: first.nextCursor }));
+    const back = await f.index.page(run, query({ ...values, cursor: next.previousCursor }));
+    assert.deepEqual(flat(back), flat(first));
+    await assert.rejects(f.index.page(run, query({ ...values, toolErrors: 1 - toolErrors, cursor: first.nextCursor })), { status: 400 });
+  }
+});
+
+test('prior cache versions rebuild old tier-1 tool errors without changing canonical identities', async t => {
+  const f = await setup(t), run = f.flow.state.runId;
+  const before = await collect(f.index, run);
+  assert(before.some(item => item.toolError));
+  f.index.writer.exec('UPDATE records SET level=1 WHERE tool_error=1; PRAGMA user_version=2');
+  const reopened = await f.reopen();
+  const after = await collect(reopened, run);
+  assert.deepEqual(after, before);
+  assert.equal(reopened.metrics.builds, 1);
+  assert.equal(reopened.reader.prepare('SELECT count(*) AS n FROM records WHERE tool_error=1 AND level<>3').get().n, 0);
 });
 
 test('literal Unicode search covers full text, not just bounded previews; opaque replay data is not searched', async t => {
@@ -254,9 +318,13 @@ test('per-response accounting joins exact provider IDs, labels reported vs estim
 
 test('query validation rejects arbitrary SQL, wild sort fields, oversized input and malformed cursors', async t => {
   for (const text of ['sql=select+*+from+runs', 'level=0', 'level=5', 'level=2&level=3', 'limit=201', 'limit=NaN',
-    'order=ordinal;DROP+TABLE+runs', 'q=' + 'x'.repeat(513), 'anchor=../../etc/passwd', 'cursor=x&anchor=item-1']) {
+    'order=ordinal;DROP+TABLE+runs', 'q=' + 'x'.repeat(513), 'anchor=../../etc/passwd', 'cursor=x&anchor=item-1',
+    'toolErrors=', 'toolErrors=true', 'toolErrors=2', 'toolErrors=0&toolErrors=1', 'toolErrors=1+OR+1=1']) {
     assert.throws(() => parseTimelineQuery(new URLSearchParams(text)), { status: 400 }, text);
   }
+  assert.equal(parseTimelineQuery(new URLSearchParams()).toolErrors, 1);
+  assert.equal(parseTimelineQuery(new URLSearchParams('toolErrors=0')).toolErrors, 0);
+  assert.equal(parseTimelineQuery(new URLSearchParams('toolErrors=1')).toolErrors, 1);
   const f = await setup(t, {}, true);
   for (const cursor of ['?', Buffer.from('{}').toString('base64url')]) {
     await assert.rejects(f.index.page(f.flow.state.runId, query({ cursor })), { status: 400 });
@@ -339,6 +407,9 @@ test('ambiguous provider IDs never guess accounting links or charge synthetic as
 
 test('HTTP indexed reads are bounded, compressed, revision-pinned, GET-only and cannot dispatch', async t => {
   const f = await setup(t, {}, true); let dispatched = 0;
+  f.manager.appendMessage({ role: 'toolResult', toolName: 'read', toolCallId: 'http-error', isError: true,
+    content: [{ type: 'text', text: 'HTTP tool failure fixture' }], timestamp: Date.now() });
+  await f.publish();
   const server = createAppServer(undefined, f.store, 'test', { enabled: () => true, busy: () => false, submit: () => { dispatched++; } });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
@@ -347,6 +418,13 @@ test('HTTP indexed reads are bounded, compressed, revision-pinned, GET-only and 
   assert.equal(response.status, 200); assert.equal(response.headers.get('cache-control'), 'no-store');
   assert.equal(response.headers.get('content-encoding'), 'gzip');
   const page = await response.json(); assert.equal(flat(page).length, 1);
+  assert.equal(page.query.toolErrors, 1);
+  for (const [level, toolErrors, count] of [[1, 0, 0], [1, 1, 1], [2, 0, 0], [2, 1, 1], [3, 0, 1], [4, 0, 1]]) {
+    const result = await fetch(`${api}/timeline?level=${level}&toolErrors=${toolErrors}&q=HTTP+tool+failure+fixture`);
+    assert.equal(result.status, 200);
+    const data = await result.json(); assert.equal(data.query.toolErrors, toolErrors);
+    assert.equal(data.matchingItems, count); assert.equal(flat(data).length, count);
+  }
   const detail = `${api}/records/item-1?revision=${page.revision}`;
   assert.equal((await fetch(detail)).status, 200);
   const download = await fetch(detail + '&download=1');
@@ -355,7 +433,8 @@ test('HTTP indexed reads are bounded, compressed, revision-pinned, GET-only and 
   assert.equal((await fetch(detail, { method: 'POST' })).status, 405);
   assert.equal((await fetch(api + '/timeline', { method: 'HEAD' })).status, 200);
   assert.deepEqual(await (await fetch(api + `/revision?revision=${page.revision}`)).json(), { changed: false });
-  for (const suffix of ['/timeline?sql=DELETE', '/timeline?limit=0', '/records/item-1', '/revision?revision=x',
+  for (const suffix of ['/timeline?sql=DELETE', '/timeline?limit=0', '/timeline?toolErrors=invalid',
+    '/timeline?toolErrors=1&toolErrors=0', '/records/item-1', '/revision?revision=x',
     `/records/item-1?revision=${page.revision}&sql=SELECT`, `/records/request?revision=${page.revision}&download=1`]) {
     assert.equal((await fetch(api + suffix)).status, 400, suffix);
   }

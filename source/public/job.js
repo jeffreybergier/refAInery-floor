@@ -7,6 +7,10 @@ const api = `/api/jobs/${encodeURIComponent(runId)}`;
 const agents = new Map(), disclosures = new Map(), detailsCache = new Map(), rosterLinks = new Map();
 const lazyBodies = new WeakMap();
 const form = document.querySelector('#timeline-filters');
+// Applying filters leaves any source anchor behind; otherwise the anchor would
+// force tier 4 again and silently override the chosen visibility settings.
+form.action = location.pathname;
+const toolErrors = document.querySelector('#always-tool-errors');
 const updates = document.querySelector('#check-updates');
 const updateStatus = document.querySelector('#updates-status');
 const money = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 6 });
@@ -25,7 +29,7 @@ function agentLabel(agent) { return agent ? `${agent.name} #${String(agent.numbe
 function code(value) { return node('pre', 'item-code', typeof value === 'string' ? value : JSON.stringify(value, null, 2)); }
 function pageURL(changes = {}, target = '') {
   const url = new URL(location.pathname, location.origin);
-  const values = snapshot?.query ?? { level: 2, q: '', order: 'asc', limit: 100 };
+  const values = snapshot?.query ?? { level: 2, q: '', order: 'asc', limit: 100, toolErrors: 1 };
   for (const [key, value] of Object.entries({ ...values, ...(updates.checked ? { updates: 1 } : {}), ...changes })) {
     if (value !== null && value !== undefined && value !== '') url.searchParams.set(key, value);
   }
@@ -380,6 +384,11 @@ async function checkForUpdates() {
     if (!leaving) { updates.checked = false; updateStatus.textContent = `Automatic refresh stopped: ${error.message}`; }
   } finally { pollBusy = false; schedulePoll(); }
 }
+toolErrors.addEventListener('change', () => {
+  // Exactly one explicit value in the native GET form, including unchecked.
+  form.elements.namedItem('toolErrors').value = toolErrors.checked ? '1' : '0';
+  form.requestSubmit();
+});
 updates.addEventListener('change', () => {
   clearTimeout(timer);
   if (updates.checked) location.assign(pageURL({ order: 'desc', cursor: null, updates: 1 }));
@@ -393,10 +402,22 @@ window.addEventListener('pagehide', () => { leaving = true; clearTimeout(timer);
 window.addEventListener('pageshow', event => {
   if (!event.persisted) return;
   leaving = false; lifecycle = new AbortController();
+  if (snapshot) restoreFilters();
+  updates.checked = new URLSearchParams(location.search).get('updates') === '1';
   for (const content of document.querySelectorAll('.record-body .preview-text')) previewObserver.observe(content);
   scheduleReadingUpdate(); schedulePoll();
 });
 
+function restoreFilters() {
+  for (const [key, value] of Object.entries(snapshot.query)) {
+    const control = form.elements.namedItem(key);
+    if (key === 'limit' && ![...control.options].some(option => option.value === String(value))) {
+      control.append(new Option(String(value), String(value)));
+    }
+    control.value = value;
+  }
+  toolErrors.checked = snapshot.query.toolErrors === 1;
+}
 async function load() {
   const params = new URLSearchParams(location.search);
   updates.checked = params.get('updates') === '1';
@@ -409,13 +430,7 @@ async function load() {
   try {
     snapshot = await json(`${api}/timeline?${params}`);
     if (snapshot.schemaVersion !== 3) throw new Error('Timeline format changed. Restart the server and refresh.');
-    for (const [key, value] of Object.entries(snapshot.query)) {
-      const control = form.elements.namedItem(key);
-      if (key === 'limit' && ![...control.options].some(option => option.value === String(value))) {
-        control.append(new Option(String(value), String(value)));
-      }
-      control.value = value;
-    }
+    restoreFilters();
     document.querySelector('#filter-controls').disabled = false;
     updates.disabled = snapshot.status !== 'running';
     renderHeader(snapshot);

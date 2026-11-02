@@ -14,7 +14,7 @@ type Row = Record<string, any>;
 type Manifest = { path: string; hash: string | null }[];
 type NativeLine = { entry: any; offset: number; length: number; line: number };
 // Bump for schema OR projection/classification changes; caches are disposable.
-const version = 2;
+const version = 3;
 const schema = `
 CREATE TABLE runs (id TEXT PRIMARY KEY, revision TEXT NOT NULL, journal_hash TEXT NOT NULL,
   journal_prefix TEXT NOT NULL, sequence INTEGER NOT NULL, projection TEXT, prior_active TEXT, manifest TEXT NOT NULL,
@@ -29,7 +29,7 @@ CREATE TABLE records (run TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   sequence INTEGER NOT NULL, path TEXT NOT NULL, source_line INTEGER NOT NULL,
   byte_start INTEGER NOT NULL, byte_length INTEGER NOT NULL, source_hash TEXT NOT NULL,
   entry_id TEXT, parent_id TEXT, active_branch INTEGER NOT NULL DEFAULT 1,
-  annotation INTEGER NOT NULL, level INTEGER NOT NULL, preview TEXT NOT NULL,
+  annotation INTEGER NOT NULL, level INTEGER NOT NULL, tool_error INTEGER NOT NULL, preview TEXT NOT NULL,
   search_text TEXT NOT NULL, response_id TEXT, stats TEXT, auxiliary TEXT,
   PRIMARY KEY(run, ordinal));
 CREATE INDEX record_levels ON records(run, level, ordinal);
@@ -67,22 +67,23 @@ async function optionalBytes(store: Store, path: string) {
 
 export interface TimelineQuery {
   level: number; q: string; order: "asc" | "desc"; limit: number;
-  cursor?: string; anchor?: string;
+  cursor?: string; anchor?: string; toolErrors?: 0 | 1;
 }
 export function parseTimelineQuery(params: URLSearchParams): TimelineQuery {
-  const allowed = ["level", "q", "order", "limit", "cursor", "anchor"];
+  const allowed = ["level", "q", "order", "limit", "cursor", "anchor", "toolErrors"];
   for (const key of params.keys()) if (!allowed.includes(key) || params.getAll(key).length !== 1) {
     throw new TimelineQueryError(400, "Unknown or repeated query parameter.");
   }
   const level = Number(params.get("level") ?? 2), limit = Number(params.get("limit") ?? 100);
   const q = params.get("q") ?? "", order = params.get("order") ?? "asc";
+  const toolErrors = params.get("toolErrors") ?? "1";
   const cursor = params.get("cursor") ?? undefined, anchor = params.get("anchor") ?? undefined;
   if (!Number.isInteger(level) || level < 1 || level > 4 || !Number.isInteger(limit) || limit < 1 || limit > 200 ||
-      q.length > 512 || !["asc", "desc"].includes(order) || (cursor && (cursor.length > 4096 || anchor)) ||
+      q.length > 512 || !["asc", "desc"].includes(order) || !["0", "1"].includes(toolErrors) || (cursor && (cursor.length > 4096 || anchor)) ||
       (anchor && !/^(?:group-[1-9]\d*|item-[1-9]\d*(?:-block-\d+)?)$/.test(anchor))) {
     throw new TimelineQueryError(400, "Invalid timeline query.");
   }
-  return { level, limit, q, order: order as "asc" | "desc", cursor, anchor };
+  return { level, limit, q, order: order as "asc" | "desc", cursor, anchor, toolErrors: Number(toolErrors) as 0 | 1 };
 }
 
 /** Disposable, source-backed read model. All synchronous SQL/ingestion runs in
@@ -309,7 +310,7 @@ export class TimelineIndex {
       const counts = new Map((extend ? oldPublications : []).map(p => [p.sessionId, p.entries]));
       let projection: any = extend ? JSON.parse(cached!.projection) : null;
       let priorActive: string | null = extend ? cached!.prior_active : null;
-      const insert = writer.prepare("INSERT INTO records (run,ordinal,group_number,agent,session,sequence,path,source_line,byte_start,byte_length,source_hash,entry_id,parent_id,annotation,level,preview,search_text,response_id,stats,auxiliary) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+      const insert = writer.prepare("INSERT INTO records (run,ordinal,group_number,agent,session,sequence,path,source_line,byte_start,byte_length,source_hash,entry_id,parent_id,annotation,level,tool_error,preview,search_text,response_id,stats,auxiliary) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
       const append = (item: Omit<TimelineItem, "id">, location: { offset: number; length: number }, buffer: Buffer) => {
         const full = { ...item, id: `item-${++ordinal}` };
         if (!group || group.agent !== item.agentId || (group.session && item.sessionId && group.session !== item.sessionId)) {
@@ -328,7 +329,7 @@ export class TimelineIndex {
         insert.run(runId, ordinal, group.number, item.agentId, item.sessionId, item.source.sequence, item.source.path,
           item.source.line!, location.offset, location.length, digest(buffer.subarray(location.offset, location.offset + location.length)),
           item.source.entryId ?? null, item.source.parentId ?? null, item.source.annotation ? 1 : 0,
-          preview.level, JSON.stringify(preview), searchable,
+          preview.level, preview.toolError ? 1 : 0, JSON.stringify(preview), searchable,
           typeof (item.payload as any)?.message?.responseId === "string" ? (item.payload as any).message.responseId : null,
           stats ? JSON.stringify(stats) : null,
           item.source.annotation || item.source.line === 1 ? JSON.stringify(item.blocks) : null);
@@ -465,9 +466,11 @@ export class TimelineIndex {
     const q = parseTimelineQuery(params), cached = await this.ensure(runId);
     // Empty search uses indexes only; do not scan every full-text column merely
     // to discover that every string contains the empty string.
-    const filter = "run=? AND level<=?" + (q.q ? " AND instr(search_text,?)>0" : "");
+    const showToolErrors = q.toolErrors === 1 && q.level < 3;
+    const filter = "run=? AND " + (showToolErrors ? "(level<=? OR tool_error=1)" : "level<=?")
+      + (q.q ? " AND instr(search_text,?)>0" : "");
     const args: (string | number)[] = [runId, q.level, ...(q.q ? [searchText(q.q)] : [])];
-    const fingerprint = digest(JSON.stringify([q.level, q.q, q.order, q.limit]));
+    const fingerprint = digest(JSON.stringify([q.level, q.q, q.order, q.limit, q.toolErrors]));
     let position: number | undefined, previous = false, inclusive = false;
     if (q.cursor) {
       try {
@@ -510,10 +513,13 @@ export class TimelineIndex {
         key: digest(JSON.stringify([row.path, row.entry_id, row.entry_id === null ? row.source_line : null,
           row.annotation ? preview.kind : null])), agentId: row.agent, sessionId: row.session,
         source: this.source(row), sourceBytes: row.byte_length + 1, stats: row.stats ? JSON.parse(row.stats) : null });
-      item.blocks = item.blocks.filter((block: any) => block.level <= q.level);
+      // An overridden error includes its bounded activity diagnostics, not just
+      // an empty attention card. Reasoning/full-detail blocks still need tier 4.
+      const blockLevel = showToolErrors && item.toolError ? 3 : q.level;
+      item.blocks = item.blocks.filter((block: any) => block.level <= blockLevel);
       group.items.push(item);
     }
-    return { ...metadata, revision: cached.revision, query: { level: q.level, q: q.q, order: q.order, limit: q.limit },
+    return { ...metadata, revision: cached.revision, query: { level: q.level, q: q.q, order: q.order, limit: q.limit, toolErrors: q.toolErrors },
       outline, groups, matchingItems: this.get(`SELECT count(*) AS n FROM records WHERE ${filter}`, ...args)!.n,
       previousCursor: cursor(records[0], true), nextCursor: cursor(records.at(-1), false) };
   }

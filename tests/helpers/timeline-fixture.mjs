@@ -116,7 +116,10 @@ export async function timelineFixture(root, { interrupted = false, padding = 0 }
     { toolName: 'read', toolCallId: 'batch-read', isError: false }));
   manager.appendMessage(message('toolResult', [{ type: 'text', text: 'batch result\n\n' }],
     { toolName: 'bash', toolCallId: 'batch-bash', isError: false }));
-  manager.appendMessage({ ...assistant([{ type: 'toolCall', id: 'call-record-error', name: 'bash', arguments: { command: 'synthetic call record failure' } }], 'error'),
+  manager.appendMessage({ ...assistant([
+    { type: 'thinking', thinking: 'Failure reasoning is retained for Details, not the error override.' },
+    { type: 'toolCall', id: 'call-record-error', name: 'bash', arguments: { command: 'synthetic call record failure' } },
+  ], 'error'),
     errorMessage: 'Synthetic failure after a recorded tool call; no result was saved.' });
   manager.appendMessage(assistant([{ type: 'toolCall', id: 'fixture-error', name: 'bash', arguments: { command: 'synthetic failure' } }], 'toolUse'));
   manager.appendMessage(message('toolResult', [{ type: 'text', text: 'Synthetic error: file not found.' }], { toolName: 'bash', toolCallId: 'fixture-error', isError: true }));

@@ -36,6 +36,12 @@ try {
   const ready = async (target = page) => target.waitForFunction(() => document.querySelector('#timeline')?.getAttribute('aria-busy') === 'false');
   const visit = async (url = base) => { await page.goto(url); await ready(); };
   const apply = async () => { await page.getByRole('button', { name: 'Apply filters' }).click(); await ready(); };
+  const toolErrors = page.getByRole('checkbox', { name: 'Always Show Tool Errors', exact: true });
+  const setToolErrors = async enabled => {
+    await toolErrors.setChecked(enabled);
+    await page.waitForURL(url => url.searchParams.get('toolErrors') === (enabled ? '1' : '0'));
+    await ready();
+  };
   const detailReads = () => requests.filter(request => /\/api\/jobs\/[^/]+\/records\//.test(request.url()));
   const timelineReads = () => requests.filter(request => /\/api\/jobs\/[^/]+\/timeline\?/.test(request.url()));
   const openItem = async item => {
@@ -48,6 +54,7 @@ try {
   await page.goto(origin);
   await page.locator(`a[href="/jobs/${flow.state.runId}"]`).click(); await ready();
   assert.equal(await page.locator('#timeline-level').inputValue(), '2');
+  assert.equal(await toolErrors.isChecked(), true, 'tool error override defaults on');
   assert.equal(await page.locator('#timeline-order').inputValue(), 'asc');
   assert.equal(await page.locator('.timeline-item').count(), 100);
   assert.equal(timelineReads().length, 1); assert.equal(detailReads().length, 0);
@@ -87,6 +94,56 @@ try {
   assert.equal(await page.locator('.item-tool-result:not(.item-error)').count(), 0);
   assert(await page.locator('.item-error').count() > 0);
   assert(await page.locator('.item-handoff').count() > 0);
+  const failedTool = all.find(item => item.kind === 'tool-result' && item.isError);
+  const failedCall = all.find(item => item.blocks.some(block => block.callId === 'call-record-error'));
+  const failedShell = all.find(item => item.kind === 'shell' && item.isError);
+  const providerError = all.find(item => item.blocks.some(block => block.text === 'Synthetic provider error.'));
+  const failureIds = [failedTool, failedCall, failedShell].map(item => item.id);
+  for (const id of failureIds) assert(await page.locator(`#${id}`).isVisible());
+  assert.match(await page.locator(`#${failedTool.id} .record-preview`).textContent(), /file not found/);
+  assert.equal(await page.locator(`#${failedCall.id} .block-reasoning`).count(), 0);
+  await setToolErrors(false);
+  assert.deepEqual(new URL(page.url()).searchParams.getAll('toolErrors'), ['0']);
+  await page.evaluate(() => {
+    // A cached outgoing document may retain the checkbox's next submitted value.
+    document.querySelector('#always-tool-errors').checked = true;
+    document.querySelector('[name="toolErrors"]').value = '1';
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+  });
+  assert.equal(await toolErrors.isChecked(), false, 'BFCache restoration matches the rendered revision/filter');
+  assert.equal(await page.locator('[name="toolErrors"]').inputValue(), '0');
+  for (const id of failureIds) assert.equal(await page.locator(`#${id}`).count(), 0);
+  assert(await page.locator(`#${providerError.id}`).isVisible(), 'non-tool failures are not hidden');
+  await setToolErrors(true);
+  for (const id of failureIds) assert(await page.locator(`#${id}`).isVisible());
+  await page.goBack(); await ready(); assert.equal(await toolErrors.isChecked(), false);
+  assert.equal(await page.locator(`#${failedTool.id}`).count(), 0);
+  await page.goForward(); await ready(); assert.equal(await toolErrors.isChecked(), true);
+
+  // Source links can reveal a hidden error without changing the saved override.
+  // Changing the checkbox from an anchored page must not force tier 4 again.
+  await visit(`${base}?level=1&toolErrors=0#${failedTool.id}`);
+  assert.equal(await toolErrors.isChecked(), false);
+  assert.equal(await page.locator('#timeline-level').inputValue(), '4');
+  assert(await page.locator(`#${failedTool.id} .record-body`).isVisible());
+  await page.locator('#timeline-level').selectOption('1');
+  await toolErrors.focus(); await page.keyboard.press('Space');
+  await page.waitForURL(url => url.searchParams.get('toolErrors') === '1' && !url.hash); await ready();
+  assert.equal(await page.locator('#timeline-level').inputValue(), '1');
+  assert.equal(await page.locator('.record-body').count(), 0);
+  await setToolErrors(false);
+  await page.locator('#timeline-level').selectOption('2'); await apply();
+  assert.equal(await toolErrors.isChecked(), false);
+  for (const id of failureIds) assert.equal(await page.locator(`#${id}`).count(), 0);
+  await page.getByRole('link', { name: 'Next page →', exact: true }).first().click(); await ready();
+  assert.equal(new URL(page.url()).searchParams.get('toolErrors'), '0');
+  assert.equal(await toolErrors.isChecked(), false);
+  await page.getByRole('link', { name: '← Previous page', exact: true }).first().click(); await ready();
+  await page.locator('#refresh-activity').click(); await ready();
+  assert.equal(new URL(page.url()).searchParams.get('toolErrors'), '0');
+  assert.equal(await toolErrors.isChecked(), false);
+  await page.locator('#timeline-level').selectOption('3'); await apply();
+  for (const id of failureIds) assert(await page.locator(`#${id}`).isVisible(), 'tier 3 includes errors with the override off');
   await page.locator('#timeline-level').selectOption('4');
   await page.locator('#timeline-order').selectOption('desc');
   await page.locator('#page-size').selectOption('25'); await apply();
@@ -101,6 +158,7 @@ try {
   assert.match(await page.locator('#load-status').textContent(), /No saved records match/);
   await page.locator('#clear-filters').click(); await ready();
   assert.equal(await page.locator('#timeline-level').inputValue(), '2');
+  assert.equal(await toolErrors.isChecked(), true, 'clearing restores the default override');
 
   // A group link seeks directly into a bounded page, including old #group-N URLs.
   const group = expected.groups.find(group => group.agentId === 'agent-006');
@@ -255,7 +313,7 @@ try {
   await live.flow.recordInference({ ...intent, revision: 2, endedAt: new Date().toISOString(), status: 'stop', providerResponseId: 'browser-response',
     reportedCost: { amount: '0.001', currency: 'USD', source: 'provider-stream.usage.cost' } });
   const liveBase = `${origin}/jobs/${live.flow.state.runId}`;
-  await visit(`${liveBase}?order=desc`);
+  await visit(`${liveBase}?order=desc&toolErrors=0`);
   assert.match(await page.locator('.response-stats').first().textContent(), /Round 1.*1\.25s.*\$0\.001.*provider-reported/);
   assert.match(await page.locator('#accounting-note').textContent(), /Cost coverage 1\/1/);
   assert.equal(await page.locator('.record-body').count(), 0);
@@ -272,6 +330,8 @@ try {
   await page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, value: false }); document.dispatchEvent(new Event('visibilitychange')); });
   await page.waitForFunction(() => document.querySelector('#timeline')?.textContent.includes('New activity after the hidden tab.'), null, { timeout: 15000 });
   await ready(); assert(probes() > beforeHidden);
+  assert.equal(new URL(page.url()).searchParams.get('toolErrors'), '0');
+  assert.equal(await toolErrors.isChecked(), false, 'auto-refresh preserves the filter');
   await page.locator('.record-disclosure > summary').first().click();
   await page.locator('.record-body').waitFor();
   live.manager.appendMessage(assistant('Update while reading details.')); await live.publish();
@@ -286,7 +346,7 @@ try {
   await page.waitForFunction(() => [...document.querySelectorAll('.detail-status')].some(e => e.textContent.includes('Saved progress changed')));
   assert(await page.getByRole('link', { name: 'Refresh activity', exact: true }).isVisible());
 
-  await visit(`${origin}/jobs/${interrupted.flow.state.runId}`);
+  await visit(`${origin}/jobs/${interrupted.flow.state.runId}?toolErrors=0`);
   assert.match(await page.locator('#job-status').textContent(), /Archived.*Interrupted/);
   assert(await page.locator('.item-error').count() > 0);
   assert(await page.locator('#check-updates').isDisabled());
@@ -301,7 +361,7 @@ try {
   assert(requests.every(request => request.method() === 'GET'));
   assert(requests.every(request => request.url().startsWith(origin) || request.url().startsWith('data:')));
   assert.deepEqual(errors, []); assert.deepEqual(violations, []);
-  console.log(`Indexed timeline browser passed: bounded DOM (${initialNodes} nodes/100 rows), URL tiers/search/order/paging, deep links, lazy exact details, safe structured data/CSP, mobile/keyboard, accounting, optional completed-activity refresh/hidden-tab pause and revision conflicts.`);
+  console.log(`Indexed timeline browser passed: bounded DOM (${initialNodes} nodes/100 rows), URL tiers/tool-error override/search/order/paging, deep links, lazy exact details, safe structured data/CSP, mobile/keyboard, accounting, optional completed-activity refresh/hidden-tab pause and revision conflicts.`);
 } finally {
   await browser?.close();
   if (server) await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });

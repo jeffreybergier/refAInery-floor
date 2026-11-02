@@ -24,11 +24,16 @@ export function summarize(item: TimelineItem) {
   const conversation = ["agent", "user", "system", "developer", "extension"].includes(item.kind);
   const message = conversation && item.blocks.some(b => b.kind === "image" || (b.kind === "text" && b.text.trim()));
   const calls = item.blocks.flatMap((block, index) => block.kind === "tool-call" ? [index] : []);
-  const level = item.isError || workflow ? 1 : message ? 2
+  // Tool-only failures are activity, not workflow events. The query's separate
+  // override can surface them without changing their intrinsic tier. Keep
+  // provider/message failures and run lifecycle errors independently visible.
+  const toolError = !!item.isError && (item.kind === "tool-result" || item.kind === "shell" || !message && calls.length > 0);
+  const level = toolError ? 3 : item.isError || workflow ? 1 : message ? 2
     : item.blocks.every(b => b.kind === "reasoning") ? 4 : 3;
   let remaining = previewCharacters;
   const blocks = item.blocks.slice(0, previewBlocks).map((block, index) => {
-    const blockLevel = workflow || item.isError && ["text", "notice"].includes(block.kind) ? 1
+    const blockLevel = toolError && ["text", "notice", "shell"].includes(block.kind) ? 3
+      : workflow || item.isError && !toolError && ["text", "notice"].includes(block.kind) ? 1
       : conversation && ["text", "image"].includes(block.kind) ? 2
       : block.kind === "tool-call" ? 3 : 4;
     const narrative = ["text", "reasoning", "workflow", "notice"].includes(block.kind) && item.kind !== "tool-result";
@@ -48,7 +53,7 @@ export function summarize(item: TimelineItem) {
       truncated: sample.truncated || !visible && !!block.text, summary };
   });
   return { kind: item.kind, title: short(item.title, 160), at: item.at,
-    isError: !!item.isError, level, prominent: !!item.isError || workflow || message,
+    isError: !!item.isError, toolError, level, prominent: !!item.isError || workflow || message,
     singleCall: !message && calls.length === 1 ? calls[0] : null,
     totalBlocks: item.blocks.length, blocks, summary: short(item.blocks.map(b => b.text).join(" · ")),
     recordType: (item.payload as any)?.type ?? "unknown" };
