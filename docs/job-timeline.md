@@ -1,302 +1,307 @@
-# Saved job timeline
+# Indexed saved job timelines
 
-Open a request title on `/` to navigate to `/jobs/<run-id>`. There is no inline
-request-details expansion on the list page. Both pages are read-only snapshots
-apart from the list page's explicit Submit action. Opening, expanding or reloading
-a job never executes or resumes it.
+Open a request title on `/` to visit `/jobs/<run-id>`. Viewing, filtering,
+refreshing, downloading, or opening details never executes/resumes a run or calls
+an inference provider. The request list and submission flow are unchanged.
 
-## Layout
+## Source of truth and disposable cache
 
-The page is a message-first saved conversation, with a run overview and a sticky
-agent roster on desktop (a two-column roster above the conversation on phones).
-Each agent instance has a stable display number, frozen definition name, instance
-ID, task, parent and saved status. Repeated definitions remain distinguishable.
-Roster links jump to the first activity in the selected view order for that
-instance: earliest in chronological order, latest in reverse order. All published
-records arrive in one snapshot request, so every published agent is immediately
-navigable. Agents without published activity are explicitly labeled. The roster
-marks the section being read with **Reading this section** and `aria-current`.
-This is local scroll position, not worker liveness: passive scroll/resize events
-schedule a frame to locate the section, with no polling or storage reads.
+The authoritative records remain text in the storage repository:
 
-One list follows serial execution, oldest first by default. A contiguous stretch
-from an agent instance is one group, with alternating dark backgrounds and a
-sticky header showing its
-number, name, assigned task, parent and conversation number. Root groups start
-flush left; each child adds 16px. Visual indentation stops at 64px on desktop and
-24px on phones; the full ancestry label remains. This does not limit nesting.
-Returning parents get a new group labeled **resumed**. Context rollover starts a
-new conversation group on the same instance. Identity never depends on a finite
-palette of colors. Warm message cards identify agent speech, teal identifies
-harness/input messages, dashed markers identify workflow events, and red identifies
-errors. Explicit labels accompany these visual distinctions. The section header
-and continuous grouping line establish ownership, so individual messages, tools
-and setup rows do not repeat the agent name. Agent names remain at meaningful
-boundaries such as delegation and return. Sections have accessible agent labels.
+- `requests/<id>.json`: the original human request.
+- `runs/<id>/workflow.jsonl`: hash-chained, committed workflow events.
+- `runs/<id>/config/frozen.json`: the frozen configuration.
+- Native Pi session JSONL: only journal-published prefixes.
+- Optional archive metadata bound to its journal revision.
 
-Each native JSONL record is one outer card. An assistant message containing text,
-reasoning and several tool calls remains one card, with labeled sub-blocks in the
-original `content[0]`, `content[1]`, … order. Tool-result records are separate
-cards; they are never merged into calls. Record fields such as prompt sections,
-diagnostics and nested-call metadata are labeled separately from content-array
-blocks. An assistant message is not necessarily an entire agent turn.
+One SQLite index serves the storage layer, partitioned by run ID. It is created
+lazily for runs actually viewed. It lives at `/cache/timeline.sqlite` in the
+Compose `viewer-cache` volume, **outside `/storage-repo`**. SQLite WAL/SHM files
+also stay there. No index, database, generated HTML, or cache migration is added
+to the storage Git repository. The cache directory is rejected if it resolves
+inside storage, including through a symlink.
 
-### View order
+The app uses Node's built-in SQLite support; there is no database daemon, ORM,
+browser SQLite/WASM dependency, or new package dependency. A worker thread in the
+existing app service owns ingestion and synchronous SQL, keeping that work off
+the HTTP event loop. This is a viewer performance boundary, not an agent sandbox.
+HTTP queries use a separate read-only/query-only SQLite connection. Only the
+indexer's connection writes. Cache failures affect the viewer, never the raw
+record writer or model execution.
 
-The sidebar's keyboard-accessible **View order** dropdown offers **Chronological**
-and **Reverse-Chronological**. Reverse order shows newest activity first by
-reversing both the agent sections and the records inside each section, including
-workflow annotations. This is the exact reverse of recorded journal order, not a
-new timestamp sort. The agent roster also reverses, without renumbering instances.
+The cache contains stable ordering/identity, groups, bounded previews, normalized
+search text, source byte ranges/hashes, scoped call/result links, and accounting.
+It does not retain whole raw payloads or copies of every historical snapshot.
+Search text and message previews intentionally duplicate some source text; the
+index can be larger than the original JSONL. There is no FTS/trigram index yet.
+Ingestion checkpoints/truncates the WAL instead of retaining a second large copy
+of the database. Unchanged reads do not rewrite cache pages; appends update only
+changed branch flags and accounting. Adjacent tool pairs stop at their matching
+parent rather than repeatedly walking the entire preceding conversation.
 
-Changing direction moves existing DOM nodes in actual reading/tab order and shows
-the beginning of the selected conversation order. Section headers remain above
-their records. Reading-position highlighting and roster links follow the new
-order. Each message's internal content blocks, original payloads, source IDs,
-agent numbers and tool references stay unchanged. Built previews, expanded JSON,
-and open disclosures are retained; unbuilt details remain lazy. Pair brackets
-flip to surround result/call rows in reverse order, and reciprocal links work in
-both directions.
+At viewer-worker startup, a missing, corrupt, incompatible, or differently rooted
+cache is reinitialized; requested runs are then rebuilt from source. A runtime
+cache error fails the viewer closed; restarting recreates its cache connections.
+Bump the version in `source/backend/timeline-index.ts` when changing the
+schema **or projection/classification rules**. Rebuilds have no source migration.
+`test stop` removes Compose volumes, including this cache; the next visit simply
+rebuilds it. Application tests use temporary source/cache directories under
+`/tmp`, never the shared cache or interactive history.
 
-This is a page-local view choice, with no additional requests or storage changes.
-Each new visit or manual reload starts in chronological order.
+## Validation, indexing and consistency
 
-### Tool rows and references
+Each list/detail request validates the authoritative source:
 
-Calls and results use the same compact surface, padding, typography, summary,
-timestamp and disclosure behavior, including calls inside mixed messages. **↗ Call**
-and **↙ Result** distinguish direction with text as well as an icon, not different
-visual weight or success colors. Errors on either kind remain open and marked
-**Needs attention**. A row does not imply live execution or successful completion.
+1. Hash the journal, frozen configuration, original request and archive marker.
+2. Read/hash the exact published session prefixes. Even same-size edits with
+   restored modification times fail validation.
+3. If unchanged, query the existing index without reparsing native JSONL.
+4. If changed, validate the journal/configuration/checkpoint chain. Validate all
+   newly encountered publication hashes in forward order, including historical
+   byte boundaries, entry counts and active leaves. Parse/index only new native
+   lines when the previous history is still a prefix. Reuse byte offsets only
+   after also verifying the exact committed journal byte prefix: canonical event
+   hashes alone cannot detect harmless whitespace/encoding changes. Such a
+   rewrite gets rebuilt source pointers and a new revision.
+5. Commit the projection, links, branch flags, metadata and revision in one SQLite
+   transaction. A replaced history is fully revalidated/rebuilt. Corruption is
+   not repaired, and incomplete/uncommitted tails are never displayed.
 
-Display references **T01**, **T02**, etc. are assigned in recorded call order.
-Results inherit their call's reference through the backend's exact block link,
-never by matching raw call IDs or tool names. Reused IDs in different sessions or
-branches cannot form false pairs; unmatched results say **Unpaired**. Original
-call IDs remain available in expanded details and the unmodified JSON payload.
+Thus a warm read is **not zero source I/O**: strict integrity verification still
+costs linear byte reading/hashing. It avoids repeated JSON parsing, overlapping
+historical-prefix reconstruction, full timeline serialization, and full browser
+processing. Only search performs a full readable-text scan of candidate records;
+empty search uses the ordinary indexes. Cache state is not trusted as an
+alternative source of history.
 
-Adjacent standalone call/result records in the same agent stretch get a subtle
-connecting bracket. No records are moved or merged to form a pair. Separated
-pairs, multiple-call messages, handoffs and resumed groups follow the selected
-view order and use the same reference plus **Jump to Call / Result** links. A
-tool-only message with several calls exposes lightweight per-call rows and interleaved
-reasoning disclosures, with one source payload for the whole native record.
+Detail reads also verify the selected source byte range after opening it, so a
+concurrent source change cannot silently substitute a different payload. List
+pages, cursors and detail reads are revision-pinned. A changed revision returns
+409 and asks the reader to refresh; the viewer does not combine new details with
+an older page. Already fetched details remain a captured value until navigation.
 
-### Information levels
+The cheap revision probe is different: it uses canonical file identity/size/
+mtime/ctime signatures only to signal possible change. It makes no validity or
+liveness claim and performs no indexing. A subsequent data read still verifies
+hashes. Signatures are captured before validation, so a writer racing a read is
+not accidentally acknowledged without ingesting its new revision. An unpublished
+native append can cause an advisory refresh with unchanged visible activity.
 
-There are four information levels:
+The legacy full-snapshot reader also hashes historical prefixes in one forward
+pass and parses each native session once per request, rather than once for every
+overlapping publication. It remains a separate compatibility API.
 
-1. **Conversation:** actual agent text and harness/input messages are prominent,
-   with ownership established by their agent section. Delegation, returns,
-   rollover and job lifecycle markers remain visible. Errors are never collapsed by default.
-   Tool calls, results, setup, usage and session metadata use compact disclosure
-   rows with useful command/path/output summaries. Reasoning,
-   tool calls and configuration fields inside prominent mixed messages have their
-   own smaller disclosures, in original content order. Empty/whitespace assistant
-   text does not turn a tool-only record into a prominent message. Each tool row
-   needs only one click to expose its previews, not nested clicks.
-2. **Supporting details:** opening a disclosure constructs its readable block
-   previews on demand. Collapsed record bodies and technical blocks do not build
-   hidden previews, tables, images, or observers during initial rendering.
-   Plain text is limited to five visible lines or 1,600 Unicode characters,
-   whichever comes first. Narrative previews omit trailing whitespace so saved
-   padding does not create empty message space; formatted tool output and source
-   payloads retain it exactly. Structured JSON shows the first five root
-   items/fields in read-only tables, clipped by CSS to `min(240px, 30vh)` without an internal
-   vertical scrollbar. Safe raster images appear as thumbnails. The keyboard-
-   accessible **Expand Supporting Details** toggle builds and opens these
-   disclosures locally, but never opens source payloads. Collapse retains error
-   diagnostics. Built content is reused on reopening, not duplicated or discarded.
-   Call/result links and direct fragments materialize only their required record
-   and block using an index of targets from the captured snapshot, not the DOM.
-3. **Show more / Show less:** for plain text, appears only when truncated;
-   wrapped lines are remeasured locally on resize. Structured samples always
-   have a button outside the clipped area, with no JavaScript height measurement.
-   Show More removes the height cap and reveals all top-level rows in the page.
-   Nested collections and long values then have their own local disclosures.
-   Collapsed samples contain no hidden interactive controls.
-   These are local layout/data operations, never live storage refreshes.
-4. **JSON payload:** one disclosure per outer card, containing source provenance
-   and the complete, unfiltered parsed source record, pretty-printed as text only
-   when opened. Frozen instruction text is also constructed only on disclosure.
-   Payloads include content, IDs, usage, signatures, image data and unknown fields.
-   It is not the previous filtered metadata inspector. Source downloads retain
-   original byte formatting.
+## Browsing and information levels
 
-Structured samples and expanded samples use a small DOM renderer inspired by
-Strappy-Cocoa's generic tool tables. Objects use Field / Value tables; arrays of
-objects use the union of visible rows' keys as columns; arrays of arrays use
-numbered columns; mixed arrays use Index / Value tables. Missing cells are marked
-with an em dash, distinct from null and empty values. Keys retain their spelling.
-Nested values appear inline, with lazy disclosures after three nesting levels.
-Each collection initially shows five rows; strings initially show 1,600 Unicode
-code points. Show More / Show Less operates locally without reading storage.
+The default URL is equivalent to:
 
-Tables use the timeline's typography, neutral colors and borders. Expanded tables
-grow with the page rather than occupying fixed-height editor viewports; wide
-tables can scroll horizontally. CSS automatically adjusts the collapsed height
-cap as the viewport changes. All values and keys are assigned as text nodes, never HTML
-or links. There are no editors, dialogs, external rendering dependencies or
-injected styles. Ordinary text, reasoning, shell output and **JSON Payload**
-remain source text. Malformed JSON, primitive values, or JSON whose parse/stringify
-round trip would change numbers, duplicate keys, escapes or key order fall back
-to the existing plain-text preview.
+```text
+/jobs/<run-id>?level=2&order=asc&limit=100
+```
 
-Scripts and styles are served locally through explicit asset routes. The viewer
-allows neither inline styles/scripts nor eval; Pi export sandboxing is unchanged.
-Browser checks cover nested values, malicious saved content, CSP, mobile layout,
-and complete payload preservation.
+The **Apply filters** form uses ordinary same-origin GET navigation. URLs retain
+level, search, order and page size; Back/Forward and bookmarks work normally.
+Changing filters does not need an endpoint per operation or a client-side router.
+The UI offers 25/50/100/200 records per page. Previous/Next links use keyset
+cursors, not increasingly large offsets or infinite scrolling. Groups may span
+pages; a page repeats their stable header without renumbering them.
 
-Every card retains its source JSONL path/line and publication sequence inside
-its payload disclosure, rather than repeating long paths in the conversation.
-Workflow-derived handoff/return/lifecycle annotations use dashed cards explicitly
-marked as not being Pi messages; their JSON payload is the source journal
-checkpoint. Session headers are native records too. Tool results link to the
-exact content block of their call, scoped to the same session and branch.
-Cross-links work throughout the complete snapshot, including inside unbuilt
-supporting details. No missing result or reasoning is invented.
-All displayed content is escaped text, not executable HTML or extension-rendered UI.
+Levels are cumulative:
 
-## Data and ordering
+1. **Workflow:** delegation, returns, rollover and run lifecycle markers.
+2. **Conversation:** harness/input and agent text/image notices.
+3. **Activity:** compact calls, results and other technical/session events.
+4. **Details:** recorded reasoning and supporting block previews, with complete
+   records available on demand. This does not expand/download every payload.
 
-`source/backend/timeline.ts` uses the existing validated readers:
+Errors retain an attention marker and bounded diagnostics at every level. Search
+still filters nonmatching errors. A mixed assistant record remains one outer
+record; blocks have their own visibility levels and original content indexes.
+Hiding tools cannot hide the text in that same assistant message. Unknown entry
+families remain inspectable rather than being discarded.
 
-- `requests/<id>.json`: original request, distinct from controller-generated
-  user-role messages inside Pi sessions.
-- `runs/<id>/workflow.jsonl`: the committed journal snapshot, checkpoint deltas,
-  session publication order and causal delegation/return boundaries.
-- `config/frozen.json`: actual definition names, ancestry and instruction context.
-- Native session JSONL: exact validated, published prefixes; unpublished file
-  tails are invisible. Historical publication hashes are checked as well.
+Initial record previews share a 1,600-Unicode-character text budget and expose at
+most 16 block summaries. Tool/configuration rows contain compact summaries, not
+unused copies of their bodies. Initial list rendering does not parse tool JSON,
+extract summaries, load images, measure preview heights, or construct full
+payload DOM. It renders the server's bounded projection. Extremely large source
+records offer a direct download before any full-detail fetch.
 
-New entries are emitted when their prefix is first published in the workflow
-journal, preserving their native order and content-block order. Parent sessions
-are **not** concatenated wholesale and independent wall clocks are **not** used
-to order sessions. Original event timestamps are shown for reference. A parent
-can therefore speak, delegate, wait through an entire child subtree, and resume
-in the same session at a later position in the list.
+## Groups, ordering and navigation
 
-All native branches are shown in file/publication order. Entries outside the
-current Pi leaf's ancestry are marked as preserved off-branch history. Compaction
-and context edits are displayed as events; neither erases or rewrites the original
-messages in this view. This is an audit history, not a reconstruction of the
-model's compacted context.
+Native records retain journal publication order, not independently sorted wall
+clocks. Parent speech, delegation, a complete child subtree, and the parent's
+resumption stay in causal order. Reverse-Chronological reverses the records and
+groups, not content blocks within a record. Ordering is now a URL/server query;
+applying it navigates and starts with closed disclosures, rather than moving an
+entire in-memory transcript's DOM.
 
-Historical v2 runs retain an explicit adapter: the orchestrator is the root and
-each worker attempt is its child. The UI states that deeper ancestry was not
-recorded. No migration or source-record rewrite is performed.
+Agent instances retain stable display numbers, assignment, parent and conversation
+identity. Child indentation is capped visually (64px desktop / 24px phone), not
+semantically. Sticky group headers establish ownership. The roster highlights the
+section being read, not which worker is alive. Its targets come from a compact
+whole-run outline, so navigation does not require loading every intervening row.
 
-## Item coverage
+Existing `#group-N`, `#item-N` and `#item-N-block-N` links remain supported. They
+seek to a page containing the target. Following a source link lifts the level to
+4 and clears search so the target is not hidden. A local target opens in place;
+an off-page target navigates. Record IDs, group IDs and T01/T02 tool references
+are assigned in canonical order, never renumbered by filtering, paging or reverse
+order. Source identity keys distinguish session entries, headers and annotations.
 
-The presentation borrows the idea of typed items, but uses **Pi's saved types**,
-not a lossy conversion to another provider's API schema. Checked against the
-installed Pi 1.4.0 session/message declarations.
+Call/result relationships are scoped to the original session and branch ancestry,
+not a tool name or a globally assumed call ID. Unmatched results stay unpaired.
+Only adjacent original standalone pairs get connecting brackets; filtering cannot
+create false adjacency. All branches remain visible, with off-branch records
+explicitly marked. Compaction/context edits never replace raw history here.
 
-| Saved content | Presentation |
-| --- | --- |
-| User-role text / image blocks | User-role input; controller origin caveat |
-| System text, prompt-section patches, tool additions/removals | System instructions / prompt-loadout change |
-| Explicit developer role from an augmented/imported session | Developer instructions (recorded role) |
-| Assistant text | Text sub-block inside the assistant-message card |
-| Thinking blocks | Collapsed reasoning disclosure inside that same card |
-| Redacted thinking | Unavailable notice in preview; source fields retained in JSON |
-| Tool calls | Compact Call rows, matching result styling, with scoped display references and lazy arguments |
-| Tool results | Equal-weight Result rows with matching references; errors stay open; full details in JSON |
-| Nested tool-call metadata | Labeled record-field block inside the result card, not fabricated transcripts |
-| Direct bash execution | Command/output with exit/cancellation/truncation metadata |
-| Custom messages, including `display: false` | Extension messages, with terminal-hidden notice |
-| Custom extension state | Inspectable data; extension renderers are never executed |
-| Model/thinking-level changes, session info, labels | Compact expandable session events |
-| Usage (including unknown operation kinds) | Recorded usage event |
-| Compaction, branch summaries, context edits | Context events preserving original history |
-| Error, abort, length and deferred stop reasons | Record-field notices within the owning card; full metadata retained |
-| Unknown roles, blocks or entry types | Labeled fallback and escaped stored data |
+Historical v2 two-role runs retain the explicit root/attempt adapter. No deeper
+ancestry is invented and no migration is required.
 
-Assistant usage/model/stop reason and tool-result details remain in the complete
-JSON payload. Reasoning tokens are not added to output tokens again; the viewer
-displays stored usage rather than computing a new bill or token total. Human-readable
-previews omit opaque signatures and suppress redacted thinking; JSON payloads are
-unfiltered and no provider replay data is decoded. Inline raster previews allow
-PNG/JPEG/GIF/WebP only, never remote URLs or SVG. Unknown fields and unsafe image
-formats remain inspectable as JSON text.
+## Full details and rendering safety
 
-Pi normally has a **system** role, not a separate developer role. Frozen
-instructions appear in their own labeled directory and are never fabricated as
-developer messages. Transient streaming deltas, tool progress and other runtime
-notifications absent from saved JSONL cannot be reconstructed and are not shown.
-`pending` assistant records are rejected by the existing session validator.
+Opening a record fetches that record once. Reopening reuses its response and DOM;
+failed fetches have an explicit Retry action, not automatic retries. A deep link
+to a block materializes only its owning record and necessary disclosure.
+Frozen instructions and long original requests use the same on-demand read path.
+Every original request has an expansion control, including short requests that
+wrap beyond the phone's preview height; those reuse already received text.
+There is no global Expand All operation that downloads an entire run.
 
-## Complete snapshots and compatibility paging
+Complete records use the existing read-only renderer:
 
-The viewer calls `GET /api/jobs/<run-id>/snapshot` exactly once per visit. It
-returns schema version 2 with metadata and **all** grouped records/annotations,
-including their complete payloads and a snapshot `revision`. There is no Load
-More button, continuation request, detail fetch, polling or automatic retry.
-Changing view order, navigating between agents, expanding details, and following
-call/result links operate entirely on that captured data. Only a manual reload
-reads a new snapshot.
+- Native content blocks retain source order; tool results stay separate records.
+- Structured JSON uses five-item/field table previews, capped by CSS at
+  `min(240px, 30vh)` with no vertical editor viewport. Nested values expand locally.
+- Plain text has a five-line/1,600-character preview. Overflow observation occurs
+  only in explicitly opened detail bodies, not across the initial saved history.
+- Malformed or lossy JSON round trips fall back to plain source text.
+- Safe inline PNG/JPEG/GIF/WebP attachments load only in opened details. SVG and
+  remote image URLs are never executed or fetched.
+- Redacted reasoning stays unavailable in readable previews; opaque signatures
+  are not decoded. No reasoning absent from saved JSONL is invented.
+- **JSON Payload** lazily pretty-prints the complete unfiltered parsed source
+  record, including unknown fields/signatures. A source download retains exact
+  original JSONL bytes, including the line terminator.
+- Provenance identifies source path/line, entry ID and publication sequence.
+  Workflow annotations are explicitly not Pi messages.
 
-The server reconstructs and validates history once for this response, rather than
-once per page. All record shells, tool-row summaries and prominent messages are
-rendered initially; supporting previews and tables are deferred until opened.
-The full response still occupies memory, and expanding all details eventually
-incurs their rendering cost. This
-is lazy detail construction, not record virtualization or a new data retention
-limit. It does not change which saved data is available.
+All saved values/keys are text nodes, never HTML, links or extension renderers.
+CSP permits local scripts/styles and same-origin filter forms, not inline scripts,
+inline styles, eval, external resources or framing. Pi export sandboxing and
+submission's same-origin/custom-header protection are unchanged.
 
-The snapshot route rejects paging/unknown parameters with 400. An optional
-`revision` must match the current snapshot or returns 409. JSONL download links
-continue to pin each session publication hash. All source/provenance, branch
-history, ordering and publication-prefix validation are unchanged.
+Large detail expansion and full raw JSON formatting still have a user-initiated
+cost. Paging and lazy fetching prevent that cost being paid for unopened history.
 
-For existing saved-record consumers, `GET /api/jobs/<run-id>?offset=0&limit=100`
-still returns a page of schema-version-2 records with limits of 1–200 outer cards.
-Subsequent pages must supply the returned `revision`; mismatches return 409.
-Records are never split across pages, and groups retain their IDs, stripe and
-instance identity. The web viewer no longer uses this bounded page API.
+## Per-response processing statistics
 
-Corrupt records fail closed with an explicit unavailable message. A valid journal
-with an incomplete tail can show its committed prefix with a warning. No route
-repairs files, clears locks or dispatches work.
+The viewer uses already saved Pi messages and refAInery inference journal records:
+model, normalized input/output/cache/reasoning usage, response duration and cost.
+Inference rows join by exact provider response ID **within the same session**.
+Ambiguous/missing IDs are left unattributed; injected `provider: refainery`
+assistant history never becomes a billable round. Historical records without
+inference data can still show explicitly labeled native estimates.
 
-## Offline visual fixtures
+Round numbering follows inference intent order. Provider-reported USD cost is
+preferred and labeled `provider-reported`; otherwise native values are labeled
+`pi-estimate` or `faux-estimate`. The run total sums reported inference cost once,
+with explicit coverage. It does not also add native estimates or nested-tool
+usage. Reasoning tokens are shown as a subset of output, never added again.
 
-`python3 refinery.py test check` creates these examples only in disposable
-browser-test storage. There is no interactive `seed-demo` command: test mode
-reads shared real history, so synthetic jobs must not be added there. Nothing
-seeds at server startup and no fixture makes model calls.
+`durationMs` is Pi's saved elapsed time when available; a fallback start/end
+interval is labeled harness elapsed. Neither is presented as provider-specific
+latency or tool execution time. No generation/request-metadata endpoint is called
+on a page visit, refresh, or after a model response for this feature. Optional
+provider enrichment remains a future, separately authorized feature.
 
-- **Structured JSON Showcase — Synthetic Offline Data**: seven instances, repeated
-  definitions, depth five, parent resumption, context rollover, all item styles,
-  a mixed assistant record with two tool calls and separate results, a seven-row
-  tools table with nested schemas and an optional column, escaped HTML/URLs,
-  inline and rejected images, visible/redacted reasoning, failed/unpaired tools,
-  long text, exact-five-line and wrapped-line previews, branches and context
-  events. Older showcases are preserved if previously seeded; this demo is added
-  separately rather than rewriting saved records.
-- **Timeline showcase — interrupted synthetic job**: archived interruption,
-  partial response and a tool call without a recorded result. It does not block
-  subsequent test intake.
+## Literal search
 
-`tests/helpers/timeline-fixture.mjs` generates validated workflow checkpoints and
-native Pi JSONL via `SessionManager`; these are not mock HTTP responses. Some
-records deliberately represent imported/extended Pi sessions (developer role,
-compaction and unknown content), not behavior the normal refAInery runner claims
-to emit. The main runner still cancels compaction. No production history or
-credentials are copied into demo data.
+Search uses a bound `instr(search_text, ?)` predicate scoped to the run and level.
+Both sides use Unicode NFC plus lowercase normalization; this is literal
+case-insensitive substring matching, not regex, word search, or SQL wildcards.
+`%`, `_`, quotes and SQL-looking text have no special query meaning. This is not
+full Unicode case folding (for example, it does not equate every `ß` with `ss`).
 
-Unit tests cover causal order, all entry families, legacy records, branch history,
-rollover, complete snapshots beyond the old page limit, compatibility paging,
-call/result scoping, unpublished tails, corruption and read-only route behavior.
-The browser test reads the same actual fixture files through the HTTP routes and
-checks every item style, atomic mixed-message cards, exact JSON equality,
-message prominence, section ownership and accessible labels, reading-position
-highlighting in both view orders, exact full-sequence reversal and restoration,
-stable identities and retained DOM/disclosure state, keyboard order selection,
-equal call/result styles at desktop and phone widths, adjacent-pair
-brackets, session/branch-safe references, multiple-call record order and lazy bodies,
-one-time construction and reuse, bulk expansion,
-deep links into unbuilt blocks, conditional preview expansion, responsive
-indentation, keyboard interaction, escaped content, image restrictions and CSP.
-It also verifies one snapshot request per visit, no detail fetches or polling,
-no automatic retry, and a new revision only after an explicit reload.
+Search covers complete readable message/tool text and displayed metadata, not
+only truncated previews. It excludes opaque provider replay signatures, base64
+image data and redacted thinking. A match can be inside unopened details. Submit
+with Enter/Apply; there are no requests on each keystroke. Search is bounded to
+512 UTF-16 code units. FTS/trigram indexing can be added later if measurements
+justify its extra disk and maintenance cost.
+
+## Optional completed-activity refresh
+
+Manual refresh is the default. Checking **Auto-refresh newest activity** navigates
+to the first reverse-order page and enables a five-second revision probe. Only a
+saved `running` run is polled, only while the tab is visible, with one in-flight
+request. There is no SSE, WebSocket, token stream or tool-progress stream.
+
+On change, the newest page reloads. If the reader has a record or instruction
+directory open, is editing filters, or is on an older cursor page, refresh instead
+pauses with a **Show latest activity** link. This avoids discarding their reading
+position. Unchecking stops checks. Terminal runs stop polling; errors stop checks
+and request manual intervention. Refresh never resumes an interrupted run or
+claims the saved worker is alive.
+
+## HTTP contract
+
+```text
+GET /api/jobs/<run>/timeline?level=2&q=...&order=asc&limit=100&cursor=...
+GET /api/jobs/<run>/timeline?level=4&anchor=group-7
+GET /api/jobs/<run>/records/item-12?revision=<revision>
+GET /api/jobs/<run>/records/item-12?revision=<revision>&download=1
+GET /api/jobs/<run>/records/agent-001?revision=<revision>
+GET /api/jobs/<run>/records/request?revision=<revision>
+GET /api/jobs/<run>/revision?revision=<revision>
+```
+
+Timeline schema version 3 returns metadata, compact outline, bounded grouped rows,
+filter/count information, revision and Previous/Next cursors. Limits are 1–200.
+Cursors bind revision, filters, direction, page size and position. `anchor` and
+`cursor` are exclusive. Duplicate/unknown parameters and invalid inputs return
+400; missing targets return 404; revision conflicts return 409; unavailable or
+invalid source records return 503. HEAD is supported; mutation methods return
+405. Errors do not leak local paths or SQL diagnostics.
+
+There is no SQL/query-language parameter. All SQL structure is server-owned;
+values are bound, with allowlisted sort directions and bounded IDs/limits.
+Read-only SQL is defense in depth, not an injection prevention substitute.
+
+Compatibility routes remain schema version 2:
+
+- `/api/jobs/<run>/snapshot`: full validated snapshot for older clients.
+- `/api/jobs/<run>?offset=0&limit=100`: old revision-pinned bounded page interface.
+- Existing accepted-document and native-session read/download routes.
+
+Saved data and HTML use `Cache-Control: no-store`. Static assets have content-hash
+versions, immutable caching for matching versions, ETag revalidation otherwise,
+and cached Brotli/gzip encodings. API/HTML compression is asynchronous. No external
+fonts, frontend framework, database file download, or browser SQL engine is added.
+
+## Validation
+
+`python3 refinery.py test check` runs all existing checks plus:
+
+- Indexed/canonical timeline parity, v2/v3 history, all tiers and mixed blocks,
+  branch-safe tool links, keyset forward/back/reverse pages and target seeking.
+- Cold/warm/restarted/incremental indexing, exact payload/raw downloads, corruption,
+  historical prefix boundaries, same-size edits, byte-preserving source hashes,
+  valid journal rewrites, unpublished tails, archive/config/request invalidation,
+  concurrent append detection, worker recovery and outside-storage caches.
+- Read-only SQL/HTTP, injection-shaped search, query/cursor validation, accounting
+  attribution/ambiguity, static cache headers/compression and no dispatch.
+- Chromium URL filters/history, bounded DOM, keyboard/mobile layouts, on-demand
+  disclosure reuse, safe structured tables/images/CSP, source links, accounting,
+  hidden-tab refresh pause, automatic latest-page reload and reading protection.
+- A 6,000-response / 3,000-tool-result offline performance fixture. It asserts structural budgets
+  (100 rows, fewer than 3,500 initial timeline DOM nodes, under 400 KB uncompressed
+  list JSON, zero initial detail requests, and one parse per new native line).
+  It also checks linear adjacent tool pairing and reclaimed WAL space.
+  Timings/transfer/cache sizes are reported, not brittle machine-specific gates.
+
+Fixtures stay under `/tmp`, never seed shared history and never make model calls.
+See [the validation report](validation-indexed-timeline.md) for measured results
+and coverage limits. The compact whole-run agent/group outline still scales with
+agent/group count; the row/DOM budgets apply to the paginated timeline, not an
+arbitrarily large navigation roster.

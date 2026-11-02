@@ -3,542 +3,443 @@ import { structuredValue, structuredPreview } from './json-preview.js';
 const timeline = document.querySelector('#timeline');
 const loadStatus = document.querySelector('#load-status');
 const runId = location.pathname.split('/').at(-1);
-const agents = new Map();
-const groups = new Map();
-// Index targets from the snapshot, not the DOM: a call block may not exist yet.
-const targetRecords = new Map();
-const recordDisclosures = new Map();
+const api = `/api/jobs/${encodeURIComponent(runId)}`;
+const agents = new Map(), disclosures = new Map(), detailsCache = new Map(), rosterLinks = new Map();
 const lazyBodies = new WeakMap();
-const rosterLinks = new Map();
-const toolReferences = new Map();
-const adjacentTools = new Map();
-const itemPresentations = new WeakMap();
-let readingGroups = [];
-let readingAgent = null;
-let readingFrame = 0;
-const technicalToggle = document.querySelector('#technical-toggle');
-const orderSelect = document.querySelector('#timeline-order');
-// Order is a local presentation choice for this visit, never a storage sort.
-orderSelect.value = 'chronological';
-let reverseOrder = false;
-let technicalExpanded = false;
-function agentNumber(agent) { return `#${String([...agents.keys()].indexOf(agent.id) + 1).padStart(2, '0')}`; }
-function agentLabel(agent) { return agent ? `${agent.name} ${agentNumber(agent)}` : 'Workflow'; }
-function snippet(text, limit = 140) {
-  const compact = String(text).replace(/\s+/g, ' ').trim();
-  const chars = Array.from(compact);
-  return chars.length > limit ? `${chars.slice(0, limit).join('')}…` : compact;
-}
-function blockSummary(block) {
-  if (block.kind === 'tool-call') {
-    try {
-      const args = JSON.parse(block.text);
-      if (args && typeof args === 'object') {
-        const value = args.command ?? args.path ?? args.filename ?? args.title ?? args.agent ?? args.status;
-        if (typeof value === 'string') return snippet(value);
-        return Object.keys(args).length ? snippet(block.text) : 'No arguments';
-      }
-    } catch { /* Unrecognized arguments remain inspectable as recorded. */ }
-  }
-  if (block.kind === 'fields') return 'Inspect saved configuration';
-  if (block.text.trim().startsWith('{') || block.text.trim().startsWith('[')) {
-    try {
-      const value = JSON.parse(block.text);
-      if (Array.isArray(value)) return `${value.length} saved items`;
-      if (value && typeof value === 'object') return snippet(Object.keys(value).join(' · '));
-    } catch { /* Plain text fallback. */ }
-  }
-  return snippet(block.text) || 'No text recorded';
-}
-function presentation(item) {
-  if (itemPresentations.has(item)) return itemPresentations.get(item);
-  // Inspect blocks once, not once per rendered block in a many-call record.
-  const calls = item.blocks.filter(block => block.kind === 'tool-call');
-  const hasMessage = item.blocks.some(block => block.kind === 'image' ||
-    (block.kind === 'text' && block.text.trim()));
-  const prominent = !!item.isError || ['user', 'developer', 'handoff', 'return', 'rollover', 'lifecycle'].includes(item.kind) ||
-    (['agent', 'system', 'extension'].includes(item.kind) && hasMessage);
-  const value = { calls, prominent,
-    // Error flags must not change whether a call is presented as a tool row.
-    singleCall: item.kind === 'agent' && !hasMessage && calls.length === 1 ? calls[0] : null,
-    batch: item.kind === 'agent' && !prominent && calls.length > 1 };
-  itemPresentations.set(item, value);
-  return value;
-}
-function isProminent(item) { return presentation(item).prominent; }
-function toolCalls(item) { return presentation(item).calls; }
-function singleToolCall(item) { return presentation(item).singleCall; }
-function toolBatch(item) { return presentation(item).batch; }
-function indexTools(data) {
-  let number = 0;
-  for (const group of data.groups) for (const item of group.items) {
-    item.blocks.forEach((block, index) => {
-      if (block.kind === 'tool-call') toolReferences.set(`${item.id}-block-${index}`, `T${String(++number).padStart(2, '0')}`);
-    });
-  }
-  // Use the backend's session/branch-scoped links, never raw call IDs or names.
-  for (const group of data.groups) for (const [index, item] of group.items.entries()) {
-    if (item.kind !== 'tool-result') continue;
-    const reference = toolReferences.get(item.relatedItemId);
-    if (reference) toolReferences.set(item.id, reference);
-    const previous = group.items[index - 1];
-    const call = previous && singleToolCall(previous);
-    if (call && item.relatedItemId === `${previous.id}-block-${previous.blocks.indexOf(call)}`) {
-      adjacentTools.set(previous.id, 'start'); adjacentTools.set(item.id, 'end');
-    }
-  }
-}
-function toolHeading(direction, name, text, target, item, block = false) {
-  const heading = node('summary', 'tool-row');
-  heading.dataset.direction = direction;
-  const kind = node('span', 'tool-direction');
-  const icon = node('span', 'tool-icon', direction === 'call' ? '↗' : '↙');
-  icon.setAttribute('aria-hidden', 'true');
-  kind.append(icon, node('span', '', direction === 'call' ? 'Call' : 'Result'));
-  const title = node(block ? 'h5' : 'h4', `tool-name ${block ? 'block-title' : 'item-title'}`, name);
-  title.title = name;
-  const reference = toolReferences.get(target);
-  const badge = node('span', `tool-ref${reference ? '' : ' tool-unpaired'}`, reference || 'Unpaired');
-  badge.title = reference ? `Tool interaction ${reference}` : 'No matching call in this saved session branch';
-  const time = node('time', 'item-time', new Date(item.at).toLocaleTimeString());
-  time.dateTime = item.at; time.title = date(item.at);
-  heading.append(kind, title, node('span', 'tool-teaser', text), badge, time);
-  if (item.isError) heading.append(node('span', 'tool-attention', 'Needs attention'));
-  return heading;
-}
-// Track the section being read, not a running agent. Passive scroll/resize events
-// schedule one local frame, with logarithmic section lookup and no storage reads.
-function scheduleReadingUpdate() {
-  if (readingFrame) return;
-  readingFrame = requestAnimationFrame(() => {
-    readingFrame = 0;
-    const line = Math.min(160, innerHeight / 3);
-    let low = 0, high = readingGroups.length;
-    while (low < high) {
-      const mid = (low + high) >>> 1;
-      if (readingGroups[mid].getBoundingClientRect().top <= line) low = mid + 1;
-      else high = mid;
-    }
-    const group = readingGroups[Math.max(0, low - 1)];
-    const rect = group?.getBoundingClientRect();
-    const agent = rect && rect.top < innerHeight && rect.bottom > line ? group.dataset.agentId || null : null;
-    if (agent === readingAgent) return;
-    const previous = rosterLinks.get(readingAgent), current = rosterLinks.get(agent);
-    if (previous) {
-      previous.removeAttribute('aria-current');
-      previous.querySelector('.roster-availability').textContent = 'Jump to activity ↗';
-    }
-    if (current) {
-      current.setAttribute('aria-current', 'location');
-      current.querySelector('.roster-availability').textContent = 'Reading this section';
-    }
-    readingAgent = agent;
-  });
-}
-window.addEventListener('scroll', scheduleReadingUpdate, { passive: true });
-window.addEventListener('resize', scheduleReadingUpdate);
-function updateActivityNavigation(orderedGroups) {
-  readingGroups = orderedGroups;
-  const seen = new Set();
-  for (const group of readingGroups) {
-    const agentId = group.dataset.agentId;
-    const link = rosterLinks.get(agentId);
-    if (!link || seen.has(agentId)) continue;
-    seen.add(agentId);
-    // Jump to the first visible stretch: earliest or latest, depending on order.
-    link.href = `#${group.id}`;
-    link.removeAttribute('aria-disabled');
-    if (agentId !== readingAgent) link.querySelector('.roster-availability').textContent = 'Jump to activity ↗';
-  }
-  scheduleReadingUpdate();
-}
-function setTimelineOrder(reverse) {
-  if (reverse === reverseOrder) return;
-  reverseOrder = reverse;
-  const orderedGroups = [...groups.values()];
-  const orderedAgents = [...rosterLinks.values()];
-  if (reverse) { orderedGroups.reverse(); orderedAgents.reverse(); }
-  // Move existing nodes in actual reading/tab order. Never rebuild records or
-  // reverse content blocks inside a message; open details and lazy bodies survive.
-  for (const group of orderedGroups) {
-    const items = [...group.querySelectorAll(':scope > .timeline-item')].reverse();
-    for (const item of items) group.append(item);
-    timeline.append(group);
-  }
-  const roster = document.querySelector('#agent-roster');
-  for (const link of orderedAgents) roster.append(link.parentElement);
-  // A result precedes its call in reverse order; brackets still enclose the pair.
-  for (const [id, position] of adjacentTools) {
-    const item = document.getElementById(id);
-    const start = (position === 'start') !== reverse;
-    item.classList.toggle('tool-pair-start', start);
-    item.classList.toggle('tool-pair-end', !start);
-  }
-  document.querySelector('#timeline-order-note').textContent = reverse ? 'Newest first.' : 'Oldest first.';
-  updateActivityNavigation(orderedGroups);
-  // Show the beginning of the new order, rather than leaving scroll anchoring
-  // on an arbitrary record halfway through the newly reversed conversation.
-  requestAnimationFrame(() => {
-    document.querySelector('.activity-column').scrollIntoView({ block: 'start' });
-    scheduleReadingUpdate();
-  });
-}
-orderSelect.addEventListener('change', () => setTimelineOrder(orderSelect.value === 'reverse'));
-function itemSummary(item) {
-  return snippet(item.blocks.map(block => block.kind === 'tool-call'
-    ? `${block.title.replace('Tool Call · ', '')}: ${blockSummary(block)}`
-    : block.kind === 'fields' ? block.title : blockSummary(block)).join(' · '));
-}
-function deferBody(details, build) {
-  const ensure = () => {
-    if (!lazyBodies.has(details)) return;
-    details.append(build());
-    lazyBodies.delete(details);
-  };
-  lazyBodies.set(details, ensure);
-  details.addEventListener('toggle', () => {
-    if (details.open) ensure();
-    scheduleReadingUpdate();
-  });
-  return details;
-}
-function openDisclosure(details) {
-  if (!details) return;
-  // Synchronous construction also supports links into not-yet-built call blocks.
-  lazyBodies.get(details)?.();
-  details.open = true;
-}
-function supportDisclosure(summary, build, keepOpen = false) {
-  const details = node('details', 'support-disclosure');
-  if (keepOpen) details.dataset.keepOpen = 'true';
-  details.append(summary);
-  deferBody(details, build);
-  if (keepOpen || technicalExpanded) openDisclosure(details);
-  return details;
-}
-function node(tag, className, value) {
-  const element = document.createElement(tag);
-  element.className = className;
-  if (value !== undefined) element.textContent = value;
+const form = document.querySelector('#timeline-filters');
+const updates = document.querySelector('#check-updates');
+const updateStatus = document.querySelector('#updates-status');
+const money = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 6 });
+let snapshot, readingGroups = [], readingAgent = null, readingFrame = 0;
+let timer, pollBusy = false, pendingUpdate = false, leaving = false;
+let lifecycle = new AbortController();
+
+function node(tag, className = '', text) {
+  const element = document.createElement(tag); element.className = className;
+  if (text !== undefined) element.textContent = text;
   return element;
 }
 function date(value) { return new Date(value).toLocaleString(); }
-function code(value) {
-  return node('pre', 'item-code', typeof value === 'string' ? value : JSON.stringify(value, null, 2));
-}
-function disclosure(label, build, className = '') {
-  const details = node('details', className);
-  details.append(node('summary', '', label));
-  return deferBody(details, build);
-}
-function statusLabel(status) { return status.charAt(0).toUpperCase() + status.slice(1); }
-function depthClass(agent) { return `depth-${Math.min(agent?.depth ?? 0, 4)}`; }
-function renderHeader(data) {
-  document.querySelector('#job-request').append(preview(data.request.prompt, 'request-preview', false));
-  const stats = document.querySelector('#job-stats');
-  for (const [value, label] of [[data.agents.length, 'Agent instances'], [data.sessions.length, 'Conversations'], [data.totalItems, 'Saved records / annotations']]) {
-    const stat = node('div', 'job-stat');
-    stat.append(node('strong', '', String(value)), node('span', '', label));
-    stats.append(stat);
+function label(value) { return value.charAt(0).toUpperCase() + value.slice(1); }
+function agentLabel(agent) { return agent ? `${agent.name} #${String(agent.number).padStart(2, '0')}` : 'Workflow'; }
+function code(value) { return node('pre', 'item-code', typeof value === 'string' ? value : JSON.stringify(value, null, 2)); }
+function pageURL(changes = {}, target = '') {
+  const url = new URL(location.pathname, location.origin);
+  const values = snapshot?.query ?? { level: 2, q: '', order: 'asc', limit: 100 };
+  for (const [key, value] of Object.entries({ ...values, ...(updates.checked ? { updates: 1 } : {}), ...changes })) {
+    if (value !== null && value !== undefined && value !== '') url.searchParams.set(key, value);
   }
-  const badge = document.querySelector('#job-status');
-  badge.hidden = false;
-  badge.textContent = data.archived ? `Archived · ${statusLabel(data.status)}` : statusLabel(data.status);
+  url.hash = target;
+  return url.pathname + url.search + url.hash;
+}
+function targetURL(id) { return pageURL({ level: 4, q: '', cursor: null }, id); }
+function refreshURL() { return pageURL({ cursor: null, ...(updates.checked ? { order: 'desc' } : {}) }); }
+function linkTarget(id, text, className = 'related-item') {
+  const link = node('a', className, text); link.href = targetURL(id); link.dataset.target = id; return link;
+}
+async function json(url) {
+  const response = await fetch(url, { signal: lifecycle.signal });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Saved activity is unavailable.');
+  return data;
+}
+function detail(id) {
+  if (!detailsCache.has(id)) {
+    const request = json(`${api}/records/${encodeURIComponent(id)}?revision=${snapshot.revision}`)
+      .catch(error => { detailsCache.delete(id); throw error; });
+    detailsCache.set(id, request);
+  }
+  return detailsCache.get(id);
+}
+/** One construction/request per disclosure. Failed loads retry only on an
+ * explicit click; a revision conflict never silently mixes old and new data. */
+function disclosure(title, build, className = '') {
+  const element = node('details', className);
+  element.append(typeof title === 'string' ? node('summary', '', title) : title);
+  let built = false, pending;
+  const ensure = () => {
+    if (built) return Promise.resolve();
+    if (pending) return pending;
+    const status = node('p', 'detail-status', 'Loading details…'); status.setAttribute('role', 'status');
+    element.append(status);
+    pending = Promise.resolve().then(build).then(content => {
+      status.remove(); element.append(content); built = true;
+    }, error => {
+      status.textContent = error.message + ' ';
+      const retry = node('button', 'preview-toggle', 'Retry'); retry.type = 'button';
+      retry.addEventListener('click', () => { status.remove(); void ensure(); });
+      const refresh = node('a', 'related-item', 'Refresh activity'); refresh.href = refreshURL();
+      status.append(retry, refresh);
+    }).finally(() => { pending = undefined; scheduleReadingUpdate(); });
+    return pending;
+  };
+  lazyBodies.set(element, ensure);
+  element.addEventListener('toggle', () => { if (element.open) void ensure(); });
+  return element;
+}
+async function openDisclosure(element) {
+  if (!element) return;
+  element.open = true;
+  await lazyBodies.get(element)?.();
+}
+function statsView(stats) {
+  const text = [];
+  if (stats.round !== null) text.push(`Round ${stats.round}`);
+  if (stats.model) text.push(stats.model);
+  if (stats.durationMs !== null) text.push(`${(stats.durationMs / 1000).toFixed(2)}s · ${stats.timingSource === 'pi-elapsed' ? 'Pi elapsed' : 'harness elapsed'}`);
+  for (const [key, name] of [['input', 'input'], ['output', 'output'], ['cacheRead', 'cache read'], ['cacheWrite', 'cache write']]) {
+    if (stats.usage[key] !== undefined) text.push(`${stats.usage[key].toLocaleString()} ${name}`);
+  }
+  if (stats.usage.reasoning !== undefined) text.push(`${stats.usage.reasoning.toLocaleString()} reasoning (included in output)`);
+  if (stats.cost) text.push(`${money.format(stats.cost.amount)} · ${stats.cost.source}`);
+  const result = node('p', 'response-stats', text.join(' · '));
+  result.title = 'Saved response accounting, not an independently verified invoice. Tool execution time is separate.';
+  return result;
+}
+function renderHeader(data) {
+  const request = document.querySelector('#job-request');
+  request.append(node('p', 'preview-text', data.request.prompt));
+  // A short request can still wrap past five lines on a phone. Always provide
+  // an expansion; only character-truncated requests need an additional read.
+  request.append(disclosure('Full request', async () => code(data.request.truncated
+    ? (await detail('request')).text : data.request.prompt)));
+  const badge = document.querySelector('#job-status'); badge.hidden = false;
+  badge.textContent = `${data.archived ? 'Archived · ' : ''}${label(data.status)}`;
   badge.classList.add(data.status === 'completed' ? 'badge-completed' : data.status === 'running' ? 'badge-running' : 'badge-attention');
+  for (const [value, name] of [[data.agents.length, 'Agent instances'], [data.sessions.length, 'Conversations'],
+    [data.totalItems, 'Saved records / annotations'], [data.accounting.calls, 'Recorded model calls']]) {
+    const stat = node('div', 'job-stat'); stat.append(node('strong', '', String(value)), node('span', '', name));
+    document.querySelector('#job-stats').append(stat);
+  }
+  document.querySelector('#accounting-note').textContent = data.accounting.calls
+    ? `Provider-reported cost: ${data.accounting.costCoverage ? money.format(data.accounting.reportedCost) : 'not recorded'} · Cost coverage ${data.accounting.costCoverage}/${data.accounting.calls} calls. ${data.accounting.attributed} responses linked by provider ID. Estimates and nested-tool usage are not added to this total.`
+    : 'No inference accounting was recorded for this historical or synthetic run.';
   document.querySelector('#job-meta').textContent = `${data.environment === 'prod' ? 'Production' : 'Test'} · ${data.runId} · Started ${date(data.startedAt)}${data.endedAt ? ` · Ended ${date(data.endedAt)}` : ''}`;
-  document.querySelector('#snapshot-note').textContent = `Saved ${date(data.savedAt)}. Manual reload only. Status is a saved checkpoint, not proof that a worker is alive.`;
+  document.querySelector('#snapshot-note').textContent = `Published ${date(data.publishedAt)}. Status is a saved checkpoint, not proof that a worker is alive. Details are pinned to this revision.`;
   const warnings = [];
   if (data.incomplete) warnings.push('The journal has an unpublished tail. Only committed events are shown; recovery may be required.');
-  if (data.legacy) warnings.push('Historical two-role job: worker attempts appear as children of the orchestrator. No deeper tree was recorded.');
-  if (warnings.length) {
-    document.querySelector('#job-warning').hidden = false;
-    document.querySelector('#job-warning').textContent = warnings.join(' ');
-  }
+  if (data.legacy) warnings.push('Historical two-role run: deeper ancestry was not recorded.');
+  if (location.hash) warnings.push('Source links show all levels and clear search so the target can be inspected.');
+  if (warnings.length) { const notice = document.querySelector('#job-warning'); notice.hidden = false; notice.textContent = warnings.join(' '); }
   for (const agent of data.agents) agents.set(agent.id, agent);
-  for (const agent of data.agents) {
-    const entry = node('li', 'roster-entry');
-    entry.dataset.agentId = agent.id;
-    const link = node('a', 'roster-link');
-    link.setAttribute('aria-disabled', 'true');
+  const orderedAgents = data.query.order === 'desc' ? [...data.agents].reverse() : data.agents;
+  const outline = data.query.order === 'desc' ? [...data.outline].reverse() : data.outline;
+  for (const agent of orderedAgents) {
+    const entry = node('li', 'roster-entry'); entry.dataset.agentId = agent.id;
+    const group = outline.find(group => group.agentId === agent.id);
+    const link = group ? linkTarget(group.id, undefined, 'roster-link') : node('a', 'roster-link');
+    if (!group) link.setAttribute('aria-disabled', 'true');
     const identity = node('div', 'roster-identity');
-    identity.append(node('span', 'agent-number', agentNumber(agent)), node('strong', '', agent.name));
-    link.append(identity, node('span', 'roster-task', agent.title));
-    const parent = agents.get(agent.parentId);
-    link.append(node('span', 'roster-parent', parent ? `↳ From ${agentLabel(parent)}` : 'Root agent'));
-    link.append(node('span', 'roster-state', `${statusLabel(agent.status)} · ${agent.id}`));
-    link.append(node('span', 'roster-availability', 'No published activity'));
-    entry.append(link); document.querySelector('#agent-roster').append(entry);
-    rosterLinks.set(agent.id, link);
-    const row = node('div', 'agent-directory-row');
-    row.append(node('p', 'agent-name', `${agent.name} · ${agent.id} · ${statusLabel(agent.status)}`));
-    row.append(node('p', 'agent-path', agent.ancestry.join(' › ')));
-    row.append(node('p', 'text-body-secondary small', `Definition: ${agent.definition} · ${agent.sessions.length} conversation(s) · ${agent.title}`));
-    row.append(disclosure('Frozen Instructions', () => code(agent.instructions || 'No instructions recorded.')));
-    document.querySelector('#agent-tree').append(row);
+    identity.append(node('span', 'agent-number', `#${String(agent.number).padStart(2, '0')}`), node('strong', '', agent.name));
+    link.append(identity, node('span', 'roster-task', agent.title),
+      node('span', 'roster-parent', agent.parentId ? `↳ From ${agentLabel(agents.get(agent.parentId))}` : 'Root agent'),
+      node('span', 'roster-state', `${label(agent.status)} · ${agent.id}`),
+      node('span', 'roster-availability', group ? 'Jump to activity ↗' : 'No published activity'));
+    entry.append(link); document.querySelector('#agent-roster').append(entry); rosterLinks.set(agent.id, link);
+    const directory = node('div', 'agent-directory-row');
+    directory.append(node('p', 'agent-name', agentLabel(agent)), node('p', 'agent-path', agent.ancestry.join(' › ')),
+      disclosure('Frozen Instructions', async () => code((await detail(agent.id)).text || 'No instructions recorded.')));
+    document.querySelector('#agent-tree').append(directory);
   }
-  document.querySelector('#agent-directory').hidden = false;
   document.querySelector('.agent-sidebar').hidden = false;
   document.querySelector('#agent-count').textContent = String(data.agents.length);
   for (const session of data.sessions) {
-    const li = node('li', '');
-    const link = node('a', '', session.sessionId);
-    link.href = session.url;
-    li.append(link); document.querySelector('#session-links').append(li);
+    const entry = node('li'), link = node('a', '', session.sessionId); link.href = session.url; entry.append(link);
+    document.querySelector('#session-links').append(entry);
   }
-  document.querySelector('#session-downloads').hidden = data.sessions.length === 0;
+  document.querySelector('#session-downloads').hidden = !data.sessions.length;
 }
-// Local layout observation only: no polling or additional storage reads.
-const previewUpdates = new Map();
-const previewObserver = new ResizeObserver(entries => {
-  for (const entry of entries) previewUpdates.get(entry.target)?.();
-  scheduleReadingUpdate();
-});
-function preview(text, id, formatted, structured = false) {
-  const json = structured ? structuredValue(text) : null;
-  if (json) return structuredPreview(json, text, id);
-  const emptyText = text.length ? '' : 'Empty text block.';
-  // Saved narrative often ends in several blank lines. Don't let that padding
-  // occupy a whole message preview; formatted tool output and payloads stay exact.
-  if (!formatted) text = text.trimEnd();
-  const wrapper = node('div', 'block-preview');
-  const clipped = Array.from(text).slice(0, 1600).join('');
-  const characterLimit = clipped.length < text.length;
-  const content = node(formatted ? 'pre' : 'p', `preview-text${formatted ? ' preview-code' : ''}`, clipped || emptyText);
-  content.id = id;
-  const toggle = node('button', 'preview-toggle', 'Show More');
-  toggle.type = 'button'; toggle.hidden = true;
-  toggle.setAttribute('aria-controls', id); toggle.setAttribute('aria-expanded', 'false');
-  let expanded = false;
-  const update = () => {
-    if (expanded) return;
-    const truncated = characterLimit || content.scrollHeight > content.clientHeight + 1;
-    toggle.hidden = !truncated;
-    wrapper.classList.toggle('is-truncated', truncated);
-  };
-  toggle.addEventListener('click', () => {
-    expanded = !expanded;
-    content.textContent = (expanded ? text : clipped) || emptyText;
-    content.classList.toggle('preview-expanded', expanded);
-    toggle.textContent = expanded ? 'Show Less' : 'Show More';
-    toggle.setAttribute('aria-expanded', String(expanded));
-    wrapper.classList.toggle('is-expanded', expanded);
-    if (!expanded) requestAnimationFrame(update);
-  });
-  wrapper.append(content, toggle);
-  previewUpdates.set(content, update); previewObserver.observe(content);
-  return wrapper;
+function heading(item, tag = 'div') {
+  const row = node(tag, 'item-heading');
+  const identity = node('div', 'item-identity');
+  const title = item.kind === 'user' ? 'Harness Message' : item.kind === 'agent' && item.prominent ? 'Agent Message' : item.title;
+  identity.append(node('h4', 'item-title', title + (item.isError ? ' · Needs attention' : '')));
+  const time = node('time', 'item-time', new Date(item.at).toLocaleTimeString()); time.dateTime = item.at; time.title = date(item.at);
+  row.append(identity, time); return row;
 }
-// Links materialize only the required record/block from the in-memory snapshot.
-// A deep link never fetches data or expands unrelated supporting records.
-function revealTarget(id) {
-  openDisclosure(recordDisclosures.get(targetRecords.get(id)));
-  const target = document.getElementById(id);
-  if (!target) return;
-  for (let parent = target.parentElement; parent; parent = parent.parentElement) {
-    if (parent.tagName === 'DETAILS') openDisclosure(parent);
-  }
-  openDisclosure(target.querySelector(':scope > .support-disclosure'));
-  requestAnimationFrame(() => {
-    target.scrollIntoView({ block: 'start' });
-    scheduleReadingUpdate();
-  });
-}
-function revealHash() { revealTarget(location.hash.slice(1)); }
-window.addEventListener('hashchange', revealHash);
-function related(target, id, label) {
-  if (!targetRecords.has(id)) {
-    target.append(node('span', 'text-body-secondary small', 'Related record is unavailable in this saved snapshot.'));
-    return;
-  }
-  const link = node('a', 'related-item', label);
-  link.href = `#${id}`;
-  link.addEventListener('click', () => revealTarget(id));
-  target.append(link);
-}
-function renderBlock(block, item, index) {
-  const section = node('li', `record-block block-${block.kind}`);
-  section.id = `${item.id}-block-${index}`;
-  section.dataset.kind = block.kind;
-  if (block.contentIndex !== undefined) section.dataset.contentIndex = String(block.contentIndex);
-  // Single-call records already have a tool-row disclosure. Mixed messages and
-  // batches expose equally styled per-call rows, without moving any content.
-  const blockDisclosures = !singleToolCall(item) && item.kind !== 'tool-result' && (isProminent(item) || toolBatch(item));
-  if (block.kind === 'tool-call' && blockDisclosures) {
-    const heading = toolHeading('call', block.title.replace('Tool Call · ', ''), blockSummary(block), section.id, item, true);
-    const details = supportDisclosure(heading, () => renderBlockBody(block, item, section.id), !!item.isError);
-    details.classList.add('tool-surface');
-    if (item.isError) details.classList.add('tool-failed');
-    section.append(details);
-    return section;
-  }
-  const collapsible = blockDisclosures && !['text', 'image', 'notice', 'workflow'].includes(block.kind);
-  const heading = node(collapsible ? 'summary' : 'div', 'block-heading');
-  heading.append(node('h5', 'block-title', block.kind === 'tool-call' ? 'Arguments' : block.title));
-  const location = block.contentIndex !== undefined ? `content[${block.contentIndex}]` : block.field;
-  if (location) heading.append(node('span', 'block-location', location));
-  if (collapsible) {
-    heading.append(node('span', 'detail-teaser', blockSummary(block)));
-    section.append(supportDisclosure(heading, () => renderBlockBody(block, item, section.id), !!item.isError));
-  } else section.append(heading, renderBlockBody(block, item, section.id));
-  return section;
-}
-function renderBlockBody(block, item, id) {
-  const body = node('div', 'block-body');
-  const formatted = item.kind === 'tool-result' || !['text', 'reasoning', 'notice', 'workflow'].includes(block.kind);
-  body.append(preview(block.text, `${id}-preview`, formatted,
-    !['reasoning', 'shell', 'notice', 'workflow', 'image'].includes(block.kind)));
-  if (block.image) {
-    const image = node('img', 'item-attachment');
-    image.alt = 'Image attached to the saved Pi record'; image.loading = 'lazy';
-    image.src = `data:${block.image.mimeType};base64,${block.image.data}`;
-    body.append(image);
-  }
-  if (block.callId) body.append(node('p', 'block-call-id', `Call ${block.callId}`));
-  if (block.relatedItemId) related(body, block.relatedItemId, 'Jump to Result');
-  else if (block.kind === 'tool-call') body.append(node('p', 'text-body-secondary small mb-0', 'No matching result in this saved snapshot.'));
-  return body;
+function toolHeading(item, block, tag = 'summary') {
+  const direction = block ? 'call' : 'result';
+  const row = node(tag, 'tool-row'); row.dataset.direction = direction;
+  row.append(node('span', 'tool-direction', block ? '↗ Call' : '↙ Result'),
+    node('h4', 'tool-name', (block?.title ?? item.title).replace(/^Tool (Call|Result) · /, '')),
+    node('span', 'tool-teaser', block?.summary ?? item.summary ?? ''),
+    node('span', 'tool-ref', block?.reference ?? item.reference ?? 'Unpaired'));
+  const time = node('time', 'item-time', new Date(item.at).toLocaleTimeString()); time.dateTime = item.at; row.append(time);
+  if (item.isError) row.append(node('span', 'tool-attention', 'Needs attention'));
+  return row;
 }
 function renderItem(item) {
-  const prominent = isProminent(item);
-  const harness = ['user', 'system', 'developer'].includes(item.kind);
-  const batch = toolBatch(item);
-  const article = node('article', `timeline-item item-${item.kind} ${prominent ? 'message-card' : batch ? 'batch-record' : 'compact-record'}${harness ? ' harness-message' : ''}${item.isError ? ' item-error' : ''}${item.source.annotation ? ' workflow-annotation' : ''}`);
+  const article = node('article', `timeline-item item-${item.kind} ${item.prominent ? 'message-card' : 'compact-record'}${item.isError ? ' item-error' : ''}${item.source.annotation ? ' workflow-annotation' : ''}`);
   article.id = item.id; article.dataset.kind = item.kind;
-  if (item.source.entryId) article.dataset.entryId = item.source.entryId;
-  const call = singleToolCall(item);
-  if (call || item.kind === 'tool-result') {
-    article.classList.add('tool-record');
-    if (adjacentTools.has(item.id)) article.classList.add(`tool-pair-${adjacentTools.get(item.id)}`);
-    const direction = call ? 'call' : 'result';
-    const target = call ? `${item.id}-block-${item.blocks.indexOf(call)}` : item.id;
-    const heading = toolHeading(direction, call ? call.title.replace('Tool Call · ', '')
-      : item.title.replace('Tool Result · ', ''), call ? blockSummary(call) : itemSummary(item), target, item);
-    const details = supportDisclosure(heading, () => renderRecordBody(item), !!item.isError);
-    details.classList.add('record-disclosure', 'tool-surface');
-    if (item.isError) details.classList.add('tool-failed');
-    recordDisclosures.set(item.id, details);
-    article.append(details);
-    return article;
+  if (['user', 'system', 'developer'].includes(item.kind)) article.classList.add('harness-message');
+  const call = item.singleCall === null ? null : item.blocks.find(block => block.index === item.singleCall);
+  const tool = !item.prominent && (call || item.kind === 'tool-result');
+  let summary;
+  if (tool) { article.classList.add('tool-record'); summary = toolHeading(item, call); }
+  else if (item.prominent || item.blocks.some(block => block.kind === 'tool-call')) {
+    if (!item.prominent) article.classList.add('batch-record');
+    article.append(heading(item));
+    const overview = node('div', 'record-preview');
+    for (const block of item.blocks) {
+      const section = node('div', `summary-block block-${block.kind}`); section.dataset.contentIndex = String(block.contentIndex ?? '');
+      if (block.kind === 'tool-call') {
+        section.append(toolHeading(item, block, 'div'), linkTarget(`${item.id}-block-${block.index}`, 'Inspect Call'));
+      } else {
+        if (!['text', 'workflow'].includes(block.kind)) section.append(node('h5', 'block-title', block.title));
+        section.append(node('p', 'preview-text', block.text || block.summary));
+      }
+      overview.append(section);
+    }
+    if (item.totalBlocks > item.blocks.length) overview.append(node('p', 'detail-hint', 'Additional blocks are available in the full record.'));
+    article.append(overview);
+    summary = node('summary', '', 'Full record and source');
+  } else {
+    summary = heading(item, 'summary'); summary.append(node('span', 'record-teaser', item.summary));
   }
-  const heading = node(prominent || batch ? 'div' : 'summary', 'item-heading');
-  const identity = node('div', 'item-identity');
-  if (item.source.annotation) identity.append(node('span', 'item-actor', 'Workflow'));
-  const title = batch ? `${toolCalls(item).length} Tool Calls · One Saved Record`
-    : item.kind === 'agent' ? item.blocks.some(block => block.kind === 'text' && block.text.trim()) ? 'Agent Message'
-      : item.blocks.some(block => block.kind === 'reasoning') ? 'Reasoning' : item.title
-    : item.kind === 'user' ? 'Harness Message'
-    : item.kind === 'system' ? 'System Instructions' : item.title;
-  identity.append(node('h4', 'item-title', `${title}${item.isError ? ' · Needs Attention' : ''}`));
-  const time = node('time', 'item-time', new Date(item.at).toLocaleTimeString());
-  time.dateTime = item.at; time.title = date(item.at);
-  heading.append(identity, time);
-  if (prominent || batch) article.append(heading, renderRecordBody(item));
-  else {
-    heading.append(node('span', 'record-teaser', itemSummary(item)));
-    const details = supportDisclosure(heading, () => renderRecordBody(item));
-    details.classList.add('record-disclosure');
-    recordDisclosures.set(item.id, details);
-    article.append(details);
+  if (item.stats && !tool) article.append(statsView(item.stats));
+  const details = disclosure(summary, async () => renderRecordBody(await detail(item.id)),
+    `record-disclosure${tool ? ' tool-surface support-disclosure' : ''}`);
+  disclosures.set(item.id, details); article.append(details);
+  if (item.stats && tool) article.append(statsView(item.stats));
+  if (item.sourceBytes > 128 * 1024) {
+    const hint = node('p', 'detail-hint', `${Math.ceil(item.sourceBytes / 1024).toLocaleString()} KiB source record. `);
+    const download = node('a', '', 'Download without rendering');
+    download.href = `${api}/records/${item.id}?revision=${snapshot.revision}&download=1`;
+    hint.append(download); article.append(hint);
   }
   return article;
 }
+
+// Only explicitly opened detail bodies need overflow observation. Initial list
+// previews need no JSON parsing, text extraction, layout measurements or images.
+const previewUpdates = new WeakMap();
+const previewObserver = new ResizeObserver(entries => {
+  for (const entry of entries) previewUpdates.get(entry.target)?.();
+});
+function preview(text, id, formatted, structured = false) {
+  const value = structured ? structuredValue(text) : null;
+  if (value) return structuredPreview(value, text, id);
+  if (!formatted) text = text.trimEnd();
+  const wrapper = node('div', 'block-preview');
+  const clipped = Array.from(text.slice(0, 3200)).slice(0, 1600).join('');
+  const content = node(formatted ? 'pre' : 'p', `preview-text${formatted ? ' preview-code' : ''}`, clipped || 'Empty text block.'); content.id = id;
+  const toggle = node('button', 'preview-toggle', 'Show More'); toggle.type = 'button'; toggle.hidden = true;
+  toggle.setAttribute('aria-controls', id); toggle.setAttribute('aria-expanded', 'false');
+  let expanded = false;
+  const update = () => { if (!expanded) toggle.hidden = clipped.length === text.length && content.scrollHeight <= content.clientHeight + 1; };
+  toggle.addEventListener('click', () => {
+    expanded = !expanded; content.textContent = (expanded ? text : clipped) || 'Empty text block.';
+    content.classList.toggle('preview-expanded', expanded); toggle.textContent = expanded ? 'Show Less' : 'Show More';
+    toggle.setAttribute('aria-expanded', String(expanded)); if (!expanded) requestAnimationFrame(update);
+  });
+  wrapper.append(content, toggle); previewUpdates.set(content, update); previewObserver.observe(content); return wrapper;
+}
+function renderBlock(block, item, index) {
+  const section = node('li', `record-block block-${block.kind}`); section.id = `${item.id}-block-${index}`;
+  section.dataset.kind = block.kind;
+  if (block.contentIndex !== undefined) section.dataset.contentIndex = String(block.contentIndex);
+  const body = () => {
+    const result = node('div', 'block-body');
+    result.append(preview(block.text, `${section.id}-preview`, item.kind === 'tool-result' || !['text', 'reasoning', 'notice', 'workflow'].includes(block.kind),
+      !['reasoning', 'shell', 'notice', 'workflow', 'image'].includes(block.kind)));
+    if (block.image) {
+      const image = node('img', 'item-attachment'); image.alt = 'Saved Pi attachment'; image.loading = 'lazy';
+      image.src = `data:${block.image.mimeType};base64,${block.image.data}`; result.append(image);
+    }
+    if (block.callId) result.append(node('p', 'block-call-id', `Call ${block.callId}`));
+    if (block.relatedItemId) result.append(linkTarget(block.relatedItemId, 'Jump to Result'));
+    else if (block.kind === 'tool-call') result.append(node('p', 'detail-hint', 'No matching result in this saved revision.'));
+    return result;
+  };
+  if (['text', 'image', 'workflow', 'notice'].includes(block.kind)) section.append(body());
+  else {
+    const title = block.kind === 'tool-call' ? toolHeading(item, block) : node('summary', 'block-heading');
+    if (block.kind !== 'tool-call') title.append(node('h5', 'block-title', block.title), node('span', 'block-location',
+      block.contentIndex !== undefined ? `content[${block.contentIndex}]` : block.field ?? ''));
+    section.append(disclosure(title, body, `support-disclosure${block.kind === 'tool-call' ? ' tool-surface' : ''}`));
+  }
+  return section;
+}
 function renderRecordBody(item) {
   const body = node('div', 'record-body');
-  const count = item.blocks.filter(block => block.contentIndex !== undefined).length;
-  const description = item.source.annotation ? 'Workflow annotation · not a Pi message'
-    : item.kind === 'user' ? 'User-role input · may be controller-generated'
-    : `${item.payload.type} record${count ? ` · ${count} content block${count === 1 ? '' : 's'}` : ''}`;
   if (item.source.activeBranch === false) body.append(node('p', 'branch-note', 'Off the current Pi branch · preserved history'));
   const blocks = node('ol', 'record-blocks');
   for (const [index, block] of item.blocks.entries()) blocks.append(renderBlock(block, item, index));
   body.append(blocks);
   if (item.callId) body.append(node('p', 'block-call-id', `Call ${item.callId}`));
-  if (item.relatedItemId) related(body, item.relatedItemId, 'Jump to Call');
-  else if (item.kind === 'tool-result') body.append(node('p', 'text-body-secondary small', 'No matching call on this saved session branch.'));
+  if (item.relatedItemId) body.append(linkTarget(item.relatedItemId, 'Jump to Call'));
+  else if (item.kind === 'tool-result') body.append(node('p', 'detail-hint', 'No matching call in this saved session branch.'));
   const footer = node('footer', 'record-footer');
-  footer.append(node('p', 'record-description', description));
-  const payload = disclosure('JSON Payload', () => {
+  footer.append(node('p', 'record-description', item.source.annotation ? 'Workflow annotation · not a Pi message' : `${item.payload.type} record · original block order`));
+  footer.append(disclosure('JSON Payload', () => {
     const content = document.createDocumentFragment();
-    content.append(node('p', 'item-source', `${item.source.path}${item.source.line ? `:${item.source.line}` : ''} · Journal #${item.source.sequence}${item.source.entryId ? ` · Entry ${item.source.entryId}` : ''}`));
-    // Exact source record; no filtering, HTML, or duplicate per-block payloads.
-    content.append(code(item.payload));
+    content.append(node('p', 'item-source', `${item.source.path}:${item.source.line} · Journal #${item.source.sequence}${item.source.entryId ? ` · Entry ${item.source.entryId}` : ''}`), code(item.payload));
     return content;
-  }, 'json-payload');
-  footer.append(payload); body.append(footer);
-  return body;
+  }, 'json-payload'));
+  const download = node('a', 'related-item', 'Download source record');
+  download.href = `${api}/records/${item.id}?revision=${snapshot.revision}&download=1`; footer.append(download);
+  body.append(footer); return body;
 }
-function appendGroup(group) {
-  let target = groups.get(group.id);
-  if (!target) {
-    const agent = agents.get(group.agentId);
-    target = node('section', `activity-group ${group.ordinal % 2 ? 'group-b' : 'group-a'} ${depthClass(agent)}${agent ? '' : 'workflow-group'}`);
-    target.id = group.id;
-    target.dataset.agentId = group.agentId ?? '';
-    const heading = node('header', 'activity-group-header');
-    const identity = node('div', 'group-identity');
-    const numberBadge = node('span', 'agent-number', agent ? agentNumber(agent) : '↳');
-    numberBadge.id = `${group.id}-number`;
-    identity.append(numberBadge);
-    const name = node('div', 'group-name');
-    const agentHeading = node('h3', 'agent-name', agent ? `${agent.name}${group.resumed ? ' · Resumed' : ''}` : 'Workflow checkpoint');
-    agentHeading.id = `${group.id}-agent`;
-    name.append(agentHeading);
-    if (agent) target.setAttribute('aria-labelledby', `${numberBadge.id} ${agentHeading.id}`);
-    if (agent) name.append(node('span', 'group-instance', `${agent.id} · ${agent.parentId ? `Delegated by ${agentLabel(agents.get(agent.parentId))}` : 'Root agent'}`));
-    identity.append(name);
+function renderGroup(group) {
+  const agent = agents.get(group.agentId);
+  const target = node('section', `activity-group ${group.ordinal % 2 ? 'group-b' : 'group-a'} depth-${Math.min(agent?.depth ?? 0, 4)}${agent ? '' : ' workflow-group'}`);
+  target.id = group.id; target.dataset.agentId = group.agentId ?? '';
+  if (agent) {
+    const header = node('header', 'activity-group-header'), identity = node('div', 'group-identity');
+    const number = node('span', 'agent-number', `#${String(agent.number).padStart(2, '0')}`);
+    const name = node('h3', 'agent-name', agent.name + (group.resumed ? ' · Resumed' : '')); name.id = `${group.id}-agent`;
+    target.setAttribute('aria-labelledby', name.id);
+    const names = node('div', 'group-name');
+    names.append(name, node('span', 'group-instance', `${agent.id} · ${agent.parentId ? `Delegated by ${agentLabel(agents.get(agent.parentId))}` : 'Root agent'}`));
+    identity.append(number, names);
     if (group.sessionId) {
-      const number = agent?.sessions.findIndex(session => session.sessionId === group.sessionId) + 1;
-      const session = node('span', 'group-session', `Conversation ${number || '—'}`);
-      session.title = group.sessionId;
-      identity.append(session);
+      const conversation = agent.sessions.findIndex(session => session.sessionId === group.sessionId) + 1;
+      identity.append(node('span', 'group-session', `Conversation ${conversation}`));
     }
-    heading.append(identity);
-    if (agent) {
-      heading.append(node('p', 'group-task', agent.title));
-      if (agent.parentId) heading.append(node('p', 'agent-path', agent.ancestry.join(' › ')));
-    }
-    if (agent) target.append(heading);
-    groups.set(group.id, target);
-    timeline.append(target);
+    header.append(identity, node('p', 'group-task', agent.title), node('p', 'agent-path', agent.ancestry.join(' › ')));
+    target.append(header);
   }
   for (const item of group.items) target.append(renderItem(item));
-}
-async function loadSnapshot() {
-  timeline.setAttribute('aria-busy', 'true');
-  try {
-    // Exactly one snapshot request per visit: no paging, polling, or detail fetches.
-    const response = await fetch(`/api/jobs/${encodeURIComponent(runId)}/snapshot`);
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || 'Saved job unavailable.');
-    if (data.schemaVersion !== 2) throw new Error('The server is using an older timeline format. Restart it before reloading.');
-    renderHeader(data);
-    for (const group of data.groups) for (const item of group.items) {
-      targetRecords.set(item.id, item.id);
-      item.blocks.forEach((_, index) => targetRecords.set(`${item.id}-block-${index}`, item.id));
+  // Pair decoration is allowed only for adjacent original records, not records
+  // made adjacent by filtering. Matching IDs are supplied by the index.
+  for (let index = 1; index < group.items.length; index++) {
+    const a = group.items[index - 1], b = group.items[index];
+    const [call, result] = a.kind === 'tool-result' ? [b, a] : [a, b];
+    if (call.singleCall !== null && result.kind === 'tool-result' &&
+        Math.abs(Number(a.id.slice(5)) - Number(b.id.slice(5))) === 1 &&
+        result.relatedItemId === `${call.id}-block-${call.singleCall}`) {
+      target.querySelector(`#${a.id}`).classList.add('tool-pair-start');
+      target.querySelector(`#${b.id}`).classList.add('tool-pair-end');
     }
-    indexTools(data);
-    for (const group of data.groups) appendGroup(group);
-    updateActivityNavigation([...groups.values()]);
-    const count = timeline.querySelectorAll('.timeline-item').length;
-    document.querySelector('#item-count').textContent = `${count} saved records / annotations · Complete snapshot`;
-    technicalToggle.hidden = count === 0;
-    orderSelect.disabled = count === 0;
-    revealHash();
-    requestAnimationFrame(() => { for (const update of previewUpdates.values()) update(); });
-    loadStatus.textContent = count ? '' : 'No published activity yet.';
-    loadStatus.hidden = count > 0;
-  } catch (error) {
-    loadStatus.textContent = `${error.message} Reload manually to try again. No automatic retry was attempted.`;
-    // Never fetch a replacement snapshot behind the reader's back.
-  } finally { timeline.setAttribute('aria-busy', 'false'); }
+  }
+  return target;
 }
-technicalToggle.addEventListener('click', () => {
-  technicalExpanded = !technicalExpanded;
-  technicalToggle.setAttribute('aria-pressed', String(technicalExpanded));
-  technicalToggle.textContent = technicalExpanded ? 'Collapse Supporting Details' : 'Expand Supporting Details';
-  for (const details of timeline.querySelectorAll('.support-disclosure')) {
-    if (technicalExpanded || details.dataset.keepOpen === 'true') openDisclosure(details);
-    else details.open = false;
+function scheduleReadingUpdate() {
+  if (readingFrame) return;
+  readingFrame = requestAnimationFrame(() => {
+    readingFrame = 0;
+    const line = Math.min(160, innerHeight / 3); let low = 0, high = readingGroups.length;
+    while (low < high) { const mid = (low + high) >>> 1; if (readingGroups[mid].getBoundingClientRect().top <= line) low = mid + 1; else high = mid; }
+    const group = readingGroups[Math.max(0, low - 1)], rect = group?.getBoundingClientRect();
+    const id = rect && rect.top < innerHeight && rect.bottom > line ? group.dataset.agentId || null : null;
+    if (id === readingAgent) return;
+    const previous = rosterLinks.get(readingAgent), current = rosterLinks.get(id);
+    if (previous) { previous.removeAttribute('aria-current'); previous.querySelector('.roster-availability').textContent = 'Jump to activity ↗'; }
+    if (current) { current.setAttribute('aria-current', 'location'); current.querySelector('.roster-availability').textContent = 'Reading this section'; }
+    readingAgent = id;
+  });
+}
+async function revealTarget(id) {
+  if (!/^(?:group-[1-9]\d*|item-[1-9]\d*(?:-block-\d+)?)$/.test(id)) return;
+  const record = /^item-\d+/.exec(id)?.[0];
+  const local = document.getElementById(record ?? id);
+  if (!local) { location.assign(targetURL(id)); return; }
+  if (record) await openDisclosure(disclosures.get(record));
+  const target = document.getElementById(id);
+  if (!target) return;
+  await openDisclosure(target.querySelector(':scope > .support-disclosure'));
+  requestAnimationFrame(() => { target.scrollIntoView({ block: 'start' }); scheduleReadingUpdate(); });
+}
+document.addEventListener('click', event => {
+  const link = event.target.closest('a[data-target]');
+  if (!link || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  const id = link.dataset.target, record = /^item-\d+/.exec(id)?.[0];
+  if (!document.getElementById(record ?? id)) { location.assign(link.href); return; }
+  history.pushState(null, '', location.pathname + location.search + `#${id}`);
+  void revealTarget(id);
+});
+window.addEventListener('hashchange', () => { if (snapshot) void revealTarget(location.hash.slice(1)); });
+window.addEventListener('scroll', scheduleReadingUpdate, { passive: true });
+window.addEventListener('resize', scheduleReadingUpdate);
+
+function updateNotice() {
+  updateStatus.replaceChildren(node('span', '', 'New activity is available. '));
+  const refresh = node('a', '', 'Show latest activity'); refresh.href = refreshURL(); updateStatus.append(refresh);
+}
+function schedulePoll() {
+  clearTimeout(timer);
+  if (leaving || document.hidden || !updates.checked || snapshot?.status !== 'running' || pendingUpdate) return;
+  timer = setTimeout(checkForUpdates, 5000);
+}
+async function checkForUpdates() {
+  if (pollBusy || document.hidden || leaving || !updates.checked) return;
+  pollBusy = true;
+  try {
+    const result = await json(`${api}/revision?revision=${snapshot.revision}`);
+    if (!updates.checked || document.hidden || leaving) return;
+    if (result.changed) {
+      pendingUpdate = true;
+      const readingDetails = document.querySelector('.record-disclosure[open], #agent-directory[open]');
+      const editing = form.contains(document.activeElement) && document.activeElement !== updates;
+      if (!readingDetails && !editing && snapshot.query.order === 'desc' && !new URLSearchParams(location.search).has('cursor')) {
+        location.assign(refreshURL());
+      } else updateNotice();
+    }
+  } catch (error) {
+    if (!leaving) { updates.checked = false; updateStatus.textContent = `Automatic refresh stopped: ${error.message}`; }
+  } finally { pollBusy = false; schedulePoll(); }
+}
+updates.addEventListener('change', () => {
+  clearTimeout(timer);
+  if (updates.checked) location.assign(pageURL({ order: 'desc', cursor: null, updates: 1 }));
+  else {
+    const url = new URL(location.href); url.searchParams.delete('updates'); history.replaceState(null, '', url);
+    document.querySelector('#refresh-activity').href = refreshURL(); updateStatus.textContent = 'Manual refresh only.';
   }
 });
-void loadSnapshot();
+document.addEventListener('visibilitychange', schedulePoll);
+window.addEventListener('pagehide', () => { leaving = true; clearTimeout(timer); lifecycle.abort(); previewObserver.disconnect(); });
+window.addEventListener('pageshow', event => {
+  if (!event.persisted) return;
+  leaving = false; lifecycle = new AbortController();
+  for (const content of document.querySelectorAll('.record-body .preview-text')) previewObserver.observe(content);
+  scheduleReadingUpdate(); schedulePoll();
+});
+
+async function load() {
+  const params = new URLSearchParams(location.search);
+  updates.checked = params.get('updates') === '1';
+  params.delete('updates');
+  const target = location.hash.slice(1);
+  if (/^(?:group-[1-9]\d*|item-[1-9]\d*(?:-block-\d+)?)$/.test(target)) {
+    params.delete('cursor'); params.set('anchor', target); params.set('level', '4'); params.set('q', '');
+  }
+  document.querySelector('#clear-filters').href = location.pathname;
+  try {
+    snapshot = await json(`${api}/timeline?${params}`);
+    if (snapshot.schemaVersion !== 3) throw new Error('Timeline format changed. Restart the server and refresh.');
+    for (const [key, value] of Object.entries(snapshot.query)) {
+      const control = form.elements.namedItem(key);
+      if (key === 'limit' && ![...control.options].some(option => option.value === String(value))) {
+        control.append(new Option(String(value), String(value)));
+      }
+      control.value = value;
+    }
+    document.querySelector('#filter-controls').disabled = false;
+    updates.disabled = snapshot.status !== 'running';
+    renderHeader(snapshot);
+    const content = document.createDocumentFragment();
+    for (const group of snapshot.groups) content.append(renderGroup(group));
+    timeline.append(content); readingGroups = [...timeline.children];
+    const count = snapshot.groups.reduce((count, group) => count + group.items.length, 0);
+    document.querySelector('#item-count').textContent = `${count} shown · ${snapshot.matchingItems} matching / ${snapshot.totalItems} saved records`;
+    document.querySelector('#timeline-order-note').textContent = snapshot.query.order === 'desc' ? 'Newest first.' : 'Oldest first.';
+    document.querySelector('#refresh-activity').href = refreshURL();
+    for (const nav of document.querySelectorAll('[data-pagination]')) {
+      for (const [cursor, text] of [[snapshot.previousCursor, '← Previous page'], [snapshot.nextCursor, 'Next page →']]) {
+        if (cursor) { const link = node('a', 'technical-toggle', text); link.href = pageURL({ cursor }); nav.append(link); }
+      }
+    }
+    loadStatus.textContent = count ? '' : 'No saved records match these filters.'; loadStatus.hidden = count > 0;
+    updateStatus.textContent = snapshot.status !== 'running' ? 'This run is stopped; automatic refresh is off.'
+      : updates.checked ? 'Checking completed activity every 5 seconds. Hidden tabs pause; open details and older pages require an explicit refresh.' : 'Manual refresh only.';
+    if (target) await revealTarget(target);
+    scheduleReadingUpdate(); schedulePoll();
+  } catch (error) {
+    loadStatus.hidden = false; loadStatus.textContent = `${error.message} Refresh manually to try again. No automatic retry was attempted.`;
+    updates.checked = false;
+    document.querySelector('#refresh-activity').href = location.pathname;
+  } finally { timeline.setAttribute('aria-busy', 'false'); }
+}
+void load();

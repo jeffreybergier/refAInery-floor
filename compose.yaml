@@ -7,6 +7,7 @@ services:
     working_dir: /app
     environment:
       REFAINERY_MODE: ${REFAINERY_ENV:-test}
+      REFAINERY_CACHE_DIR: /cache
       ALTIVEC_SDK_ARCHIVE_DIR: /sdk-archives
     volumes:
       - type: bind
@@ -17,6 +18,10 @@ services:
       # on image recreation by the launcher's --renew-anon-volumes option.
       - type: volume
         target: /app/node_modules
+      # Rebuildable viewer indexes never enter the storage Git repository.
+      - type: volume
+        source: viewer-cache
+        target: /cache
       - type: bind
         source: ../config
         target: /config-repo
@@ -42,3 +47,6 @@ services:
     ports:
       - 127.0.0.1:${REFAINERY_PORT:-8080}:8080
     stop_grace_period: 60s
+
+volumes:
+  viewer-cache:

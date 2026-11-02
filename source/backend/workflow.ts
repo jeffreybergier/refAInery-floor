@@ -295,8 +295,12 @@ export async function queuedRequests(store: Store): Promise<RequestRecord[]> {
   return data.requests.filter(r => !used.has(r.id)).sort((a, b) => a.receivedAt.localeCompare(b.receivedAt) || a.id.localeCompare(b.id));
 }
 
-/** Rebuild control state without loading Pi or executing frozen extensions. */
-export async function loadRun(store: Store, id: string) {
+/** Rebuild control state without loading Pi or executing frozen extensions.
+ * Internal index readers can supply a prefix verifier to defer native parsing;
+ * they must validate the native tree/history before publishing their projection.
+ * Ordinary execution/readers always use the complete native validator. */
+export async function loadRun(store: Store, id: string,
+  verifySession?: (publication: SessionPublication) => Promise<void>) {
   if (!/^run-[a-zA-Z0-9-]+$/.test(id)) throw new Error("Invalid run directory");
   const prefix = `runs/${id}`;
   const { entries, incomplete } = await readJournal(store, prefix);
@@ -367,7 +371,8 @@ export async function loadRun(store: Store, id: string) {
   const identities = runSessions(state);
   for (const publication of sessions.values()) {
     if (!identities.some(s => s.sessionId === publication.sessionId && s.sessionPath === publication.path)) throw new Error("Unlinked session publication");
-    await readSession(store, prefix, publication);
+    if (verifySession) await verifySession(publication);
+    else await readSession(store, prefix, publication);
   }
   for (const identity of identities) if (identity.transcript.state === "saved" &&
       (!sessions.has(identity.sessionPath) || identity.transcript.path !== identity.sessionPath)) throw new Error("Missing durable session");

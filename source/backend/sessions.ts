@@ -27,18 +27,22 @@ export function parseSession(content: string, expected: SessionPublication) {
   if (header?.type !== "session" || header.version !== 3 || header.id !== expected.sessionId ||
       entries.length !== expected.entries) throw new Error("Invalid Pi session header");
   const ids = new Set<string>();
-  for (const entry of entries) {
-    if (!entry || entry.type === "session" || typeof entry.type !== "string" || typeof entry.id !== "string" ||
-        !entry.id || ids.has(entry.id) || (entry.parentId !== null && !ids.has(entry.parentId)) ||
-        typeof entry.timestamp !== "string" || !Number.isFinite(Date.parse(entry.timestamp)) ||
-        (entry.type === "message" && (!entry.message || typeof entry.message.role !== "string" ||
-          (entry.message.role === "assistant" && entry.message.stopReason === "pending")))) {
-      throw new Error("Invalid Pi session tree");
-    }
-    ids.add(entry.id);
-  }
+  for (const entry of entries) validateSessionEntry(entry, ids);
   if (expected.leafId !== null && !ids.has(expected.leafId)) throw new Error("Invalid active session leaf");
   return { header, entries };
+}
+
+/** Shared by full readers and the incremental index; previous IDs are validated
+ * source history, not model context. Adds the entry ID only after validation. */
+export function validateSessionEntry(entry: any, ids: Set<string>) {
+  if (!entry || entry.type === "session" || typeof entry.type !== "string" || typeof entry.id !== "string" ||
+      !entry.id || ids.has(entry.id) || (entry.parentId !== null && !ids.has(entry.parentId)) ||
+      typeof entry.timestamp !== "string" || !Number.isFinite(Date.parse(entry.timestamp)) ||
+      (entry.type === "message" && (!entry.message || typeof entry.message.role !== "string" ||
+        (entry.message.role === "assistant" && entry.message.stopReason === "pending")))) {
+    throw new Error("Invalid Pi session tree");
+  }
+  ids.add(entry.id);
 }
 
 /** Called only from awaited runner/agent boundaries, never public message_end. */
@@ -66,7 +70,7 @@ export async function captureSession(store: Store, prefix: string, session: Agen
 }
 
 /** Read exactly the durable prefix. Unpublished native appends are invisible. */
-export async function readSession(store: Store, prefix: string, publication: SessionPublication) {
+export async function readSessionBytes(store: Store, prefix: string, publication: SessionPublication) {
   validatePublication(publication);
   const directory = await realpath(store.path(prefix, "sessions"));
   const file = await realpath(store.path(prefix, publication.path));
@@ -82,6 +86,11 @@ export async function readSession(store: Store, prefix: string, publication: Ses
       offset += bytesRead;
     }
     if (digest(content) !== publication.sha256) throw new Error("Changed published session");
-    return { ...parseSession(content.toString("utf8"), publication), content };
+    return content;
   } finally { await handle.close(); }
+}
+
+export async function readSession(store: Store, prefix: string, publication: SessionPublication) {
+  const content = await readSessionBytes(store, prefix, publication);
+  return { ...parseSession(content.toString("utf8"), publication), content };
 }

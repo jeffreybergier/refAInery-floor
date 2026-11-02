@@ -75,7 +75,8 @@ test('single inheritance replaces strings/arrays and merges message members; fre
   const c = await loadAgentConfiguration(config), child = c.agents[1];
   assert.equal(child.instructions, ''); assert.deepEqual(child.availableTools, []);
   assert.deepEqual(child.prompts.firstReply, { text: '', tools: ['get_goal', 'get_goal'] });
-  assert.match(child.prompts.contextResume.text, /Continue the same assignment/);
+  const worker = JSON.parse(await readFile(new URL('../config/agents/worker.json', import.meta.url), 'utf8'));
+  assert.equal(child.prompts.contextResume.text, worker.prompts.contextResume.text);
   assert.deepEqual(child.prompts.contextResume.tools, ['ls']);
   assert.deepEqual(child.sources.map(s => s.reference), ['builtin:agent', 'builtin:worker', 'config:template', 'config:child']);
   assert(child.sources.every(s => /^[a-f0-9]{64}$/.test(s.sha256)));
@@ -199,7 +200,10 @@ test('configured calls bypass model permissions, repeat in order, persist and do
     finalAnswer: { text: '', tools: ['get_goal'] },
     spawnFinished: { text: 'Review the result', tools: ['get_goal'] },
   };
-  await save('root');
+  // This scenario tests an explicit goal injection, not the shipped worker's
+  // evolving default startup tool list.
+  definitions.child.prompts = { firstReply: { tools: ['get_goal'] } };
+  await save('root'); await save('child');
   options.scenario.responses = [
     { agent: 'root', tool: 'spawn_agent', arguments: { agent: 'child', title: 'Task', task: 'Verify' } },
     { agent: 'child', text: 'Child evidence.' }, { agent: 'root', text: 'Still working.' }, ...finish(),

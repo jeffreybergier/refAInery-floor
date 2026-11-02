@@ -71,8 +71,11 @@ async function setup(t) {
 test('meta tools are explicit, argument-free, scoped to frozen grants, and inject without model permission', async t => {
   const { definitions, save, options, contexts, run } = await setup(t);
   definitions.coordinator.availableTools = ['update_goal', 'spawn_agent', 'agent_type_list'];
-  definitions.coordinator.prompts = { firstPrompt: { text: 'Only authored startup text.', tools: ['context_get'] } };
-  await save('coordinator');
+  // Pin the injections being exercised instead of relying on template defaults.
+  definitions.coordinator.prompts = { firstPrompt: { text: 'Only authored startup text.', tools: ['context_get'] },
+    firstReply: { tools: ['get_goal', 'get_task', 'agent_type_list'] } };
+  definitions.leaf.prompts = { firstReply: { tools: ['get_task', 'agent_type_list'] } };
+  await save('coordinator'); await save('leaf');
   options.scenario.responses = [call('coordinator', 'agent_type_list'), spawn('coordinator', 'leaf'),
     { agent: 'leaf', text: 'Leaf report' }, ...finish()];
   const { saved, messages } = await run();
@@ -115,8 +118,10 @@ test('get_task is model-callable and old getter names remain readable only in hi
 
 test('one latest response handles nested returns, siblings, repeated reads and final-answer reminders', async t => {
   const { definitions, save, options, contexts, recorded, run } = await setup(t);
-  definitions.coordinator.prompts = { finalAnswer: { text: 'Continue.', tools: ['context_get'] } };
-  await save('coordinator');
+  definitions.coordinator.prompts = { finalAnswer: { text: 'Continue.', tools: ['context_get'] },
+    spawnFinished: { tools: ['context_get'] } };
+  definitions.helper.prompts = { spawnFinished: { tools: ['context_get'] } };
+  await save('coordinator'); await save('helper');
   const leafReport = 'Leaf report with literal {{ SUPER }} and {{ CURRENT WORKING DIRECTORY }}.';
   options.scenario.responses = [spawn('coordinator', 'helper'), spawn('helper', 'leaf'),
     { agent: 'leaf', text: leafReport }, call('helper', 'context_get'), call('helper', 'context_get'),

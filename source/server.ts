@@ -8,6 +8,9 @@ import { SubmissionError, type WebDispatch } from "./backend/web-dispatch.ts";
 import { loadTimeline, timelinePage } from "./backend/timeline.ts";
 import { loadAgentConfiguration } from "./backend/agent-config.ts";
 import { configRoot } from "./environment.ts";
+import { TimelineReader } from "./backend/timeline-reader.ts";
+import { parseTimelineQuery, TimelineQueryError } from "./backend/timeline-index.ts";
+import { AssetResponses, sendBytes } from "./assets.ts";
 
 // Explicit routes keep source, configuration, and credentials out of the web root.
 const assets = new Map([
@@ -37,19 +40,20 @@ async function rootAgentCatalog(root: string) {
 export function createAppServer(_preview?: undefined, production?: Store,
   environment: "test" | "prod" = "prod", dispatch?: WebDispatch,
   configurationRoot = configRoot) {
-  return createServer(async (request, response) => {
+  const viewer = production ? new TimelineReader(production) : undefined;
+  const assetResponses = new AssetResponses(assets);
+  const server = createServer(async (request, response) => {
     response.setHeader("X-Content-Type-Options", "nosniff");
     response.setHeader("Content-Security-Policy",
       "default-src 'none'; style-src 'self'; script-src 'self'; " +
       "img-src 'self' data:; connect-src 'self'; base-uri 'none'; " +
-      "frame-ancestors 'none'; form-action 'none'");
+      "frame-ancestors 'none'; form-action 'self'");
     response.setHeader("Referrer-Policy", "no-referrer");
     response.setHeader("Cache-Control", "no-store");
 
     const pathname = (request.url ?? "/").split("?")[0];
     const sendJSON = (status: number, data: unknown) => {
-      response.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
-      response.end(request.method === "HEAD" ? undefined : JSON.stringify(data));
+      void sendBytes(request, response, status, Buffer.from(JSON.stringify(data)), "application/json; charset=utf-8");
     };
     if (pathname === "/api/requests" && request.method === "POST") {
       // Exact same-origin JSON + custom header prevents cross-site form/fetch
@@ -152,6 +156,36 @@ export function createAppServer(_preview?: undefined, production?: Store,
       }
       return;
     }
+    const indexedAPI = /^\/api\/jobs\/(run-[a-zA-Z0-9-]+)\/(timeline|revision|records\/([a-zA-Z0-9_-]+))$/.exec(pathname);
+    if (indexedAPI && viewer) {
+      const [, runId, action, recordId] = indexedAPI;
+      const params = new URL(request.url!, "http://localhost").searchParams;
+      try {
+        if (action === "timeline") {
+          sendJSON(200, { ...await viewer.page(runId, parseTimelineQuery(params)), environment });
+        } else {
+          const allowed = recordId ? ["revision", "download"] : ["revision"];
+          if ([...params.keys()].some(key => !allowed.includes(key) || params.getAll(key).length !== 1) ||
+              !/^[a-f0-9]{64}$/.test(params.get("revision") ?? "") ||
+              (params.has("download") && (params.get("download") !== "1" || !/^item-[1-9]\d*$/.test(recordId)))) {
+            throw new TimelineQueryError(400, "A valid revision and known parameters are required.");
+          }
+          const revision = params.get("revision")!;
+          if (!recordId) sendJSON(200, await viewer.probe(runId, revision));
+          else {
+            const data = await viewer.detail(runId, recordId, revision, params.has("download"));
+            if (params.has("download")) {
+              response.setHeader("Content-Disposition", `attachment; filename="${runId}-${recordId}.jsonl"`);
+              await sendBytes(request, response, 200, Buffer.from(data.raw), "application/x-ndjson; charset=utf-8");
+            } else sendJSON(200, data);
+          }
+        }
+      } catch (error) {
+        sendJSON(error instanceof TimelineQueryError ? error.status : 503,
+          { error: error instanceof TimelineQueryError ? error.message : "Job records are unavailable or invalid. Nothing was resumed or repaired." });
+      }
+      return;
+    }
     const jobAPI = /^\/api\/jobs\/(run-[a-zA-Z0-9-]+)(\/snapshot)?$/.exec(pathname);
     if (jobAPI && production) {
       const query = new URL(request.url!, "http://localhost").searchParams;
@@ -233,16 +267,17 @@ export function createAppServer(_preview?: undefined, production?: Store,
     }
 
     try {
-      const content = await readFile(new URL(asset[0], import.meta.url));
-      response.writeHead(200, {
-        "Content-Type": asset[1],
-        "Content-Length": content.length,
-      });
-      response.end(request.method === "HEAD" ? undefined : content);
+      if (pathname.startsWith("/assets/")) await assetResponses.send(pathname, request, response);
+      else {
+        const content = await assetResponses.html(await readFile(new URL(asset[0], import.meta.url)));
+        await sendBytes(request, response, 200, content, asset[1]);
+      }
     } catch {
       // Do not expose local paths or exception contents to the browser.
       response.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
       response.end(request.method === "HEAD" ? undefined : "Page unavailable\n");
     }
   });
+  server.on("close", () => { void viewer?.close().catch(() => {}); });
+  return server;
 }

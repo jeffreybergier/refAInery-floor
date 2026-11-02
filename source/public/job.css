@@ -12,6 +12,7 @@
 .request-label { font-size: .68rem; color: #b0aaa3; margin-top: 1.5rem; }
 .job-prompt { overflow-wrap: anywhere; margin: .4rem 0 1.5rem; max-width: 960px; }
 .job-prompt .preview-text { font-size: 1.02rem; line-height: 1.65; }
+.job-prompt > details > summary { margin-top: .6rem; font-size: .73rem; color: #d4b899; }
 .job-stats { display: flex; flex-wrap: wrap; gap: 1.5rem 2.5rem; padding-block: 1rem; border-block: 1px solid #ffffff12; }
 .job-stat { display: flex; align-items: baseline; gap: .55rem; }
 .job-stat strong { font-size: 1.3rem; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -25,10 +26,41 @@
 .sidebar-heading { display: flex; align-items: center; justify-content: space-between; }
 .sidebar-heading h2 { font-size: .9rem; font-weight: 600; margin: 0; }
 .sidebar-heading > span { font: .72rem ui-monospace, monospace; color: #b0aaa3; }
-.timeline-order { margin-top: 1rem; }
-.timeline-order label { display: block; font-size: .7rem; color: #bfb0a4; margin-bottom: .35rem; }
-.timeline-order select { width: 100%; min-width: 0; border: 1px solid #59514b; border-radius: 6px; padding: .55rem .5rem; background: #24211f; color: #dfc7b3; font-size: .76rem; }
-.timeline-order select:focus-visible { outline: 2px solid #ffb57e; outline-offset: 3px; }
+.timeline-filters { margin-top: 1.25rem; border: 1px solid #45403b; border-radius: 7px; padding: .9rem; }
+.timeline-filters fieldset { min-width: 0; }
+.filter-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem; }
+.timeline-filters label { font-size: .7rem; color: #bfb0a4; }
+.timeline-filters select, .timeline-filters input[type="search"] { display: block; width: 100%; min-width: 0; margin-top: .3rem; border: 1px solid #59514b; border-radius: 6px; padding: .55rem .5rem; background: #24211f; color: #dfc7b3; font-size: .76rem; }
+.timeline-filters :focus-visible { outline: 2px solid #ffb57e; outline-offset: 3px; }
+.search-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: .5rem; margin-top: .8rem; }
+.search-controls label { grid-column: 1 / -1; }
+.search-controls input[type="search"] { margin: 0; }
+.search-controls > a { font-size: .75rem; }
+.updates-control { display: flex; align-items: center; gap: .5rem; margin-top: 1rem; }
+.updates-control input { flex-shrink: 0; }
+.updates-status, .detail-hint, .detail-status { font-size: .73rem; color: #b0aaa3; overflow-wrap: anywhere; }
+.detail-status { padding: .75rem; }
+.detail-status .related-item { margin-left: .8rem; }
+.timeline-pagination { display: flex; justify-content: space-between; gap: .75rem; margin-block: 1rem; }
+.timeline-pagination:empty { display: none; }
+.timeline-pagination a, #refresh-activity { text-decoration: none; }
+.record-preview .summary-block + .summary-block { margin-top: .65rem; }
+.record-preview .tool-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .5rem; align-items: center; }
+.record-preview .tool-row .tool-teaser { grid-row: 2; grid-column: 1 / -1; }
+.record-preview .tool-row .item-time { display: none; }
+.record-preview .tool-name { font-size: .76rem; min-width: 0; margin: 0; }
+.record-preview .tool-ref { grid-column: 3; grid-row: 1; }
+.message-card > .record-disclosure > summary { margin-top: .75rem; font-size: .73rem; color: #d4b899; }
+.response-stats { font-size: .65rem; line-height: 1.65; color: #c4b3a4; margin: .6rem .7rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.message-card > .response-stats { margin-inline: 0; }
+.record-disclosure > .record-body { margin-top: .7rem; }
+.record-preview .block-reasoning { color: #bdb7b1; font-style: italic; }
+@media (max-width: 600px) {
+  .filter-fields { grid-template-columns: minmax(0, 1fr); }
+  .search-controls { grid-template-columns: minmax(0, 1fr) auto; }
+  .search-controls input[type="search"] { grid-column: 1 / -1; }
+  .timeline-pagination .technical-toggle { max-width: none; }
+}
 .sidebar-note { color: #aaa5a0; font-size: .72rem; line-height: 1.6; margin: .7rem 0 1rem; }
 .agent-roster { list-style: none; margin: 0; padding: 0; display: grid; gap: .6rem; }
 .roster-link { display: block; border: 1px solid #3b3b3c; border-radius: 8px; padding: .85rem; background: #1b1c1e; color: inherit; text-decoration: none; overflow-wrap: anywhere; }

@@ -1,4 +1,4 @@
-// Actual saved JSONL + workflow journal, served offline through production routes.
+// Real published JSONL and disposable indexes; no mocks, credentials or model calls.
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,614 +8,300 @@ import { chromium } from 'playwright-core';
 import { createAppServer } from '../source/server.ts';
 import { loadTimeline } from '../source/backend/timeline.ts';
 import { timelineFixture } from './helpers/timeline-fixture.mjs';
+import { jsonlFixture, assistant } from './helpers/jsonl.mjs';
 
 const directory = await mkdtemp(join(tmpdir(), 'refainery-browser-timeline-'));
 let browser, server;
 try {
-  const { store, flow } = await timelineFixture(directory, { padding: 30 });
+  const { store, flow } = await timelineFixture(directory, { padding: 240 });
   const interrupted = await timelineFixture(directory, { interrupted: true });
+  const live = await jsonlFixture(directory, 'Live completed-response fixture');
   const expected = await loadTimeline(store, flow.state.runId);
-  const expectedMixed = expected.groups.flatMap(g => g.items).find(item => item.blocks.some(block => block.callId === 'fixture-command'));
-  server = createAppServer(undefined, store, 'test');
+  const all = expected.groups.flatMap(group => group.items);
+  const mixed = all.find(item => item.blocks.some(block => block.callId === 'fixture-command'));
+  const toolOnly = all.find(item => item.blocks.length === 1 && item.blocks[0].callId === 'session-local-call');
+  let dispatches = 0;
+  server = createAppServer(undefined, store, 'test', { enabled: () => false, busy: () => false, submit: () => { dispatches++; } });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const origin = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
-  const requests = [], errors = [];
-  await page.addInitScript(() => {
-    window.cspViolations = [];
-    document.addEventListener('securitypolicyviolation', event => window.cspViolations.push(event.effectiveDirective));
-  });
-  page.on('popup', popup => { errors.push('Unexpected popup from recorded content'); void popup.close(); });
+  const requests = [], errors = [], violations = [];
   page.on('request', request => requests.push(request));
   page.on('pageerror', error => errors.push(error.message));
+  page.on('popup', popup => { errors.push('Unexpected popup'); void popup.close(); });
+  await page.exposeFunction('cspViolation', directive => violations.push(directive));
+  await page.addInitScript(() => document.addEventListener('securitypolicyviolation', event => window.cspViolation(event.effectiveDirective)));
+  const base = `${origin}/jobs/${flow.state.runId}`;
+  const ready = async (target = page) => target.waitForFunction(() => document.querySelector('#timeline')?.getAttribute('aria-busy') === 'false');
+  const visit = async (url = base) => { await page.goto(url); await ready(); };
+  const apply = async () => { await page.getByRole('button', { name: 'Apply filters' }).click(); await ready(); };
+  const detailReads = () => requests.filter(request => /\/api\/jobs\/[^/]+\/records\//.test(request.url()));
+  const timelineReads = () => requests.filter(request => /\/api\/jobs\/[^/]+\/timeline\?/.test(request.url()));
+  const openItem = async item => {
+    await visit(`${base}?limit=25#${item.id}`);
+    const card = page.locator(`#${item.id}`);
+    await card.locator('.record-body').waitFor(); return card;
+  };
+
+  // Initial work is bounded: one page, no hidden payloads, details or image data.
   await page.goto(origin);
-  await page.locator('.request-job-link').first().waitFor();
-  await page.locator(`a[href="/jobs/${flow.state.runId}"]`).click();
-  await page.locator('.timeline-item').first().waitFor();
-  assert.match(await page.locator('#job-meta').textContent(), /Test/);
-  assert.equal(await page.locator('html').evaluate(e => getComputedStyle(e).scrollBehavior), 'auto',
-    'agent jumps do not animate through hundreds of saved records');
-  assert.equal(await page.locator('.timeline-item').count(), expected.totalItems);
-  assert.equal(await page.locator('#load-more').count(), 0);
-  assert.match(await page.locator('#item-count').textContent(), /Complete snapshot/);
-  const viewOrder = page.getByRole('combobox', { name: 'View order' });
-  assert(await viewOrder.isEnabled());
-  assert.equal(await viewOrder.inputValue(), 'chronological');
-  assert.deepEqual(await viewOrder.locator('option').allTextContents(), ['Chronological', 'Reverse-Chronological']);
-  assert.equal(await page.locator('#timeline-order-note').textContent(), 'Oldest first.');
-  const jobRequests = () => requests.filter(request => request.url().includes('/api/jobs/'));
-  assert.equal(jobRequests().length, 1, 'the entire job comes from one request');
-  assert.equal(jobRequests()[0].url(), `${origin}/api/jobs/${flow.state.runId}/snapshot`);
-  const before = requests.length;
-  await page.waitForTimeout(1200);
-  assert.equal(requests.length, before, 'no paging, polling or refresh');
+  await page.locator(`a[href="/jobs/${flow.state.runId}"]`).click(); await ready();
+  assert.equal(await page.locator('#timeline-level').inputValue(), '2');
+  assert.equal(await page.locator('#timeline-order').inputValue(), 'asc');
+  assert.equal(await page.locator('.timeline-item').count(), 100);
+  assert.equal(timelineReads().length, 1); assert.equal(detailReads().length, 0);
+  assert.equal(await page.locator('.record-body, .json-payload, .item-attachment, #agent-tree pre').count(), 0);
+  assert.match(await page.locator('#item-count').textContent(), /100 shown.*matching/);
   assert.equal(await page.locator('#agent-roster .roster-entry').count(), 7);
   assert.equal(new Set(await page.locator('#agent-roster .agent-number').allTextContents()).size, 7);
-  assert.equal(await page.locator('#agent-roster .roster-link[aria-disabled="true"]').count(), 0,
-    'all published agent activity is immediately navigable');
-  assert.match(await page.locator('#job-stats').textContent(), /7Agent instances/);
-  assert(await page.locator('.item-user.message-card').first().isVisible(), 'harness inputs are prominent');
-  assert(await page.locator('.compact-record .record-disclosure:not([open])').count() > 0);
-  assert.equal(await page.locator('.compact-record .record-disclosure[open]').count(), 0);
-  assert.equal(await page.locator('.compact-record .record-body').count(), 0,
-    'collapsed records have no hidden preview/table/image/payload DOM');
-  assert.equal(await page.locator('.message-card .support-disclosure:not([open]) .block-body').count(), 0,
-    'mixed-message reasoning and tool bodies are also deferred');
-  assert.equal(await page.locator('#agent-tree pre, .item-source, .json-payload pre').count(), 0,
-    'frozen instructions and source provenance are lazy too');
-  assert(await page.locator('.item-error .block-body').count() > 0, 'errors build their visible diagnostics immediately');
-  const compact = page.locator('.compact-record').first();
-  assert.equal(await compact.locator('.record-body').count(), 0);
-  await compact.locator(':scope > details > summary').focus(); await page.keyboard.press('Enter');
-  await compact.locator('.record-body').waitFor();
-  const compactElements = await compact.locator('*').count();
-  assert(await compact.locator('.record-body').isVisible(), 'supporting records are keyboard-expandable');
-  await page.keyboard.press('Enter');
-  assert.equal(await compact.locator('.record-body').isVisible(), false);
-  await page.keyboard.press('Enter');
-  assert.equal(await compact.locator('.record-body').count(), 1);
-  assert.equal(await compact.locator('*').count(), compactElements, 'reopening reuses the built content');
-  await page.keyboard.press('Enter');
-  assert.equal(requests.length, before, 'disclosures are local, not storage reads');
-  const count = await page.locator('.timeline-item').count();
-  assert.equal(count, expected.totalItems);
-  assert.equal(new Set(await page.locator('.timeline-item').evaluateAll(items => items.map(i => i.id))).size, count);
-  assert.deepEqual(await page.locator('.timeline-item').evaluateAll(items => items.map(i => i.id)),
-    expected.groups.flatMap(group => group.items.map(item => item.id)), 'pair decoration never reorders native records');
-  assert.notEqual(await page.locator('.group-a').first().evaluate(e => getComputedStyle(e).backgroundColor),
-    await page.locator('.group-b').first().evaluate(e => getComputedStyle(e).backgroundColor));
-  assert.equal(await page.locator('#timeline .depth-1').first().evaluate(e => getComputedStyle(e).marginLeft), '16px');
-  assert.equal(await page.locator('#timeline .depth-2').first().evaluate(e => getComputedStyle(e).marginLeft), '32px');
-  const deep = page.locator('#timeline [data-agent-id="agent-006"]').first();
+  assert(await page.locator('.item-user.message-card').first().isVisible());
+  assert.equal(await page.locator('html').evaluate(e => getComputedStyle(e).scrollBehavior), 'auto');
+  const initialNodes = await page.locator('#timeline *').count();
+  assert(initialNodes < 3500, `bounded initial DOM: ${initialNodes}`);
+  await page.setViewportSize({ width: 375, height: 1000 });
+  await page.locator('#job-request > details > summary').click();
+  await page.locator('#job-request pre').waitFor();
+  assert.equal(await page.locator('#job-request pre').textContent(), expected.request.prompt,
+    'wrapped requests remain fully accessible even below the character limit');
+  assert.equal(detailReads().length, 0, 'short original requests expand from the captured preview');
+  await page.locator('#job-request > details > summary').click();
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  const quiet = requests.length; await page.waitForTimeout(1200);
+  assert.equal(requests.length, quiet, 'manual mode has no background requests');
+  const firstIds = await page.locator('.timeline-item').evaluateAll(items => items.map(i => i.id));
+  await page.getByRole('link', { name: 'Next page →', exact: true }).first().click(); await ready();
+  assert.equal(await page.locator('.timeline-item').count(), 100);
+  assert(new URL(page.url()).searchParams.has('cursor'));
+  const secondIds = await page.locator('.timeline-item').evaluateAll(items => items.map(i => i.id));
+  assert(secondIds.every(id => !firstIds.includes(id)));
+  await page.getByRole('link', { name: '← Previous page', exact: true }).first().click(); await ready();
+  assert.deepEqual(await page.locator('.timeline-item').evaluateAll(items => items.map(i => i.id)), firstIds);
+  await page.goBack(); await ready();
+  assert.deepEqual(await page.locator('.timeline-item').evaluateAll(items => items.map(i => i.id)), secondIds);
+
+  // Native GET filters have durable URLs, no SPA or per-operation endpoints.
+  await page.locator('#timeline-level').selectOption('1'); await apply();
+  assert.equal(new URL(page.url()).searchParams.get('level'), '1');
+  assert.equal(new URL(page.url()).searchParams.has('cursor'), false);
+  assert.equal(await page.locator('.item-tool-result:not(.item-error)').count(), 0);
+  assert(await page.locator('.item-error').count() > 0);
+  assert(await page.locator('.item-handoff').count() > 0);
+  await page.locator('#timeline-level').selectOption('4');
+  await page.locator('#timeline-order').selectOption('desc');
+  await page.locator('#page-size').selectOption('25'); await apply();
+  assert.deepEqual(await page.locator('.timeline-item').evaluateAll(items => items.map(i => i.id)), all.slice(-25).reverse().map(i => i.id));
+  assert.equal(await page.locator('#timeline-order-note').textContent(), 'Newest first.');
+  await page.locator('#timeline-search').fill('Example file contents'); await apply();
+  assert.equal(await page.locator('.timeline-item').count(), 1);
+  assert.equal(await page.locator('.item-tool-result').count(), 1);
+  assert.equal(await page.locator('.record-body').count(), 0, 'search examines full text without transferring the full record');
+  await page.locator('#timeline-search').fill("' OR 1=1 -- %_"); await apply();
+  assert.equal(await page.locator('.timeline-item').count(), 0);
+  assert.match(await page.locator('#load-status').textContent(), /No saved records match/);
+  await page.locator('#clear-filters').click(); await ready();
+  assert.equal(await page.locator('#timeline-level').inputValue(), '2');
+
+  // A group link seeks directly into a bounded page, including old #group-N URLs.
+  const group = expected.groups.find(group => group.agentId === 'agent-006');
+  await page.locator('#agent-roster [data-agent-id="agent-006"] a').click(); await ready();
+  assert(page.url().endsWith(`#${group.id}`));
+  assert((await page.locator('.timeline-item').count()) <= 100);
+  assert.equal(await page.locator('.record-body').count(), 0);
+  const deep = page.locator(`#${group.id}`);
   assert.equal(await deep.evaluate(e => getComputedStyle(e).marginLeft), '64px');
   assert.match(await deep.locator('.agent-path').textContent(), /Orchestrator.*Implementer.*Tester.*Specialist/);
-  assert.equal(await page.locator('#timeline [data-agent-id="agent-001"]').count(), 3);
-  assert.match(await page.locator('#timeline [data-agent-id="agent-001"]').last().locator('.agent-name').textContent(), /Resumed/);
-
-  // Prominent messages retain text; reasoning and tool calls are quiet until opened.
-  const mixed = page.locator(`#${expectedMixed.id}`);
-  assert(await mixed.locator('.block-text .preview-text').first().isVisible());
-  assert.equal(await mixed.locator('.block-reasoning .block-body').first().isVisible(), false);
-  assert.equal(await mixed.locator('.block-tool-call .block-body').first().isVisible(), false);
-  assert.equal(await page.locator('.timeline-item:not(.workflow-annotation) .item-actor').count(), 0,
-    'agent ownership comes from the section, not repeated sender labels');
-  assert.equal(await mixed.locator('.item-title').textContent(), 'Agent Message');
-  assert.equal(await page.locator('.item-user .item-title').first().textContent(), 'Harness Message');
-  assert(await deep.getAttribute('aria-labelledby'), 'sections expose their agent identity to assistive technology');
-  assert.equal(await page.locator('.item-error.compact-record').count(), 0, 'errors never collapse out of sight');
-  assert.equal(await page.locator('#agent-roster .roster-link[aria-disabled]').count(), 0);
-  const roster = page.locator('#agent-roster [data-agent-id="agent-006"] a');
-  assert.match(await roster.textContent(), /Specialist.*From/);
-  await roster.click();
-  assert.equal(page.url().split('#')[1], await deep.getAttribute('id'));
-  await page.waitForFunction(id => {
-    const top = document.getElementById(id).getBoundingClientRect().top;
-    return top >= 0 && top <= 32;
-  }, await deep.getAttribute('id'));
-  await page.waitForFunction(() => document.querySelector('#agent-roster [data-agent-id="agent-006"] a').getAttribute('aria-current') === 'location');
+  assert.equal(await deep.locator('.group-session').textContent(), 'Conversation 1');
+  assert.match(await deep.locator('.group-instance').textContent(), /agent-006.*Delegated by/);
+  await page.waitForFunction(() => document.querySelector('#agent-roster [data-agent-id="agent-006"] a')?.getAttribute('aria-current') === 'location');
   assert.equal(await page.locator('#agent-roster [aria-current]').count(), 1);
-  assert.match(await roster.textContent(), /Reading this section/);
-  // Use a middle resumption: a short final group cannot reach the top reading
-  // position when the viewport is already clamped to the end of the document.
-  const resumedRoot = page.locator('#timeline [data-agent-id="agent-001"]').nth(1);
-  await resumedRoot.evaluate(element => element.scrollIntoView({ block: 'start' }));
-  await page.waitForFunction(id => {
-    const rect = document.getElementById(id).getBoundingClientRect();
-    return rect.top <= 160 && rect.bottom > 160;
-  }, await resumedRoot.getAttribute('id'));
-  await page.waitForFunction(() => document.querySelector('#agent-roster [data-agent-id="agent-001"] a').getAttribute('aria-current') === 'location');
-  assert.equal(await page.locator('#agent-roster [aria-current]').count(), 1);
-
-  // Call/result links open their exact target even inside collapsed records.
-  const linkedCall = mixed.locator('.block-tool-call').first();
-  await linkedCall.locator(':scope > details > summary').click();
-  await linkedCall.locator('.related-item').click();
-  const linkedResult = page.locator(`#${expectedMixed.blocks[3].relatedItemId}`);
-  assert(await linkedResult.locator('.record-body').isVisible());
-  await linkedResult.locator('.record-body > .related-item').click();
-  assert(page.url().endsWith(`#${expectedMixed.id}-block-3`));
-  assert(await linkedCall.locator('.block-body').isVisible());
-  assert.equal(await linkedCall.locator('.tool-ref').textContent(), await linkedResult.locator('.tool-ref').textContent());
-  assert.equal(await linkedCall.locator('.tool-direction').textContent(), '↗Call');
-  assert.equal(await linkedResult.locator('.tool-direction').textContent(), '↙Result');
-  const rowStyle = element => {
-    const row = getComputedStyle(element), surface = getComputedStyle(element.parentElement);
-    const name = getComputedStyle(element.querySelector('.tool-name'));
-    return { padding: row.padding, minHeight: row.minHeight, gap: row.gap,
-      color: name.color, fontSize: name.fontSize, fontWeight: name.fontWeight,
-      background: surface.backgroundColor, border: surface.border, radius: surface.borderRadius };
-  };
-  for (const width of [1280, 375]) {
+  for (const width of [375, 320]) {
     await page.setViewportSize({ width, height: 1000 });
-    assert.deepEqual(await linkedCall.locator('.tool-row').evaluate(rowStyle),
-      await linkedResult.locator('.tool-row').evaluate(rowStyle), 'calls and results share styling even inside mixed messages');
-    assert.equal(await linkedCall.locator('.tool-row').evaluate(e => e.getBoundingClientRect().height),
-      await linkedResult.locator('.tool-row').evaluate(e => e.getBoundingClientRect().height));
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.equal(await deep.evaluate(e => getComputedStyle(e).marginLeft), '24px');
   }
   await page.setViewportSize({ width: 1280, height: 1000 });
 
-  // A result link can construct a tool-only call record whose block does not yet
-  // exist in the DOM. It reveals only the target, not every supporting record.
-  const toolOnly = expected.groups.flatMap(group => group.items).find(item =>
-    item.blocks.length === 1 && item.blocks[0].callId === 'session-local-call');
-  const toolOnlyResult = page.locator(`#${toolOnly.blocks[0].relatedItemId}`);
-  const toolOnlyCall = page.locator(`#${toolOnly.id}`);
-  assert.equal(await toolOnlyCall.locator('.record-body').count(), 0);
-  assert.equal(await toolOnlyCall.locator('.tool-ref').textContent(), await toolOnlyResult.locator('.tool-ref').textContent());
-  assert(await toolOnlyCall.evaluate(e => e.classList.contains('tool-pair-start')));
-  assert(await toolOnlyResult.evaluate(e => e.classList.contains('tool-pair-end')));
-  assert.deepEqual(await toolOnlyCall.locator('.tool-row').evaluate(rowStyle), await toolOnlyResult.locator('.tool-row').evaluate(rowStyle));
-  await toolOnlyResult.locator(':scope > details > summary').click();
-  await toolOnlyResult.locator('.record-body > .related-item').click();
-  assert(await toolOnlyCall.locator('.record-body').isVisible());
+  // Keyboard opening fetches one record once, preserves payloads, and reuses DOM.
+  await visit(`${base}?level=3&q=Session-scoped%20result%20for%20agent-001&limit=25`);
+  const resultCard = page.locator('.item-tool-result').first();
+  const beforeDetail = detailReads().length;
+  await resultCard.locator(':scope > details > summary').focus(); await page.keyboard.press('Enter');
+  await resultCard.locator('.record-body').waitFor();
+  assert.equal(detailReads().length, beforeDetail + 1);
+  const built = await resultCard.locator('*').count();
+  await page.keyboard.press('Enter'); await page.keyboard.press('Enter');
+  assert.equal(await resultCard.locator('*').count(), built); assert.equal(detailReads().length, beforeDetail + 1);
+  await resultCard.getByRole('link', { name: 'Jump to Call', exact: true }).click(); await ready();
   assert(page.url().endsWith(`#${toolOnly.id}-block-0`));
-  assert(await page.locator('.compact-record:not(:has(.record-body))').count() > 0);
+  assert(await page.locator(`#${toolOnly.id}-block-0 .block-body`).isVisible());
+  assert.equal(await page.locator('.record-body').count(), 1, 'off-page links do not expand unrelated records');
 
-  // References follow exact call-block links, not reused raw call IDs. No false
-  // pairs across branches, sessions, intervening messages or multiple-call records.
-  const allItems = expected.groups.flatMap(group => group.items);
-  const repeated = allItems.filter(item => item.blocks.some(block => block.callId === 'session-local-call'));
-  const repeatedRefs = [];
-  for (const item of repeated) repeatedRefs.push(await page.locator(`#${item.id} .tool-row .tool-ref`).textContent());
-  assert.equal(new Set(repeatedRefs).size, repeated.length);
-  for (const item of allItems.filter(item => item.kind === 'tool-result' && !item.relatedItemId)) {
-    assert.equal(await page.locator(`#${item.id} .tool-ref`).textContent(), 'Unpaired');
-    assert.equal(await page.locator(`#${item.id}.tool-pair-end`).count(), 0);
-  }
-  for (const group of expected.groups) for (const [index, item] of group.items.entries()) {
-    if (await page.locator(`#${item.id}.tool-pair-end`).count()) {
-      assert(item.relatedItemId.startsWith(`${group.items[index - 1].id}-block-`));
-      assert.equal(await page.locator(`#${group.items[index - 1].id}.tool-pair-start`).count(), 1);
-    }
-  }
-  const batchItem = allItems.find(item => item.blocks.some(block => block.callId === 'batch-read'));
-  const batch = page.locator(`#${batchItem.id}`);
-  assert.equal(await batch.locator('.tool-row').count(), 2, 'every call in a tool-only batch has its own equal-weight row');
-  assert.deepEqual(await batch.locator('.record-block').evaluateAll(blocks => blocks.map(b => b.dataset.kind)), ['tool-call', 'reasoning', 'tool-call']);
-  assert.equal(await batch.locator('.block-body').count(), 0, 'batch shells are lightweight; all their detail bodies stay lazy');
-  for (const [index, block] of batchItem.blocks.entries()) if (block.kind === 'tool-call') {
-    assert.equal(await page.locator(`#${batchItem.id}-block-${index} .tool-ref`).textContent(),
-      await page.locator(`#${block.relatedItemId} .tool-ref`).textContent());
-  }
-  assert.equal(await page.locator('.tool-record.item-error > details:not([open])').count(), 0);
-  const errorDirections = await page.locator('.tool-record.item-error .tool-row').evaluateAll(rows => rows.map(row => row.dataset.direction));
-  assert(errorDirections.includes('call') && errorDirections.includes('result'));
-  assert.equal(jobRequests().length, 1);
-
-  // Reverse the entire native-record sequence, not just agent groups or CSS
-  // paint order. Headers, IDs, message-block order and lazy/open state survive.
-  const chronologicalIds = allItems.map(item => item.id);
-  const chronologicalGroups = expected.groups.map(group => group.id);
-  const rosterIdentity = await page.locator('.roster-entry').evaluateAll(entries =>
-    entries.map(entry => [entry.dataset.agentId, entry.querySelector('.agent-number').textContent]));
-  const retained = await page.evaluateHandle(() => ({
-    nodes: [...document.querySelectorAll('#timeline *')],
-    details: [...document.querySelectorAll('#timeline details')].map(e => [e, e.open]),
-    references: [...document.querySelectorAll('.tool-ref')].map(e => [e, e.textContent]),
-    blocks: [...document.querySelectorAll('.record-blocks')].map(e => [e, [...e.children]]),
-  }));
-  const orderRequests = requests.filter(request => request.url().startsWith(origin)).length;
-  await viewOrder.focus(); await page.keyboard.press('ArrowDown');
-  assert.equal(await viewOrder.inputValue(), 'reverse', 'the native order control works from the keyboard');
-  for (const direction of ['reverse', 'chronological', 'reverse', 'chronological']) {
-    await viewOrder.selectOption(direction);
-    const reversed = direction === 'reverse';
-    assert.equal(await viewOrder.inputValue(), direction);
-    assert.equal(await page.locator('#timeline-order-note').textContent(), reversed ? 'Newest first.' : 'Oldest first.');
-    assert.deepEqual(await page.locator('.timeline-item').evaluateAll(items => items.map(item => item.id)),
-      reversed ? [...chronologicalIds].reverse() : chronologicalIds);
-    assert.deepEqual(await page.locator('#timeline > .activity-group').evaluateAll(items => items.map(item => item.id)),
-      reversed ? [...chronologicalGroups].reverse() : chronologicalGroups);
-    assert.deepEqual(await page.locator('.roster-entry').evaluateAll(entries =>
-      entries.map(entry => [entry.dataset.agentId, entry.querySelector('.agent-number').textContent])),
-      reversed ? [...rosterIdentity].reverse() : rosterIdentity, 'agent numbers stay attached to their instances');
-    assert(await retained.evaluate(({ nodes, details, references, blocks }) =>
-      nodes.every(node => node.isConnected) && nodes.length === document.querySelectorAll('#timeline *').length &&
-      details.every(([element, open]) => element.open === open) &&
-      references.every(([element, text]) => element.textContent === text) &&
-      blocks.every(([element, children]) => children.every((child, index) => element.children[index] === child))),
-    'reordering reuses every node, retains open state and references, and constructs no hidden detail bodies');
-    for (const agent of expected.agents) {
-      const visibleGroups = reversed ? [...expected.groups].reverse() : expected.groups;
-      const firstGroup = visibleGroups.find(group => group.agentId === agent.id);
-      assert.equal(await page.locator(`#agent-roster [data-agent-id="${agent.id}"] a`).getAttribute('href'), `#${firstGroup.id}`);
-    }
-    const upper = reversed ? toolOnlyResult : toolOnlyCall;
-    const lower = reversed ? toolOnlyCall : toolOnlyResult;
-    assert(await upper.evaluate(e => e.classList.contains('tool-pair-start')));
-    assert(await lower.evaluate(e => e.classList.contains('tool-pair-end')));
-    assert.equal(await upper.evaluate(e => e.nextElementSibling.id), await lower.getAttribute('id'));
-    assert.equal(await upper.evaluate(e => getComputedStyle(e, '::after').borderTopWidth), '1px');
-    assert.equal(await lower.evaluate(e => getComputedStyle(e, '::after').borderBottomWidth), '1px');
-    if (reversed) {
-      await roster.click();
-      await page.waitForFunction(() => document.querySelector('#agent-roster [data-agent-id="agent-006"] a').getAttribute('aria-current') === 'location');
-      const rootLink = page.locator('#agent-roster [data-agent-id="agent-001"] a');
-      await rootLink.click();
-      assert(page.url().endsWith(`#${expected.groups.findLast(group => group.agentId === 'agent-001').id}`));
-      await page.waitForFunction(() => document.querySelector('#agent-roster [data-agent-id="agent-001"] a').getAttribute('aria-current') === 'location');
-    }
-  }
-  await retained.dispose();
-  assert.equal(requests.filter(request => request.url().startsWith(origin)).length, orderRequests,
-    'changing order and navigation make no network reads');
-
-  // Bulk expansion builds all supporting details locally, but not JSON payloads.
-  // Collapse preserves attention-worthy diagnostics and reuses already-built DOM.
-  const localRequests = requests.length;
-  await page.locator('#technical-toggle').click();
-  assert.equal(await page.locator('#technical-toggle').getAttribute('aria-pressed'), 'true');
-  assert.equal(await page.locator('.support-disclosure:not([open])').count(), 0);
-  assert.equal(await page.locator('.json-payload[open]').count(), 0);
-  const expandedElements = await page.locator('#timeline *').count();
-  await page.locator('#technical-toggle').click();
-  assert.equal(await page.locator('.support-disclosure[open]:not([data-keep-open])').count(), 0);
-  assert(await page.locator('.item-error.message-card').count() >= 3);
-  assert.equal(requests.length, localRequests);
-  await page.locator('#technical-toggle').click();
-  assert.equal(await page.locator('#timeline *').count(), expandedElements);
-  const kinds = new Set(await page.locator('.timeline-item, .record-block').evaluateAll(items => items.map(i => i.dataset.kind)));
-  for (const kind of ['user', 'system', 'developer', 'agent', 'reasoning', 'tool-call', 'tool-result', 'nested-tool',
-    'image', 'shell', 'extension', 'notice', 'unknown', 'usage', 'context', 'session', 'handoff', 'return', 'rollover', 'lifecycle']) assert(kinds.has(kind), kind);
-
-  // The assistant record is one card, with ordered, labeled native content blocks.
-  assert.equal(await mixed.locator('.json-payload').count(), 1);
-  assert.equal(await page.locator('h1').textContent(), 'Job Activity');
-  assert.equal(await page.locator('#agent-directory > summary').textContent(), 'Agents and Frozen Instructions');
-  assert.equal(await page.locator('#session-downloads > summary').textContent(), 'Source JSONL Downloads');
-  assert.equal(await mixed.locator('.item-title').textContent(), 'Agent Message');
-  assert.equal(await mixed.locator('.json-payload > summary').textContent(), 'JSON Payload');
-  assert.deepEqual(await mixed.locator('.block-title').allTextContents(),
-    ['Reasoning · Recorded', 'Text', 'Reasoning · Redacted', 'read', 'Text', 'bash']);
-  assert(await page.getByRole('heading', { name: 'Tools Added', exact: true }).count() > 0);
-  assert.deepEqual(await mixed.locator('.record-block').evaluateAll(blocks => blocks.map(b => b.dataset.kind)),
+  const mixedCard = await openItem(mixed);
+  assert.deepEqual(await mixedCard.locator('.record-block').evaluateAll(blocks => blocks.map(b => b.dataset.kind)),
     ['reasoning', 'text', 'reasoning', 'tool-call', 'text', 'tool-call']);
-  assert.deepEqual(await mixed.locator('.record-block').evaluateAll(blocks => blocks.map(b => b.dataset.contentIndex)),
-    ['0', '1', '2', '3', '4', '5']);
-  assert.equal(await page.locator('.timeline-item.item-tool-call').count(), 0);
-  assert.equal(await mixed.locator('.item-tool-result').count(), 0);
-  assert.equal(await page.locator('.item-content, .item-inspector').count(), 0);
-  assert.equal(await page.locator('.json-payload pre').count(), 0, 'raw JSON is built only when opened');
-  assert(!(await page.locator('#timeline').textContent()).includes('DO NOT DISPLAY REDACTED FIXTURE TEXT'));
-  assert(!(await page.locator('#timeline').textContent()).includes('encrypted-fixture-payload'));
-  assert.match(await mixed.locator('.block-reasoning .preview-text').first().textContent(), /Synthetic visible reasoning/);
-  const shortCall = mixed.locator('.block-tool-call').first();
-  await shortCall.scrollIntoViewIfNeeded();
-  await shortCall.locator('.structured-table').waitFor();
-  assert.deepEqual(await shortCall.locator('thead th').allTextContents(), ['Field', 'Value']);
-  assert.match(await shortCall.locator('.structured-host').textContent(), /path.*example\.txt/);
-  assert(await shortCall.locator('.structured-host').isVisible());
-  assert.equal(await shortCall.locator('[contenteditable=true]').count(), 0);
-  assert.equal(await shortCall.locator('.preview-toggle:visible').count(), 1, 'outer toggle is always available without measuring overflow');
-  await shortCall.locator('.related-item').click();
-  const firstResult = page.locator(`#${expectedMixed.blocks[3].relatedItemId}`);
-  assert.equal(await firstResult.getAttribute('data-kind'), 'tool-result');
-  assert.match(await firstResult.locator('.preview-text').first().textContent(), /Example file contents/);
-  assert(await firstResult.locator('.preview-text').first().isVisible());
-  await firstResult.locator('.record-body > .related-item').click();
-  assert(page.url().endsWith(`#${expectedMixed.id}-block-3`), 'result links to its exact call block');
-
-  // Every payload contains the complete source record, not a filtered metadata view.
-  await mixed.locator('.json-payload > summary').click();
-  await mixed.locator('.json-payload pre').waitFor();
-  const raw = JSON.parse(await mixed.locator('.json-payload pre').textContent());
-  assert.deepEqual(raw, expectedMixed.payload);
-  assert.equal(await mixed.locator('.json-payload .structured-preview').count(), 0, 'payload remains source text');
-  assert.equal(raw.message.content[0].thinkingSignature, 'opaque-fixture-signature');
-  assert.equal(raw.message.content[2].thinkingSignature, 'encrypted-fixture-payload');
-  await mixed.locator('.json-payload > summary').click();
+  assert.deepEqual(await mixedCard.locator('.record-block').evaluateAll(blocks => blocks.map(b => b.dataset.contentIndex)), ['0', '1', '2', '3', '4', '5']);
+  assert.equal(await mixedCard.locator('.block-reasoning .block-body').count(), 0);
+  assert.equal(await mixedCard.locator('.json-payload pre').count(), 0);
+  const mixedReads = detailReads().length;
+  await mixedCard.locator('.record-block.block-reasoning').first().locator('summary').click();
+  await mixedCard.locator('.block-reasoning .preview-text').first().waitFor();
+  assert.match(await mixedCard.locator('.block-reasoning .preview-text').first().textContent(), /Synthetic visible reasoning/);
+  const call = mixedCard.locator(`#${mixed.id}-block-3`);
+  await call.locator('summary').click(); await call.locator('.structured-table').waitFor();
+  assert.deepEqual(await call.locator('thead th').allTextContents(), ['Field', 'Value']);
+  assert.match(await call.locator('.structured-host').textContent(), /path.*example\.txt/);
+  const reference = await call.locator('.tool-ref').textContent();
+  await call.getByRole('link', { name: 'Jump to Result', exact: true }).click();
+  const result = page.locator(`#${mixed.blocks[3].relatedItemId}`);
+  await result.locator('.record-body').waitFor();
+  assert.equal(await result.locator(':scope > details .tool-ref').first().textContent(), reference);
+  await result.getByRole('link', { name: 'Jump to Call', exact: true }).click();
+  assert(await call.locator('.block-body').isVisible());
+  assert.equal(detailReads().length, mixedReads + 1, 'local reopened call uses its captured detail');
+  await mixedCard.locator('.json-payload > summary').click();
+  await mixedCard.locator('.json-payload pre').waitFor();
+  assert.deepEqual(JSON.parse(await mixedCard.locator('.json-payload pre').textContent()), mixed.payload);
+  assert.match(await mixedCard.locator('.item-source').textContent(), /sessions\/.*Journal #/);
+  assert.equal(await mixedCard.locator('.json-payload .structured-preview').count(), 0);
+  const download = await page.request.get(origin + await mixedCard.getByRole('link', { name: 'Download source record' }).getAttribute('href'));
+  assert.deepEqual(JSON.parse((await download.text()).trimEnd()), mixed.payload);
   assert.equal(await page.evaluate(() => window.fixturePwned), undefined);
   assert.equal(await page.locator('#timeline script, #timeline iframe, #timeline object').count(), 0);
-  assert(await page.locator('.branch-note').count() > 0);
-  assert(await page.locator('.item-error').count() >= 3);
-  assert(await page.locator('.workflow-annotation').count() > 0);
-  assert.match(await page.locator('.workflow-annotation .record-description').first().textContent(), /not a Pi message/);
+  const image = result.locator('.item-attachment'); await image.scrollIntoViewIfNeeded();
+  await page.waitForFunction(() => [...document.querySelectorAll('.item-attachment')].some(image => image.complete && image.naturalWidth > 0));
+  assert((await image.getAttribute('src')).startsWith('data:image/png;base64,'));
 
-  // Simple document tables, inline nested values and local expansion.
-  const tools = page.locator('.record-block').filter({ has: page.getByRole('heading', { name: 'Tools Added', exact: true }) }).first();
-  await tools.scrollIntoViewIfNeeded();
+  // Frozen instructions are a separate on-demand use of the same detail route.
+  await page.locator('#agent-directory > summary').click();
+  assert.equal(await page.locator('#agent-tree pre').count(), 0);
+  await page.locator('#agent-tree details > summary').first().click(); await page.locator('#agent-tree pre').waitFor();
+  assert.equal(await page.locator('#agent-tree pre').textContent(), expected.agents[0].instructions);
+
+  // Structured detail rendering keeps safe nested tables, bounded collections and
+  // pure-text fallbacks for values a JSON round trip would alter.
+  const toolsItem = all.find(i => i.blocks.some(b => b.title === 'Tools Added'));
+  const toolsCard = await openItem(toolsItem);
+  const tools = toolsCard.locator('.record-block').filter({ has: page.getByRole('heading', { name: 'Tools Added', exact: true }) });
+  await tools.locator('summary').click(); await tools.locator('.structured-table').first().waitFor();
   const rootTable = tools.locator('.structured-host > .structured-collection > .structured-table-wrap > table');
-  const rootToggle = tools.locator('.structured-preview > .preview-toggle');
-  assert.deepEqual(await rootTable.locator(':scope > thead > tr > th').allTextContents(), ['name', 'description', 'parameters']);
-  const rows = rootTable.locator(':scope > tbody > tr');
+  const rows = rootTable.locator(':scope > tbody > tr'), toggle = tools.locator('.structured-preview > button');
   assert.equal(await rows.count(), 5);
-  assert.match(await tools.locator('.structured-host > .structured-collection > .structured-status').textContent(), /5 of 6 Items/);
-  await rootToggle.focus(); await page.keyboard.press('Enter');
-  await rows.nth(5).waitFor();
+  assert.deepEqual(await rootTable.locator(':scope > thead th').allTextContents(), ['name', 'description', 'parameters']);
+  assert.equal(await tools.locator('.structured-host button, .structured-host summary').count(), 0);
+  await toggle.focus(); await page.keyboard.press('Enter');
   assert.equal(await rows.count(), 6);
-  assert.deepEqual(await rootTable.locator(':scope > thead > tr > th').allTextContents(), ['name', 'description', 'parameters', 'availability']);
-  await rootToggle.click();
-  assert.equal(await rows.count(), 5);
-  assert.match(await rows.first().textContent(), /properties.*path/);
-  assert.equal(await tools.locator('.structured-host button, .structured-host summary').count(), 0, 'clipped content has no hidden focusable controls');
-  await rootToggle.click();
-  const nested = rows.first().locator('.structured-nested').first();
-  await nested.locator('summary').click();
+  assert.deepEqual(await rootTable.locator(':scope > thead th').allTextContents(), ['name', 'description', 'parameters', 'availability']);
+  const nested = rows.first().locator('.structured-nested').first(); await nested.locator('summary').click();
   await nested.locator('table').waitFor();
   assert.match(await nested.textContent(), /string/);
-  assert.equal(await page.locator('dialog, .jse-main, [contenteditable=true]').count(), 0);
-  await tools.getByText('https://invalid.example/fixture', { exact: true }).click({ modifiers: ['Control'] });
-  assert.equal(await tools.locator('img, script, iframe').count(), 0);
+  assert.equal(await tools.locator('img, script, a, iframe, [contenteditable]').count(), 0);
   assert.equal(await page.evaluate(() => window.fixturePwned), undefined);
-  assert.equal(await tools.locator('[contenteditable=true]').count(), 0);
-
-  const jsonResult = page.locator('.item-tool-result').filter({ has: page.locator('.block-call-id', { hasText: 'json-preview-result' }) });
-  await jsonResult.scrollIntoViewIfNeeded();
-  await jsonResult.locator('.structured-preview').waitFor();
-  const resultToggle = jsonResult.locator('.structured-preview > .preview-toggle');
-  assert.match(await jsonResult.locator('.structured-host > .structured-collection > .structured-status').textContent(), /5 of 6 Fields/);
-  await resultToggle.click();
-  await jsonResult.getByText('html', { exact: true }).waitFor();
-  assert.equal(await jsonResult.locator('img, script').count(), 0);
-  assert.match(await jsonResult.locator('.structured-host').textContent(), /<img src=/);
-  await jsonResult.locator('.structured-value > .preview-toggle').click();
-  assert((await jsonResult.locator('.structured-host').textContent()).includes('🧪'.repeat(1700)));
-  await resultToggle.click();
-  assert.equal(await mixed.locator('.block-reasoning .structured-preview').count(), 0);
-  assert(await firstResult.locator('.preview-text').first().count() > 0, 'ordinary tool output stays plain');
-  assert.deepEqual(await page.evaluate(async () => {
-    const { structuredValue } = await import('/assets/json-preview.js');
-    const samples = ['{"id":9007199254740993}', '{"x":1,"x":2}', '{"2":0,"1":1}', '{"x":-0}'];
-    return {
-      invalid: structuredValue('{broken JSON') === null,
-      prose: structuredValue('ordinary text') === null,
-      preserved: samples.every(text => structuredValue(text) === null),
-      empty: structuredValue('[]'),
-      mixed: structuredValue('[1,null,{"ok":true}]'),
-    };
-  }), { invalid: true, prose: true, preserved: true, empty: [], mixed: [1, null, { ok: true }] });
-
-  // Strappy-style shape handling, own-property keys, and bounded deep nesting.
-  assert.deepEqual(await page.evaluate(async () => {
-    const { structuredPreview } = await import('/assets/json-preview.js');
-    const view = value => structuredPreview(value, JSON.stringify(value), 'shape-test');
-    const headers = element => [...element.querySelector('thead').querySelectorAll('th')].map(e => e.textContent);
-    const mixed = view([1, null, { ok: true }]);
-    const matrix = view([[1, 2], [3]]);
-    const records = view(JSON.parse('[{"__proto__":"safe","x":null},{"constructor":"also safe","x":false}]'));
-    let deep = { leaf: 'deep value' };
-    for (let i = 0; i < 1000; i++) deep = { child: deep };
-    const deepView = view(deep);
-    deepView.querySelector(':scope > button').click();
-    return {
-      mixed: headers(mixed), matrix: headers(matrix),
-      missing: matrix.textContent.includes('—'),
-      records: headers(records), nullAndFalse: /null.*false/.test(records.textContent),
-      empty: [view({}), view([])].map(element => element.querySelector('.structured-host').textContent),
-      emptyRows: view([{}, {}]).querySelectorAll('tbody > tr').length,
-      deepTables: deepView.querySelectorAll('table').length,
-      deepDisclosure: deepView.querySelectorAll('details').length,
-      unsafeElements: records.querySelectorAll('script, a, input, iframe').length,
-    };
-  }), {
-    mixed: ['Index', 'Value'], matrix: ['0', '1'], missing: true,
-    records: ['__proto__', 'x', 'constructor'], nullAndFalse: true,
-    empty: ['Empty object', 'Empty array'], emptyRows: 2,
-    deepTables: 3, deepDisclosure: 1, unsafeElements: 0,
-  });
-
-  // Height, not row/character count, bounds collapsed structured samples.
-  await page.evaluate(async () => {
-    const { structuredPreview } = await import('/assets/json-preview.js');
-    const sample = structuredPreview({ preamble: 'line\n'.repeat(120), tools: 'Short text.' }, '', 'height-sample');
-    sample.id = 'height-regression';
-    document.querySelector('#timeline').append(sample);
-  });
-  const heightSample = page.locator('#height-regression');
-  const heightHost = heightSample.locator('.structured-host');
-  const heightToggle = heightSample.locator(':scope > button');
-  for (const viewport of [{ width: 1280, height: 1000 }, { width: 375, height: 600 }]) {
-    await page.setViewportSize(viewport);
-    const cap = Math.min(240, viewport.height * .3);
-    assert.equal(await heightHost.evaluate(e => e.clientHeight), cap);
-    assert.equal(await heightHost.evaluate(e => getComputedStyle(e).overflowY), 'hidden');
-    assert(await heightHost.evaluate(e => e.scrollHeight > e.clientHeight));
-    assert.equal(await heightToggle.getAttribute('aria-controls'), 'height-sample');
-    assert.equal(await heightToggle.getAttribute('aria-expanded'), 'false');
-    assert(await heightToggle.evaluate(e => e.getBoundingClientRect().top >= e.previousElementSibling.getBoundingClientRect().bottom));
-    await heightToggle.focus(); await page.keyboard.press('Enter');
-    assert.equal(await heightToggle.getAttribute('aria-expanded'), 'true');
-    assert.equal(await heightHost.evaluate(e => getComputedStyle(e).maxHeight), 'none');
-    assert(await heightHost.evaluate(e => e.clientHeight > 240));
-    await heightToggle.click();
-    assert.equal(await heightHost.evaluate(e => e.clientHeight), cap);
-    assert.equal(await heightHost.locator('button, summary').count(), 0);
-  }
-  await heightSample.evaluate(e => e.remove());
-  await page.setViewportSize({ width: 1280, height: 1000 });
-
-  // Plain-text previews keep the five-visible-line / 1600-character limit.
-  const blockWith = text => page.locator('.record-block').filter({ has: page.locator('.preview-text', { hasText: text }) });
-  const longReply = blockWith('Long agent response example.');
-  await longReply.locator('.preview-toggle').waitFor({ state: 'visible' });
-  assert.equal(Array.from(await longReply.locator('.preview-text').textContent()).length, 1600);
-  const fiveLines = element => element.clientHeight <= parseFloat(getComputedStyle(element).lineHeight) * 5 + 1;
-  assert(await longReply.locator('.preview-text').evaluate(fiveLines));
-  assert.equal(await longReply.locator('.preview-toggle').textContent(), 'Show More');
-  await longReply.locator('.preview-toggle').focus(); await page.keyboard.press('Enter');
-  assert.equal(await longReply.locator('.preview-toggle').textContent(), 'Show Less');
-  assert((await longReply.locator('.preview-text').textContent()).length > 1600);
-  assert.equal(await longReply.locator('.preview-toggle').getAttribute('aria-expanded'), 'true');
-  await longReply.locator('.preview-toggle').click();
-  assert(await longReply.locator('.preview-text').evaluate(fiveLines));
-  const multiline = blockWith('Multiline preview example.');
-  assert(await multiline.locator('.preview-toggle').isVisible());
-  assert(await multiline.locator('.preview-text').evaluate(fiveLines));
-  await multiline.locator('.preview-toggle').click();
-  assert.equal(await multiline.locator('.preview-text').evaluate(fiveLines), false);
-  await multiline.locator('.preview-toggle').click();
-  const exactlyFive = blockWith('Exactly five lines.');
-  assert.equal(await exactlyFive.locator('.preview-toggle').isVisible(), false);
-  const padded = blockWith('Whitespace padding preview.');
-  assert.equal(await padded.locator('.preview-text').textContent(), 'Whitespace padding preview.');
-  assert.equal(await padded.locator('.preview-toggle').isVisible(), false, 'trailing narrative padding is not more content');
-  const paddedItem = allItems.find(item => item.blocks.some(block => block.text.startsWith('Whitespace padding preview.')));
-  const paddedCard = page.locator(`#${paddedItem.id}`);
-  await paddedCard.locator('.json-payload > summary').click();
-  await paddedCard.locator('.json-payload pre').waitFor();
-  assert.deepEqual(JSON.parse(await paddedCard.locator('.json-payload pre').textContent()), paddedItem.payload,
-    'narrative whitespace is still exact in the original source');
-  await paddedCard.locator('.json-payload > summary').click();
-  const batchOutput = allItems.find(item => item.kind === 'tool-result' && item.callId === 'batch-bash');
-  assert.equal(await page.locator(`#${batchOutput.id} .preview-text`).textContent(), 'batch result\n\n',
-    'formatted tool output never loses its whitespace');
-  const responsive = blockWith('Responsive wrapping example.');
-  assert.equal(await responsive.locator('.preview-toggle').isVisible(), false);
-  const image = page.locator('.item-attachment').first();
-  await image.scrollIntoViewIfNeeded();
-  await page.waitForFunction(() => [...document.querySelectorAll('.item-attachment')].some(img => img.complete && img.naturalWidth > 0));
-  assert((await page.locator('.item-attachment').evaluateAll(images => images.map(i => i.src))).every(src => src.startsWith('data:image/png;base64,')));
-  await page.locator('#agent-directory > summary').click();
-  assert.equal(await page.locator('.agent-directory-row').count(), 7);
-  assert.equal(await page.locator('#agent-tree pre').count(), 0);
-  await page.locator('.agent-directory-row details > summary').first().click();
-  await page.locator('#agent-tree pre').waitFor();
-  assert.equal(await page.locator('#agent-tree pre').count(), 1);
-  assert.equal(await page.locator('#agent-tree pre').textContent(), expected.agents[0].instructions);
-  await page.locator('#agent-directory > summary').click();
-  await page.setViewportSize({ width: 375, height: 1000 });
-  await responsive.locator('.preview-toggle').waitFor({ state: 'visible' });
-  assert(await responsive.locator('.preview-text').evaluate(fiveLines));
-  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  assert.equal(await deep.evaluate(e => getComputedStyle(e).marginLeft), '24px');
-  await tools.scrollIntoViewIfNeeded();
-  assert(await rootTable.isVisible());
-  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  assert(await nested.isVisible());
-  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  await page.setViewportSize({ width: 1280, height: 1000 });
-  await responsive.locator('.preview-toggle').waitFor({ state: 'hidden' });
-  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  assert(requests.every(request => request.method() === 'GET'));
-  assert(requests.every(request => request.url().startsWith(origin) || request.url().startsWith('data:')));
-
-  assert.deepEqual(await page.evaluate(() => window.cspViolations), [], 'plain tables work without unsafe-inline/eval');
-  assert(await rootTable.evaluate(element => {
-    const host = element.closest('.structured-host');
-    return !host.style.height && host.clientHeight >= element.clientHeight;
-  }), 'tables grow with the page instead of using fixed-height editor viewports');
-
-  // Expanded source/table/preview state also survives reversal, including on
-  // phones. Reciprocal links and bulk collapse/expansion work in either order.
-  await mixed.locator('.json-payload > summary').click();
-  const expandedState = await page.evaluateHandle(() => ({
-    raw: document.querySelector('.json-payload[open] pre'),
-    nested: [...document.querySelectorAll('.structured-nested[open]')],
-  }));
   for (const width of [1280, 375, 320]) {
     await page.setViewportSize({ width, height: 1000 });
-    await viewOrder.selectOption('reverse');
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    assert(await expandedState.evaluate(({ raw, nested }) => raw.isConnected && raw.closest('details').open &&
-      nested.length > 0 && nested.every(element => element.isConnected && element.open)));
-    assert.deepEqual(JSON.parse(await mixed.locator('.json-payload pre').textContent()), expectedMixed.payload);
-    await linkedCall.locator('.related-item').click();
-    assert(page.url().endsWith(`#${expectedMixed.blocks[3].relatedItemId}`));
-    await linkedResult.locator('.record-body > .related-item').click();
-    assert(page.url().endsWith(`#${expectedMixed.id}-block-3`));
-    assert(await linkedCall.locator('.block-body').isVisible());
-    await page.locator('#technical-toggle').click();
-    assert.equal(await page.locator('.support-disclosure[open]:not([data-keep-open])').count(), 0);
-    assert.equal(await page.locator('.tool-record.item-error > details:not([open])').count(), 0);
-    await page.locator('#technical-toggle').click();
-    await viewOrder.selectOption('chronological');
   }
-  await expandedState.dispose();
-  await mixed.locator('.json-payload > summary').click();
   await page.setViewportSize({ width: 1280, height: 1000 });
-  assert.equal(jobRequests().length, 1);
-
-  // Fresh fragment navigation reaches records beyond the old first page, and
-  // even blocks inside unbuilt compact records, using just one snapshot request.
-  const lateResult = expected.groups.flatMap(group => group.items).slice(100).find(item => item.kind === 'tool-result' && !item.isError);
-  assert(lateResult);
-  for (const target of [lateResult.id, `${toolOnly.id}-block-0`, `${expectedMixed.id}-block-3`, `${batchItem.id}-block-2`]) {
-    const fresh = await browser.newPage();
-    let reads = 0;
-    fresh.on('request', request => { if (request.url().includes('/api/jobs/')) reads++; });
-    await fresh.goto(`${origin}/jobs/${flow.state.runId}#${target}`);
-    await fresh.locator('.timeline-item').first().waitFor();
-    assert.equal(await fresh.locator('.timeline-item').count(), expected.totalItems);
-    assert(await fresh.locator(`#${target}`).isVisible());
-    assert.equal(await fresh.locator('.json-payload[open], .json-payload pre').count(), 0);
-    assert.equal(await fresh.locator('.compact-record .record-body').count(),
-      target === lateResult.id || target.startsWith(`${toolOnly.id}-`) ? 1 : 0);
-    await fresh.getByRole('combobox', { name: 'View order' }).selectOption('reverse');
-    await fresh.evaluate(id => {
-      history.replaceState(null, '', location.pathname);
-      location.hash = id;
-    }, target);
-    await fresh.waitForFunction(id => {
-      const rect = document.getElementById(id)?.getBoundingClientRect();
-      return rect && rect.top >= 0 && rect.top < innerHeight;
-    }, target);
-    assert(await fresh.locator(`#${target}`).isVisible());
-    assert.equal(await fresh.locator('.json-payload[open], .json-payload pre').count(), 0);
-    assert.equal(reads, 1);
-    await fresh.close();
+  assert.deepEqual(await page.evaluate(async () => {
+    const { structuredValue, structuredPreview } = await import('/assets/json-preview.js');
+    const view = value => structuredPreview(value, JSON.stringify(value), 'shape-test');
+    const headings = element => [...element.querySelector('thead').querySelectorAll('th')].map(e => e.textContent);
+    let deep = { leaf: 'deep value' }; for (let i = 0; i < 1000; i++) deep = { child: deep };
+    const deepView = view(deep); deepView.querySelector(':scope > button').click();
+    const records = view(JSON.parse('[{"__proto__":"safe","x":null},{"constructor":"safe too","x":false}]'));
+    return { invalid: structuredValue('{broken JSON') === null,
+      preserved: ['{"id":9007199254740993}', '{"x":1,"x":2}', '{"2":0,"1":1}', '{"x":-0}'].every(t => structuredValue(t) === null),
+      mixed: headings(view([1, null, { ok: true }])), matrix: headings(view([[1, 2], [3]])), records: headings(records),
+      empty: [view({}), view([])].map(e => e.querySelector('.structured-host').textContent),
+      deepTables: deepView.querySelectorAll('table').length, deepDisclosure: deepView.querySelectorAll('details').length,
+      unsafe: records.querySelectorAll('script, a, input, iframe').length };
+  }), { invalid: true, preserved: true, mixed: ['Index', 'Value'], matrix: ['0', '1'], records: ['__proto__', 'x', 'constructor'],
+    empty: ['Empty object', 'Empty array'], deepTables: 3, deepDisclosure: 1, unsafe: 0 });
+  await page.evaluate(async () => {
+    const { structuredPreview } = await import('/assets/json-preview.js');
+    const sample = structuredPreview({ preamble: 'line\n'.repeat(120), other: 'short' }, '', 'height-sample');
+    sample.id = 'height-regression'; document.querySelector('#timeline').append(sample);
+  });
+  for (const viewport of [{ width: 1280, height: 1000 }, { width: 375, height: 600 }]) {
+    await page.setViewportSize(viewport);
+    const host = page.locator('#height-regression .structured-host'), toggle = page.locator('#height-regression > button');
+    assert.equal(await host.evaluate(e => e.clientHeight), Math.min(240, viewport.height * .3));
+    assert.equal(await host.evaluate(e => getComputedStyle(e).overflowY), 'hidden');
+    await toggle.click(); assert(await host.evaluate(e => e.clientHeight > 240));
+    await toggle.click(); assert.equal(await host.locator('button, summary').count(), 0);
   }
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  const long = all.find(i => i.blocks.some(b => b.text.startsWith('Long agent response example.')));
+  const longCard = await openItem(long);
+  const text = longCard.locator('.record-body .preview-text'), more = longCard.locator('.record-body .preview-toggle');
+  assert.equal(Array.from(await text.textContent()).length, 1600);
+  await more.focus(); await page.keyboard.press('Enter'); assert((await text.textContent()).length > 1600);
+  assert.equal(await more.getAttribute('aria-expanded'), 'true'); await more.click();
+  const padded = all.find(i => i.blocks.some(b => b.text.startsWith('Whitespace padding preview.')));
+  const paddedCard = await openItem(padded);
+  assert.equal(await paddedCard.locator('.record-body .preview-text').textContent(), 'Whitespace padding preview.');
+  assert.equal(await paddedCard.locator('.record-body .preview-toggle').isVisible(), false);
+  await paddedCard.locator('.json-payload > summary').click(); await paddedCard.locator('.json-payload pre').waitFor();
+  assert.deepEqual(JSON.parse(await paddedCard.locator('.json-payload pre').textContent()), padded.payload);
 
-  // A later storage checkpoint cannot change details expanded from this page's
-  // captured data. Only an explicit reload requests another complete snapshot.
-  const savedNote = await page.locator('#snapshot-note').textContent();
-  const oldReads = jobRequests().length;
-  await flow.save();
-  await page.locator('#technical-toggle').click();
-  await page.locator('#technical-toggle').click();
-  await page.waitForTimeout(350);
-  assert.equal(await page.locator('#snapshot-note').textContent(), savedNote);
-  assert.equal(jobRequests().length, oldReads);
-  await viewOrder.selectOption('reverse');
-  assert.equal(jobRequests().length, oldReads, 'order changes keep using the captured revision');
-  await page.evaluate(() => history.replaceState(null, '', location.pathname));
-  const nextSnapshot = page.waitForResponse(response => response.url().endsWith('/snapshot'));
-  await page.reload(); await page.locator('.timeline-item').first().waitFor();
-  assert.notEqual((await (await nextSnapshot).json()).revision, expected.revision);
-  assert.equal(jobRequests().length, oldReads + 1);
-  assert.equal(await page.locator('.timeline-item').count(), expected.totalItems);
-  assert.equal(await page.locator('.compact-record .record-body').count(), 0, 'reload starts with deferred details again');
-  assert.equal(await viewOrder.inputValue(), 'chronological', 'each visit defaults to recorded order');
-  assert.deepEqual(await page.locator('.timeline-item').evaluateAll(items => items.map(item => item.id)), chronologicalIds);
-  await page.goto(`${origin}/jobs/${interrupted.flow.state.runId}`);
-  await page.locator('.timeline-item').first().waitFor();
+  // Exact per-response tokens/cost/timing are visible without expanding payloads.
+  const intent = { schemaVersion: 1, id: 'call-browser', runId: live.flow.state.runId, sessionId: live.session.sessionId,
+    personalityId: 'orchestrator', revision: 1, startedAt: new Date().toISOString(), endedAt: null, status: 'started',
+    provider: 'openrouter', requestedModel: 'fixture', actualModel: null, actualModelSource: null, providerResponseId: null,
+    registrySnapshotId: null, registryFreshness: 'unavailable', providerUsage: null, reportedCost: null, normalizedUsage: null };
+  await live.flow.recordInference(intent);
+  live.manager.appendMessage({ ...assistant('Completed response with accounting.'), provider: 'openrouter', responseId: 'browser-response', durationMs: 1250 });
+  await live.publish();
+  await live.flow.recordInference({ ...intent, revision: 2, endedAt: new Date().toISOString(), status: 'stop', providerResponseId: 'browser-response',
+    reportedCost: { amount: '0.001', currency: 'USD', source: 'provider-stream.usage.cost' } });
+  const liveBase = `${origin}/jobs/${live.flow.state.runId}`;
+  await visit(`${liveBase}?order=desc`);
+  assert.match(await page.locator('.response-stats').first().textContent(), /Round 1.*1\.25s.*\$0\.001.*provider-reported/);
+  assert.match(await page.locator('#accounting-note').textContent(), /Cost coverage 1\/1/);
+  assert.equal(await page.locator('.record-body').count(), 0);
+
+  // Optional completed-activity refresh: no overlap/streaming, hidden-tab pause,
+  // auto reload of newest pages, and no disruption while a record is being read.
+  await page.locator('#check-updates').check(); await ready();
+  assert.equal(new URL(page.url()).searchParams.get('updates'), '1');
+  await page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, value: true }); document.dispatchEvent(new Event('visibilitychange')); });
+  const probes = () => requests.filter(request => request.url().includes('/revision?')).length;
+  const beforeHidden = probes();
+  live.manager.appendMessage(assistant('New activity after the hidden tab.')); await live.publish();
+  await page.waitForTimeout(5300); assert.equal(probes(), beforeHidden);
+  await page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, value: false }); document.dispatchEvent(new Event('visibilitychange')); });
+  await page.waitForFunction(() => document.querySelector('#timeline')?.textContent.includes('New activity after the hidden tab.'), null, { timeout: 15000 });
+  await ready(); assert(probes() > beforeHidden);
+  await page.locator('.record-disclosure > summary').first().click();
+  await page.locator('.record-body').waitFor();
+  live.manager.appendMessage(assistant('Update while reading details.')); await live.publish();
+  await page.waitForFunction(() => document.querySelector('#updates-status').textContent.includes('New activity is available'), null, { timeout: 15000 });
+  assert(!(await page.locator('#timeline').textContent()).includes('Update while reading details.'));
+  assert.equal(await page.locator('.record-body').count(), 1);
+  await page.locator('#check-updates').uncheck();
+  const stopped = probes(); await page.waitForTimeout(5300); assert.equal(probes(), stopped);
+  // A new detail request from the old revision must fail explicitly, not mix data.
+  await page.locator('.record-disclosure > summary').nth(1).click();
+  await page.locator('.detail-status').waitFor();
+  await page.waitForFunction(() => [...document.querySelectorAll('.detail-status')].some(e => e.textContent.includes('Saved progress changed')));
+  assert(await page.getByRole('link', { name: 'Refresh activity', exact: true }).isVisible());
+
+  await visit(`${origin}/jobs/${interrupted.flow.state.runId}`);
   assert.match(await page.locator('#job-status').textContent(), /Archived.*Interrupted/);
-  await page.locator('#technical-toggle').click();
-  assert.match(await page.locator('#timeline').textContent(), /No matching result in this saved snapshot/);
-  await page.goto(`${origin}/jobs/run-missing`);
-  await page.waitForFunction(() => document.querySelector('#load-status').textContent.includes('unavailable'));
+  assert(await page.locator('.item-error').count() > 0);
+  assert(await page.locator('#check-updates').isDisabled());
+  await visit(`${origin}/jobs/run-missing`);
+  assert.match(await page.locator('#load-status').textContent(), /unavailable|invalid/);
   assert.equal(await page.locator('.timeline-item').count(), 0);
-  assert(await page.locator('#timeline-order').isDisabled());
-  const failedReads = jobRequests().length;
-  await page.waitForTimeout(350);
-  assert.equal(jobRequests().length, failedReads, 'unavailable snapshots never retry automatically');
+  const failed = requests.length; await page.waitForTimeout(500); assert.equal(requests.length, failed);
+  await visit(base + '?sql=select'); assert.match(await page.locator('#load-status').textContent(), /Unknown/);
   const noJS = await browser.newPage({ javaScriptEnabled: false });
-  await noJS.goto(`${origin}/jobs/${flow.state.runId}`);
-  assert.match(await noJS.locator('noscript').textContent(), /never executes a job/);
-  await noJS.close();
-  assert.deepEqual(errors, []);
-  console.log('Timeline browser passed: reversible full-view ordering, retained DOM/state and keyboard control, agent-owned sections and reading indicator, equal call/result rows, scoped tool references and adjacent pairs, atomic/lazy records, exact payloads, deep links, safe content/CSP, mobile layout and one static snapshot request.');
+  await noJS.goto(base); assert.match(await noJS.locator('noscript').textContent(), /never executes a job/); await noJS.close();
+  assert.equal(dispatches, 0);
+  assert(requests.every(request => request.method() === 'GET'));
+  assert(requests.every(request => request.url().startsWith(origin) || request.url().startsWith('data:')));
+  assert.deepEqual(errors, []); assert.deepEqual(violations, []);
+  console.log(`Indexed timeline browser passed: bounded DOM (${initialNodes} nodes/100 rows), URL tiers/search/order/paging, deep links, lazy exact details, safe structured data/CSP, mobile/keyboard, accounting, optional completed-activity refresh/hidden-tab pause and revision conflicts.`);
 } finally {
   await browser?.close();
   if (server) await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });

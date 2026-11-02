@@ -36,6 +36,9 @@ storage as a trust boundary to strengthen later if needed.
 - Core checkout: `/app`, read-only.
 - Entire config repository: `/config-repo`, read-only.
 - Request workspaces: `/workspace`, read/write, outside the storage repository.
+- Viewer cache: Docker-managed `/cache`, outside all Git repositories. SQLite
+  indexes/WAL/SHM files are disposable derivatives, never authoritative records.
+  Tests use temporary caches under `/tmp`, never the shared viewer cache.
 - Entire storage repository: `/storage-repo`, read/write. Agents can modify or
   delete storage, including run records and Git history. This is an accepted
   limitation, not a security guarantee; checkpoints are not an external backup.

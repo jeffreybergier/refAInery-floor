@@ -48,12 +48,19 @@ export async function names(path: string): Promise<string[]> {
 }
 
 /** Backend roots are application-owned; referenced files must not escape via links. */
-export async function safeRead(root: string, path: string): Promise<string> {
+async function safeTarget(root: string, path: string): Promise<string> {
   const base = await realpath(root);
   const target = await realpath(resolve(base, path));
   const child = relative(base, target);
   if (!child || child.startsWith("..") || isAbsolute(child)) throw new Error("Invalid document location");
-  return readFile(target, "utf8");
+  return target;
+}
+export async function safeRead(root: string, path: string): Promise<string> {
+  return readFile(await safeTarget(root, path), "utf8");
+}
+/** Exact bytes for source hashing and offsets, without UTF-8 replacement. */
+export async function safeReadBytes(root: string, path: string): Promise<Buffer> {
+  return readFile(await safeTarget(root, path));
 }
 
 export class Store {

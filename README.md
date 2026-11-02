@@ -38,6 +38,7 @@ when dependencies change.
 | `../storage/` | `/storage-repo` | Read/write |
 | `../workspace/` | `/workspace` | Read/write |
 | `~/.altivec/altivec-sdk` | `/sdk-archives` | Read-only |
+| Docker `viewer-cache` volume | `/cache` | Rebuildable viewer index |
 
 The SDK archive mount falls back to `~/.altivec/.altivec-sdk` if the preferred
 directory is absent. It never mounts the enclosing home directory. No Docker
@@ -50,6 +51,8 @@ storage, run records, and Git history. Read-only mounts do not prevent disclosur
 Normal outbound networking remains available. Files and background services can
 survive assignments; fresh conversations do not imply fresh processes or storage.
 Storage and workspaces survive container replacement. Checkpoints are not external backups.
+The disposable SQLite viewer index lives outside storage in `/cache`; it is never
+committed. Removing it (including via `test stop`) only causes a later rebuild.
 
 ## Start here
 
@@ -121,8 +124,9 @@ Each prompt is `{ "text": "...", "tools": ["get_goal"] }`. Message names are
 permissions, including at context limits. Boot/intake validate that the tool has
 an executor and accepts `{}`; there is no additional approval list. Paired calls
 and actual results are saved as harness injections. No task/context JSON is
-silently appended. Both specialized templates inject `get_goal`, `get_task`,
-and `agent_type_list` in `firstReply`, and `context_get` in `contextResume` and
+silently appended. The shipped orchestrator injects `get_goal` and `agent_type_list` in
+`firstReply`; the worker injects `get_task` and `skill_list`. Both inject
+`context_get` on `contextResume`; the orchestrator also injects it on
 `spawnFinished`. The empty base seeds nothing. Overridden lists replace these
 injections unless they include `{{ SUPER }}`.
 
@@ -295,7 +299,9 @@ Docker checks include TypeScript, Node and Python contracts, native Pi tools,
 nested delegation, root selection, historical plan readability, context rollover, cancellation,
 run-wide budgets, persistence failures, frozen config, and independently
 reconstructed Git checkpoints. Chromium checks cover submission, snapshot request history, error states,
-keyboard/mobile behavior, no polling, and sandboxed Pi exports. Checks use disposable storage under `/tmp`, with
+keyboard/mobile behavior, bounded indexed timelines, explicit optional refresh,
+source-integrity checks, a 6,000-response/3,000-tool-result performance fixture, and sandboxed Pi
+exports. Manual views never poll. Checks use disposable storage under `/tmp`, with
 scripted configuration in `tests/fixtures/config/`.
 
 `/` contains the branded request form and newest-first saved request history:
@@ -304,50 +310,52 @@ Running requests are highlighted in orange; completed requests use green, and
 blocked/paused/failed requests use an attention state. Archived records remain
 visible. Status describes the last saved checkpoint, not proof of a live worker.
 Request titles open a separate job-detail page; the list has no inline details
-expansion. The job page puts agent speech and harness/input messages first, with
-compact expandable rows for tools, results, reasoning and setup. Errors remain
-prominent. Each section's numbered sticky header establishes agent ownership,
-assignment, parent and resumed conversation, without repeating the agent name on
-every row. The roster highlights the section being read, not live execution.
-Its View order dropdown switches between Chronological (the default) and
-Reverse-Chronological: the roster, timeline sections and records reverse locally,
-while message contents, identities and expanded details remain intact. Agent
-links jump to the earliest or latest stretch for the selected order. Changing
-order makes no new request; a new visit starts in chronological order.
-Tool calls and results use matching compact rows, distinct Call/Result labels,
-and shared T01/T02 display references based on the recorded links. Adjacent
-standalone pairs have a subtle bracket; other pairs stay in the selected
-record sequence. All published activity is available immediately from one complete
-saved snapshot; there is no Load More button or background paging.
-Published native JSONL records retain the workflow journal's causal order, browsed
-in either direction, with indented groups and explicit handoffs/returns and
-context rollover. Each native record stays intact: assistant text, reasoning
-and tool calls remain ordered
-sub-blocks; tool results remain separate records. Multiple-call records expose a
-lightweight row for each call without splitting their source record. Collapsed
-records and supporting blocks build previews, tables and images only when opened.
-Frozen instructions and source payloads are also built on demand. Reopening reuses the same content.
-Expand Supporting Details builds technical disclosures locally without opening
-payloads or refreshing storage; links can reveal an unbuilt call/result directly.
-Plain text has five-line/1,600-character previews. Structured JSON uses simple
-read-only HTML tables, initially showing five items/fields per collection. CSS
-caps collapsed samples at the smaller of 240px or 30% of viewport height, without
-JavaScript height measurement or vertical scrolling. An always-available Show
-More button removes the cap and reveals all top-level rows; nested values and
-long text expand inline. Each record retains one complete, unfiltered JSON Payload
-disclosure with source provenance. Workflow annotations are labeled separately.
-See [saved job timelines](docs/job-timeline.md) for coverage, provenance and safety.
+expansion. Job pages use one rebuildable SQLite index for the storage layer,
+with a worker thread in the same app service handling ingestion and queries.
+The raw text remains authoritative. Warm list/detail reads still verify source
+hashes, but do not reparse unchanged native history. Appends index only new native
+lines, and historical publication hashes are checked in a forward pass.
+
+The viewer initially fetches at most 100 compact records (configurable up to 200),
+not the complete transcript or unopened payloads. Previous/Next links use pinned
+keyset cursors. Native GET filters retain level, literal full-text substring
+search, page size and chronological/reverse order in the URL. Levels are cumulative:
+Workflow, Conversation (default), Activity, and Details. Errors remain visible;
+mixed messages keep their source block indexes. Search includes full readable
+text even when a match is outside the preview, but excludes opaque signatures,
+image data and redacted reasoning. Search never accepts SQL.
+
+Numbered sticky sections preserve agent ownership, ancestry, resumption and
+context rollover in journal causal order. The roster highlights the section being
+read, not worker liveness. Stable group/item links seek directly to the relevant
+page without loading intervening history. Tool calls/results retain exact
+session/branch-scoped links and stable T01/T02 references. Applying filters/order
+navigates to a new page; it no longer reverses a full transcript in browser memory.
+
+Full records, source payloads and frozen instructions are fetched only when opened
+and reused on reopening. Structured JSON keeps safe, read-only nested table
+previews; plain text retains bounded previews. Large records also offer direct
+source downloads without browser rendering. Saved model responses show available
+timing, tokens and labeled reported/estimated cost. Accounting comes from existing
+Pi/inference records, not extra provider requests, and does not double-count the
+same cost or reasoning tokens.
+
+Static CSS/JS use versioned caching and Brotli/gzip; saved data remains `no-store`.
+No frontend framework, browser SQLite engine or external assets are added.
+See [saved job timelines](docs/job-timeline.md) for the API, integrity/performance
+tradeoffs, coverage, provenance and safety.
 
 Browser checks generate comprehensive synthetic timeline examples in disposable
 storage, including nested execution and archived interruptions. They never seed
 shared history or make model calls.
 
-Each page loads a storage snapshot on each visit. Job timelines fetch all saved
-records in one request, avoiding repeated reconstruction of the same history.
-Lazy detail rendering reduces initial DOM work, not the amount of saved data kept
-in memory. The bounded, revision-pinned paging API remains available to other
-consumers. There is no polling, automatic refresh or automatic navigation after
-submission: manually reload to see updates.
+Manual refresh remains the default. An optional job-page checkbox checks for
+completed activity every five seconds on running runs, pauses in hidden tabs,
+and reloads the newest page on change. Open details, filter editing and older
+pages instead receive a Show latest activity link. No token streaming or automatic
+execution is involved. Revision conflicts explicitly request a refresh rather
+than mixing snapshots. Legacy full-snapshot and offset-page APIs remain available.
+The request list still has no polling or automatic navigation after submission.
 Submission returns success only after initial request/run checkpoints are durable.
 Only one request runs at a time; the existing writer lock and recovery checks also
 prevent concurrent CLI execution. Requests are not queued or retried automatically.
