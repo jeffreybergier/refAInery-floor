@@ -8,7 +8,7 @@
   "allowedSkills": ["development-environment.md", "c-objective-c.md", "git-github.md"],
   "prompts": {
     "firstPrompt": {
-      "text": "Call skill_list before starting. Read relevant skills using skill_read.\nIf no skills are available, continue.\n\nIndependently verify the delegated work rather than trusting implementation claims. Inspect the relevant code, run focused tests, and investigate edge cases and regressions. You may add or adjust tests and fixtures. Report reproducible failures, commands and results, and untested coverage; hand implementation defects back to the orchestrator rather than silently fixing them.\n\nUse update_goal only when the entire original goal's deliverables are covered by evidence; discovering a defect does not by itself prevent completing a request to investigate it."
+      "text": "Call skill_list before starting. Read relevant skills using skill_read.\nIf no skills are available, continue.\n\nIndependently verify the delegated work rather than trusting implementation claims. Inspect the relevant code, run focused tests, and investigate edge cases and regressions. You may add or adjust tests and fixtures. Report reproducible failures, commands and results, and untested coverage; hand implementation defects back to the orchestrator rather than silently fixing them.\n\nSubmit YOUR assigned verification goal through update_goal with status and the full evidence report. Discovering a defect does not by itself prevent completing an assignment to investigate it. Your report returns to your parent; it does not close the original request."
     }
   }
 }

@@ -11,7 +11,7 @@ runs/<run-id>/
   config/extensions/*.ts               # Frozen extension sources
   workflow.jsonl                      # Hash-chained control deltas/documents
   sessions/agent-001-001.jsonl         # First instance, first conversation
-  sessions/agent-001-002.jsonl         # Same instance after context rollover
+  sessions/agent-001-002.jsonl         # Historical context rollover only
   sessions/agent-002-001.jsonl         # A child instance
   metadata.json                       # Optional archive metadata
 ```
@@ -25,40 +25,54 @@ runs/<run-id>/
 - Per-instance assignment, result document and ordered sessions.
 - A single pending dispatch/finalization action and durable tool-call receipts.
 
-Each instance is `pending`, `running`, `waiting`, `completed`, `interrupted`, or
-`stopped`. A nested goal finalizer completes its own assignment; suspended callers
-become `stopped`, with `goal-finalized` session endings, saved transcripts, and no
-fabricated result documents. The finalizer's response is the run summary.
+Each current instance is `pending`, `running`, `waiting`, `completed`, or
+`interrupted`. V14 adds `outcome` (initially null; `complete`, `blocked`, or
+`paused` on submission). Execution status `completed` means the invocation
+returned, not that its outcome was successful. Children always return to their
+parents; only the root's report becomes the run summary. Historical `stopped`
+ancestors and `goal-finalized` endings remain readable.
 At most one branch is unfinished while running: waiting ancestors and one active
 instance, plus its pending child at the dispatch boundary. Definitions may recurse,
 but immutable parent links always point to earlier instances, forming a tree.
 
 Accepted results/handoffs are immutable Markdown documents inside the journal,
 not independently mutable files. `handovers/agent-002-001.md` is the second
-instance's first conversation result or context handover. Only referenced
-documents are exposed by the read API. Historical plan documents remain readable;
+instance's submitted report (or a historical context handover). A v14 finish
+intent references the report before final settlement; this accepted intent remains
+inspectable after interruption. Receipts include the exact report, outcome and
+destination. Readers verify agreement between the document, receipt and root
+summary. Only referenced documents are exposed by the read API. Historical plan documents remain readable;
 new instances omit `plan`, `plans`, and `parentPlan` entirely.
 
 Session publications describe synced, checksummed native JSONL prefixes. A child
 cannot start before the parent's dispatch is published, and a parent cannot
-resume before its child's final response/session/checkpoint is durable. Context
-rollover publishes the old conversation before starting its successor; rollover
-never changes instance identity or completes the assignment.
+resume before its child's submitted report/tool-result/session/checkpoint is
+durable. Successful v14 sessions end with `goal-submitted`. Plain responses do
+not close sessions. Native compaction records remain within the same session;
+there is no v14 context-rollover conversation or handover document.
 
-New frozen catalogs use config schema v3 and tool protocol v13, with fully
+New frozen catalogs use config schema v3 and tool protocol v14, with four fully
 resolved message objects, expanded SUPER composition, and ordered inheritance
-source hashes. V13 records explicit context injection and capability-based goal
-finalization; tree position does not grant or remove tools. The request-local
-latest-response cache is derived during execution only after native response
-and inference publication; saved messages remain the durable history. Historical
-config v2/v3 and tool protocols v8–v12 remain readable without resolving current files. Definitions may select model IDs; `models` contains the frozen
+source hashes. V14 records scoped goal submission and native compaction. Tool
+grants remain configured, but goal ownership determines whether submission returns
+to a parent or closes the request. There is no latest-response cache. Mandatory
+`refainery-child-result` custom messages preserve exact child identity/outcome/report
+independently of configured `spawnFinished` text and tools. Historical config v2/v3
+and tool protocols v8–v13 remain readable without resolving current files. Definitions may select model IDs; `models` contains the frozen
 default plus any distinct definition-selected models and their resolved limits.
+Optional `maxOutputTokens` freezes a valid provider-advertised output capacity
+for native summarization; omission means unknown, not a configured output cap.
 The tool's `task` input remains stored as `assignment`. Every checkpoint
 references the same configuration hash. Validation enforces immutable instance
 identity/assignment/parent, append-only conversations, unique session
 IDs and paths, terminal boundaries and frozen delegation grants. Inference
 records use schema v2 with `agentId` (definition) and `agentInstanceId` (invocation),
-not `personalityId`, and must reference a conversation owned by that instance. The reader does not load Pi or execute extensions.
+not `personalityId`, and must reference a conversation owned by that instance.
+V14 also records `purpose: agent | compaction`; every native summary request has
+an inference intent and result, consumes the run-wide budget, and records usage.
+Summary text is never an assignment result. Pi's own compaction entries retain
+summary usage and the context boundary. The reader does not load Pi or execute
+extensions.
 
 Run-checkpoint Git publication includes request records, journal, frozen
 configuration/extensions, referenced registry snapshots and published sessions.

@@ -20,7 +20,8 @@ export const searchText = (text: string) => text.normalize("NFC").toLowerCase();
 /** Presentation is a projection, never a rewrite of the source record. Mixed
  * messages retain block indexes; filtering cannot turn a tool into agent speech. */
 export function summarize(item: TimelineItem) {
-  const workflow = ["handoff", "return", "rollover", "lifecycle"].includes(item.kind);
+  const report = item.kind === "tool-result" && item.blocks.some(block => block.field === "details.report");
+  const workflow = report || ["handoff", "return", "rollover", "lifecycle"].includes(item.kind);
   const conversation = ["agent", "user", "system", "developer", "extension"].includes(item.kind);
   const message = conversation && item.blocks.some(b => b.kind === "image" || (b.kind === "text" && b.text.trim()));
   const calls = item.blocks.flatMap((block, index) => block.kind === "tool-call" ? [index] : []);
@@ -36,7 +37,7 @@ export function summarize(item: TimelineItem) {
       : workflow || item.isError && !toolError && ["text", "notice"].includes(block.kind) ? 1
       : conversation && ["text", "image"].includes(block.kind) ? 2
       : block.kind === "tool-call" ? 3 : 4;
-    const narrative = ["text", "reasoning", "workflow", "notice"].includes(block.kind) && item.kind !== "tool-result";
+    const narrative = ["text", "reasoning", "workflow", "notice"].includes(block.kind) && (item.kind !== "tool-result" || report);
     const visible = (message || workflow || item.isError) && !["tool-call", "fields"].includes(block.kind);
     // Collapsed tool/configuration rows need summaries, not unused body copies.
     const sample = clipped(visible ? (narrative ? block.text.trimEnd() : block.text) : "", remaining);

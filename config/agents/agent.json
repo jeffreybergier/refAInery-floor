@@ -4,10 +4,8 @@
   "instructions": "",
   "availableTools": [
     "get_goal",
-    "get_task",
     "update_goal",
     "spawn_agent",
-    "context_get",
     "agent_type_list",
     "read",
     "write",
@@ -24,8 +22,6 @@
     "firstPrompt": {"text": "", "tools": []},
     "firstReply": {"text": "", "tools": []},
     "finalAnswer": {"text": "", "tools": []},
-    "spawnFinished": {"text": "", "tools": []},
-    "contextLimit": {"text": "", "tools": []},
-    "contextResume": {"text": "", "tools": []}
+    "spawnFinished": {"text": "", "tools": []}
   }
 }

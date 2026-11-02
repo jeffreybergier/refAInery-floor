@@ -175,7 +175,7 @@ export async function loadTimeline(store: Store, runId: string) {
   return { schemaVersion: 2, runId, request, status: run.state.status, phase: run.state.phase,
     startedAt: run.state.startedAt, endedAt: run.state.endedAt, savedAt: run.state.savedAt,
     archived: run.metadata.isArchived, incomplete: run.journal.incomplete,
-    revision: digest(`timeline-records-v2:${run.journal.hash}`),
+    revision: digest(`timeline-records-v3:${run.journal.hash}`),
     agents, groups, totalItems: items.length, legacy: run.state.schemaVersion === 2,
     sessions: run.sessions.map(publication => ({ sessionId: publication.sessionId,
       url: `/api/v2/sessions/${runId}/${publication.sessionId}/download?revision=${publication.sha256}` })) };

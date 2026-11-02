@@ -7,7 +7,9 @@
 Historical milestone design. Tool protocol v11 removes `update_plan`, plan
 bookkeeping and plan prompt markers from both execution paths. The descriptions
 of plans below document older runs only. See `docs/agent-trees.md` for current
-catalog execution; `update_goal` remains unchanged.
+catalog execution. Tool protocol v14 now changes `update_goal` to scoped
+`{status, report}` submission and uses native compaction; the older completion
+and rollover descriptions below apply only to historical/legacy execution.
 
 The same backend runs in both Docker environments. It executes **one request with
 zero or more sequential workers**, then stops; this is not an unattended queue

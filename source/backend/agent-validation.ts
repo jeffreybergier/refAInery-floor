@@ -19,9 +19,12 @@ for (const field of ["availableTools", "allowedAgents", "allowedSkills"]) {
 }
 // Accept former getter names only when reading frozen run history.
 // New configuration uses the authoring schema and current tool registry.
-resolvedDefinition.properties.availableTools.items.enum.push("assignment_get", "task_get");
+resolvedDefinition.properties.availableTools.items.enum.push("assignment_get", "task_get", "get_task", "context_get");
+for (const name of ["contextLimit", "contextResume"]) {
+  resolvedDefinition.properties.prompts.properties[name] = { $ref: "#/$defs/message" };
+}
 resolvedDefinition.required = ["schemaVersion", "id", "name", "instructions", "availableTools", "allowedAgents", "allowedSkills", "prompts", "sources"];
-resolvedDefinition.properties.prompts.required = Object.keys(resolvedDefinition.properties.prompts.properties);
+resolvedDefinition.properties.prompts.required = ["firstPrompt", "firstReply", "finalAnswer", "spawnFinished"];
 resolvedDefinition.$defs.message.required = ["text", "tools"];
 resolvedDefinition.properties.sources = {
   type: "array", minItems: 1, items: {
@@ -54,11 +57,22 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
         agent.allowedAgents.some(id => !definitionIds.has(id)) ||
         (agent.availableTools.includes("spawn_agent") !== (agent.allowedAgents.length > 0)) ||
         agent.allowedSkills.some(file => !state.configuration.skills.some(skill => skill.filename === file))) ||
-      state.configuration.models.some(model => model.compactionReserveTokens !== undefined && model.compactionReserveTokens >= model.contextWindow)) {
+      state.configuration.models.some(model => (model.compactionReserveTokens !== undefined && model.compactionReserveTokens >= model.contextWindow) ||
+        (model.maxOutputTokens !== undefined && model.maxOutputTokens > model.contextWindow))) {
     throw new Error("Invalid frozen agent catalog");
   }
-  const explicit = state.configuration.toolCatalogVersion === "refainery-tools-v13";
+  const scoped = state.configuration.toolCatalogVersion === "refainery-tools-v14";
+  const explicit = scoped || state.configuration.toolCatalogVersion === "refainery-tools-v13";
   const inherited = explicit || state.configuration.toolCatalogVersion === "refainery-tools-v12";
+  if (inherited && !scoped && definitions.some(agent =>
+      !Object.hasOwn(agent.prompts, "contextLimit") || !Object.hasOwn(agent.prompts, "contextResume"))) {
+    throw new Error("Incomplete historical lifecycle prompts");
+  }
+  if (scoped && definitions.some(agent => agent.availableTools.some(tool =>
+      ["context_get", "get_task", "assignment_get", "task_get"].includes(tool)) ||
+      Object.keys(agent.prompts).some(name => !["firstPrompt", "firstReply", "finalAnswer", "spawnFinished"].includes(name)))) {
+    throw new Error("Retired tools or rollover prompts in scoped goal protocol");
+  }
   if (state.configuration.schemaVersion !== (inherited ? 3 : 2) ||
       definitions.some(agent => agent.schemaVersion !== (inherited ? 3 : 2))) {
     throw new Error("Frozen configuration version mismatch");
@@ -89,6 +103,9 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
         (["completed", "interrupted", "stopped"].includes(agent.status) !== (agent.endedAt !== null)) ||
         (agent.status === "stopped" && (!explicit || !["completed", "blocked", "paused"].includes(state.status))) ||
         ((agent.status === "completed") !== (agent.result !== null))) throw new Error("Invalid agent instance");
+    if (scoped ? !Object.hasOwn(agent, "outcome") ||
+        ((agent.status === "completed") !== (agent.outcome !== null)) || agent.sessions.length > 1 || agent.status === "stopped"
+      : Object.hasOwn(agent, "outcome")) throw new Error("Invalid assignment outcome");
     if (agent.status === "pending" && agent.sessions.length) throw new Error("Pending agent has sessions");
     if (["running", "waiting", "completed"].includes(agent.status) && !agent.sessions.length) throw new Error("Missing agent conversation");
     for (const path of agent.plans ?? []) {
@@ -103,10 +120,12 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
           (session.endedAt && (!before(session.startedAt, session.endedAt) || !before(session.endedAt, state.savedAt))) ||
           (earlier && (earlier.stopReason !== "context-limit" || !earlier.endedAt || !before(earlier.endedAt, session.startedAt))) ||
           (index < agent.sessions.length - 1 && session.stopReason !== "context-limit") ||
-          (["context-limit", "final-response"].includes(session.stopReason ?? "") && (!session.handover || session.transcript.state !== "saved")) ||
-          (session.handover !== null && !["context-limit", "final-response"].includes(session.stopReason ?? "")) ||
+          (["context-limit", "final-response", "goal-submitted"].includes(session.stopReason ?? "") && (!session.handover || session.transcript.state !== "saved")) ||
+          (session.handover !== null && !["context-limit", "final-response", "goal-submitted"].includes(session.stopReason ?? "")) ||
           (session.stopReason === "interrupted" && agent.status !== "interrupted") ||
           (session.stopReason === "goal-finalized" && (!explicit || agent.status !== "stopped" || session.transcript.state !== "saved")) ||
+          (scoped && ["context-limit", "final-response", "goal-finalized"].includes(session.stopReason ?? "")) ||
+          (session.stopReason === "goal-submitted" && (!scoped || agent.status !== "completed" || agent.result !== session.handover)) ||
           (session.stopReason === "final-response" && (agent.status !== "completed" || agent.result !== session.handover)) ||
           ((session.transcript.state === "saved") !== (session.transcript.path !== null)) ||
           (session.transcript.path !== null && session.transcript.path !== session.sessionPath) ||
@@ -117,7 +136,16 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
         documents.add(session.handover);
       }
     }
-    if (agent.status === "completed" && agent.sessions.at(-1)?.stopReason !== "final-response") throw new Error("Missing final agent session");
+    if (agent.status === "completed" && agent.sessions.at(-1)?.stopReason !== (scoped ? "goal-submitted" : "final-response")) throw new Error("Missing final agent session");
+    if (scoped && agent.status === "completed") {
+      const receipt = Object.entries(state.receipts).find(([key, receipt]) =>
+        key.startsWith(`${agent.sessions.at(-1)?.sessionId}:`) && receipt.action === "update_goal")?.[1].result as Record<string, unknown> | undefined;
+      if (!definitions.find(definition => definition.id === agent.agent)!.availableTools.includes("update_goal") ||
+          agent.result !== `handovers/${agent.id}-001.md` || receipt?.saved !== true ||
+          receipt.status !== agent.outcome || receipt.instanceId !== agent.id ||
+          receipt.completionDestination !== (agent.parentId ? "parent" : "user") ||
+          typeof receipt.report !== "string" || !receipt.report.trim()) throw new Error("Invalid submitted goal receipt");
+    }
     if (agent.status === "stopped" && agent.sessions.at(-1)?.stopReason !== "goal-finalized") throw new Error("Missing stopped agent session");
     seen.set(agent.id, agent);
   }
@@ -142,15 +170,28 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
     if (state.agents.some(agent => !branch.has(agent.id) && agent.status !== "completed")) throw new Error("Concurrent agent execution");
     if (pending?.kind === "finish" && ((!explicit && active.id !== root.id) ||
         !definitions.find(agent => agent.id === active.agent)!.availableTools.includes("update_goal") ||
-        pending.outcome !== state.goal.status || state.goal.status === "active")) throw new Error("Invalid goal action");
+        (scoped ? !pending.report || state.goal.status !== "active"
+          : pending.outcome !== state.goal.status || state.goal.status === "active"))) throw new Error("Invalid goal action");
     if (state.goal.status !== "active" && pending?.kind !== "finish") throw new Error("Missing goal action");
     if ((state.phase === "finalizing") !== (pending?.kind === "finish") ||
         (state.phase === "created" && (state.agents.length !== 1 || root.sessions.length)) ||
         (state.phase === "rotating-agent" && (active.sessions.at(-1)?.stopReason !== "context-limit" || pending)) ||
         (pending?.kind === "assign" && state.phase !== "dispatching")) throw new Error("Invalid agent phase");
   } else if (state.activeAgentId !== null) throw new Error("Stopped run has active agent");
+  if (state.pendingAction?.kind === "finish") {
+    const pending = state.pendingAction;
+    if (scoped) {
+      const owner = state.agents.find(agent => pending.report === `handovers/${agent.id}-001.md`);
+      const receipt = owner && Object.entries(state.receipts).find(([key, receipt]) =>
+        key.startsWith(`${owner.sessions.at(-1)?.sessionId}:`) && receipt.action === "update_goal")?.[1].result as Record<string, unknown> | undefined;
+      if (!owner || (state.status === "running" && owner.id !== state.activeAgentId) || owner.result ||
+          receipt?.saved !== true || receipt.instanceId !== owner.id || receipt.status !== pending.outcome ||
+          receipt.completionDestination !== (owner.parentId ? "parent" : "user") ||
+          typeof receipt.report !== "string" || !receipt.report.trim()) throw new Error("Invalid pending goal receipt");
+    } else if (pending.report !== undefined) throw new Error("Submission report in historical protocol");
+  }
   const terminal = ["completed", "blocked", "paused"].includes(state.status);
-  const finalizer = explicit && terminal ? state.agents.find(agent => agent.status === "completed" &&
+  const finalizer = explicit && !scoped && terminal ? state.agents.find(agent => agent.status === "completed" &&
     Object.entries(state.receipts).some(([key, receipt]) => receipt.action === "update_goal" &&
       key.startsWith(`${agent.sessions.at(-1)?.sessionId}:`))) : root;
   const stoppedCallers = new Set<string>();
@@ -166,7 +207,8 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
         !definitions.find(agent => agent.id === finalizer.agent)!.availableTools.includes("update_goal") ||
         !state.resultSummary?.trim() || state.pendingAction || state.failure ||
         state.agents.some(agent => agent.status !== (explicit && stoppedCallers.has(agent.id) ? "stopped" : "completed")) ||
-        state.goal.status !== (state.status === "completed" ? "complete" : state.status))) ||
+        state.goal.status !== (state.status === "completed" ? "complete" : state.status) ||
+        (scoped && root.outcome !== state.goal.status))) ||
       (state.status === "interrupted" && (!state.failure || state.agents.some(agent => !agent.endedAt)))) throw new Error("Invalid agent run boundary");
   if (!previous) return;
   if (state.number !== previous.number + 1 || state.runId !== previous.runId || state.requestId !== previous.requestId ||

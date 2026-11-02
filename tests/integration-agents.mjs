@@ -54,16 +54,18 @@ await writeFile(join(root, 'unrelated.txt'), 'Operator-staged work\n'); await gi
 const staged = await git('diff', '--cached');
 const nested = await loadScenario(configRoot, 'nested-agents');
 const scenario = { ...nested, responses: [
-  { agent: 'orchestrator', text: 'Context observations for handoff. '.repeat(6000), tool: 'get_goal', arguments: {} },
-  { agent: 'orchestrator', text: 'Continue the same goal and preserve the recorded workflow.' }, ...nested.responses,
+  { agent: 'orchestrator', text: 'Working detail. '.repeat(4000), tool: 'get_goal', arguments: {} },
+  { agent: 'orchestrator', text: 'Working detail. '.repeat(4000), tool: 'get_goal', arguments: {} },
+  { agent: 'orchestrator', text: 'Compaction summary: continue the same goal and preserve the recorded workflow.' }, ...nested.responses,
 ] };
 const result = await runOnce({ ...options, storage: root, workspaceRoot: join(base, 'git-workspace'), prompt: scenario.prompt, scenario,
   contextWindow: 60000, compactionReserveTokens: 20000, git: { root } });
 assert.equal(result.outcome, 'completed');
 assert.equal(await git('diff', '--cached'), staged);
 const data = await loadProduction(new Store(root));
-assert.deepEqual(data.runs[0].checkpoints[0].agents[0].sessions.map(session => session.stopReason), ['context-limit', 'final-response']);
-assert.equal(data.runs[0].sessions.length, 4);
+assert.deepEqual(data.runs[0].checkpoints[0].agents[0].sessions.map(session => session.stopReason), ['goal-submitted']);
+assert.equal(data.runs[0].sessions.length, 3);
+assert(data.inferences.some(call => call.purpose === 'compaction' && call.revision === 2));
 const paths = (await git('ls-tree', '-r', '--name-only', 'HEAD')).trim().split('\n');
 assert(!paths.includes('unrelated.txt'));
 assert(!paths.some(path => /\/(workspaces|pi-private)\//.test(path)));
@@ -98,11 +100,11 @@ GitPublisher.prototype.publish = async function(files, message) {
 };
 const failOptions = { ...options, storage: root, workspaceRoot: join(base, 'git-workspace'), prompt: 'Test final publication',
   git: { root }, scenario: { prompt: 'Test final publication', rootAgent: 'tester', responses: [
-    { agent: 'tester', tool: 'update_goal', arguments: { status: 'complete' } }, { agent: 'tester', text: 'Done.' },
+    { agent: 'tester', tool: 'update_goal', arguments: { status: 'complete', report: 'Done.' } },
   ] } };
 try { await assert.rejects(runOnce(failOptions), error => /Injected final tree publication failure/.test(error.cause?.message)); }
 finally { GitPublisher.prototype.publish = publish; }
 assert.match(await readFile(join(root, '.writer-lock/owner.json'), 'utf8'), /pid/);
 await assert.rejects(runOnce(failOptions), /EEXIST/);
 assert.equal(await git('diff', '--cached'), staged);
-console.log(`Agent integration passed: shared catalog and offline fixtures, native tools, nested delegation, root rollover, ${revisions.length - registryCommits} independently reconstructed Git checkpoints plus ${registryCommits} pre-intake registry commit, and failed-publication lock.`);
+console.log(`Agent integration passed: shared catalog and offline fixtures, native tools, nested delegation, native compaction, ${revisions.length - registryCommits} independently reconstructed Git checkpoints plus ${registryCommits} pre-intake registry commit, and failed-publication lock.`);

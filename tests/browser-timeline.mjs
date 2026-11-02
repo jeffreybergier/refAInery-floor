@@ -1,4 +1,4 @@
-// Real published JSONL and disposable indexes; no mocks, credentials or model calls.
+// Real published JSONL and disposable indexes; only offline faux model calls.
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -9,10 +9,19 @@ import { createAppServer } from '../source/server.ts';
 import { loadTimeline } from '../source/backend/timeline.ts';
 import { timelineFixture } from './helpers/timeline-fixture.mjs';
 import { jsonlFixture, assistant } from './helpers/jsonl.mjs';
+import { runOnce } from '../source/backend/runner.ts';
+import { modelConfiguration } from '../source/environment.ts';
 
 const directory = await mkdtemp(join(tmpdir(), 'refainery-browser-timeline-'));
 let browser, server;
 try {
+  const config = '/app/tests/fixtures/config', model = await modelConfiguration(config);
+  const submittedReport = 'Verified report submitted through update_goal. <script>window.fixturePwned=true</script>';
+  const submitted = await runOnce({ config, storage: directory, prompt: 'Test explicit report presentation', apiKey: '',
+    selectedModel: model.model, contextWindow: model.contextWindow, compactionReserveTokens: model.compactionReserveTokens,
+    registryURL: join(config, model.registry), scenario: { prompt: 'Test explicit report presentation', rootAgent: 'tester', responses: [
+      { agent: 'tester', tool: 'update_goal', arguments: { status: 'complete', report: submittedReport } },
+    ] } });
   const { store, flow } = await timelineFixture(directory, { padding: 240 });
   const interrupted = await timelineFixture(directory, { interrupted: true });
   const live = await jsonlFixture(directory, 'Live completed-response fixture');
@@ -345,6 +354,16 @@ try {
   await page.locator('.detail-status').waitFor();
   await page.waitForFunction(() => [...document.querySelectorAll('.detail-status')].some(e => e.textContent.includes('Saved progress changed')));
   assert(await page.getByRole('link', { name: 'Refresh activity', exact: true }).isVisible());
+
+  await visit(`${origin}/jobs/${submitted.runId}?level=1&toolErrors=0`);
+  const reportCard = page.locator('.item-tool-result').filter({ hasText: 'Submitted Goal Report' });
+  assert.equal(await reportCard.count(), 1);
+  assert((await reportCard.locator('.record-preview').textContent()).includes(submittedReport));
+  await reportCard.locator('.record-disclosure > summary').click();
+  await reportCard.locator('.record-body').waitFor();
+  assert.equal(await reportCard.locator('.record-body .block-text .preview-text').textContent(), submittedReport);
+  assert.equal(await reportCard.locator('.record-body .block-text pre').count(), 0, 'report is narrative, not a collapsed tool JSON blob');
+  assert.equal(await page.evaluate(() => window.fixturePwned), undefined);
 
   await visit(`${origin}/jobs/${interrupted.flow.state.runId}?toolErrors=0`);
   assert.match(await page.locator('#job-status').textContent(), /Archived.*Interrupted/);

@@ -21,12 +21,12 @@ test('agents expose only configured workflow tools and delegation choices', () =
   }
 });
 
-test('only delegation terminates; goal updates allow the final customer response', async () => {
+test('delegation and successful goal submission terminate without another response', async () => {
   const calls = [];
   const tools = register(names, async (...args) => { calls.push(args); return { saved: true }; });
   for (const tool of tools) {
     const result = await tool.execute('call-1', {});
-    assert.equal(result.terminate, tool.name === 'spawn_agent');
+    assert.equal(result.terminate, ['spawn_agent', 'update_goal'].includes(tool.name));
     assert.deepEqual(result.details, { saved: true });
     assert.equal(calls.at(-1)[1], tool.name);
   }
@@ -38,27 +38,31 @@ test('goal schemas reject old completion arguments and retired tools stay absent
   const get = validate('get_goal'), update = validate('update_goal');
   assert(get({}));
   assert(!get({ objective: 'Replacement' }));
-  for (const status of ['complete', 'blocked', 'paused']) assert(update({ status }));
-  for (const status of ['completed', 'success', 'failure', 'active', 'context-limit']) assert(!update({ status }));
+  assert(get({ childOffset: 0, childLimit: 50 }));
+  for (const args of [{ childOffset: -1 }, { childLimit: 51 }, { childLimit: 0 }, { childOffset: 0.5 }]) assert(!get(args));
+  for (const status of ['complete', 'blocked', 'paused']) {
+    assert(update({ status, report: 'Exact report' }));
+    assert(!update({ status })); assert(!update({ status, report: '  ' }));
+    assert(!update({ status, report: '' }));
+  }
+  for (const status of ['completed', 'success', 'failure', 'active', 'context-limit']) assert(!update({ status, report: 'Report' }));
   assert(!update({ status: 'complete', summary: 'Not part of the API' }));
-  assert.equal(register(['assignment_get', 'task_get', 'update_plan', 'finish_task', 'finish_request', 'create_goal', 'spawn_subagent']).length, 0);
+  assert.equal(register(['context_get', 'get_task', 'assignment_get', 'task_get', 'update_plan', 'finish_task', 'finish_request', 'create_goal', 'spawn_subagent']).length, 0);
   const retired = [];
   createWorkflowExtension(Type, ['update_plan'], async () => ({}), ['tester'])({ registerTool: tool => retired.push(tool) });
   assert.deepEqual(retired, []);
 });
 
-test('meta getters reject arguments and preserve raw context text, null and structured results', async () => {
-  const saved = { context_get: 'Final text with {{ SUPER }}.', get_task: { task: 'Assigned work' },
+test('getters preserve structured results and cannot select another agent identity', async () => {
+  const saved = { get_goal: { objective: 'Assigned work', originalRequest: 'User request', childResults: [] },
     agent_type_list: [{ id: 'worker', name: 'Worker' }] };
   for (const tool of register(Object.keys(saved), async (_id, name) => saved[name])) {
     const validate = new Ajv2020({ strict: true }).compile(tool.parameters);
     assert(validate({})); assert(!validate({ threadId: 'another-thread' }));
     const result = await tool.execute('read', {});
     assert.equal(result.terminate, false); assert.deepEqual(result.details, saved[tool.name]);
-    assert.equal(result.content[0].text, tool.name === 'context_get' ? saved.context_get : JSON.stringify(saved[tool.name]));
+    assert.equal(result.content[0].text, JSON.stringify(saved[tool.name]));
   }
-  const [empty] = register(['context_get'], async () => null);
-  assert.equal((await empty.execute('read', {})).content[0].text, 'null');
 });
 
 test('catalog spawn accepts only an allowed agent, a 128-character title and a task', () => {

@@ -109,11 +109,18 @@ pages; a page repeats their stable header without renumbering them.
 
 Levels are cumulative:
 
-1. **Workflow:** delegation, returns, rollover and run lifecycle markers.
+1. **Workflow:** submitted goal reports, delegation, returns, historical rollover
+   and run lifecycle markers.
 2. **Conversation:** harness/input and agent text/image notices.
 3. **Activity:** compact calls, results (including failures) and other technical/session events.
 4. **Details:** recorded reasoning and supporting block previews, with complete
    records available on demand. This does not expand/download every payload.
+
+Successful `update_goal` results carrying a submitted report render as readable
+report cards at level 1, not ordinary collapsed tool JSON. The exact report is
+plain text, subject to the same bounded preview/full-detail rules; source links
+retain the complete native acknowledgment and submitted outcome. Legacy status
+updates without reports keep their historical representation.
 
 Tool failures are classified as level 3, not level 1. The separate **Always Show
 Tool Errors** checkbox is enabled by default, preserving their visibility at

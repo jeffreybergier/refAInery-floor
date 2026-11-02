@@ -145,7 +145,7 @@ export async function timelineFixture(root, { interrupted = false, padding = 0 }
   manager.appendSessionInfo('Synthetic Pi event gallery');
   manager.appendContextEdit(original, { content: 'Replacement affects model context, not raw history.' });
   manager.appendContextEdit(original, null);
-  manager.appendCompaction('Synthetic imported compaction record. Normal refAInery execution cancels compaction and rolls over instead.', original, 50000);
+  manager.appendCompaction('Synthetic imported compaction record. Current agents use native compaction; this fixture also retains legacy rollover history.', original, 50000);
   manager.branchWithSummary(original, 'Alternative branch example; original events remain visible as off-branch history.');
   manager.appendMessage(message('system', '', { sections: { tools: null, guidance: 'A later prompt section patch.' }, toolsRemoved: [{ name: 'read' }] }));
   manager.appendMessage(assistant('Continuing on the active branch.'));

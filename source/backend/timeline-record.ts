@@ -47,7 +47,14 @@ export function nativeItem(entry: any): RecordPreview {
     result.isError = message.isError === true || ["error", "aborted"].includes(message.stopReason) ||
       message.cancelled === true || (role === "bashExecution" && typeof message.exitCode === "number" && message.exitCode !== 0);
     if (role === "toolResult") result.callId = message.toolCallId;
-    if (role === "bashExecution") {
+    const submitted = role === "toolResult" && message.toolName === "update_goal" &&
+      !message.isError && message.details?.saved === true && typeof message.details?.report === "string";
+    if (submitted) {
+      result.title = `Submitted Goal Report · ${message.details.status}`;
+      add("text", "Submitted Report", message.details.report, { field: "details.report" });
+      add("notice", "Destination", message.details.completionDestination === "parent" ? "Returned to parent" : "Returned to user",
+        { field: "details.completionDestination" });
+    } else if (role === "bashExecution") {
       result.title += ` · ${message.cancelled ? "Cancelled" : typeof message.exitCode === "number" ? `Exit ${message.exitCode}` : "Exit Status Not Recorded"}`;
       add("shell", "Command and Output", `$ ${message.command ?? ""}\n${message.output ?? ""}`, { field: "command / output" });
       if (message.truncated) add("notice", "Output Truncated by Pi", "The saved output is truncated. Full-output paths are not web-served.", { field: "truncated" });

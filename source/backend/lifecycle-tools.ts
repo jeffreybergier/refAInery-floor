@@ -5,8 +5,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createWorkflowExtension, workflowToolNames } from "../extensions/workflow.ts";
 import { createSkillsExtension, type Skill } from "../extensions/skills.ts";
 
-export const lifecycleNames = ["firstPrompt", "firstReply", "finalAnswer",
-  "spawnFinished", "contextLimit", "contextResume"] as const;
+export const lifecycleNames = ["firstPrompt", "firstReply", "finalAnswer", "spawnFinished"] as const;
 export type LifecycleName = typeof lifecycleNames[number];
 export interface LifecycleMessage { text: string; tools: string[] }
 export type LifecyclePrompts = Record<LifecycleName, LifecycleMessage>;

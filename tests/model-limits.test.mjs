@@ -9,6 +9,15 @@ import { PiAdapter } from '../source/backend/pi.ts';
 import { Store } from '../source/backend/storage.ts';
 import { loadRun } from '../source/backend/workflow.ts';
 import { readSession } from '../source/backend/sessions.ts';
+import { resolveOutputLimit } from '../source/backend/model-limits.ts';
+
+test('output metadata uses only valid provider capacity and never invents a completion budget', () => {
+  assert.equal(resolveOutputLimit(undefined, 60000), undefined);
+  assert.equal(resolveOutputLimit(null, 60000), undefined);
+  assert.equal(resolveOutputLimit(4096, 60000), 4096);
+  assert.equal(resolveOutputLimit(100000, 60000), 60000);
+  for (const value of [0, -1, '4096', 2.5, NaN, Infinity]) assert.throws(() => resolveOutputLimit(value, 60000));
+});
 
 async function setup(t, role = 'orchestrator', limits = { contextWindow: 300000 }) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-model-limits-'));

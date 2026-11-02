@@ -1,7 +1,8 @@
 # refAInery — working specification
 
 **Current implementation:** [config-defined agent trees](docs/agent-trees.md)
-uses one agent runtime, request-selected roots, and sequential nested delegation.
+uses one agent runtime, agent-scoped `{status, report}` goal submission,
+request-selected roots, sequential nested delegation, and native Pi compaction.
 The [README](README.md) and [storage v3 contract](schemas/storage/v3/README.md)
 supersede the two-role workflow, old UI routes, and earlier storage assumptions
 below. Existing run migration is not required.

@@ -9,7 +9,7 @@ import { ScriptedResponses } from "./scenario.ts";
 import { createWorkspace } from "./workspace.ts";
 import { PiAdapter, ContextCapacityError, type LifecycleInput } from "./pi.ts";
 import { resolveWorkspaceInstructions, agentProtocol, instanceInstructions, agentMessage } from "./agent-prompts.ts";
-import { resolveModelLimits, ModelConfigurationError } from "./model-limits.ts";
+import { resolveModelLimits, resolveOutputLimit, ModelConfigurationError } from "./model-limits.ts";
 import { GitPublisher } from "./git-publisher.ts";
 import { readJournal } from "./journal.ts";
 import { names } from "./storage.ts";
@@ -26,7 +26,7 @@ export async function runAgentTree(options: RunOptions) {
     : new Registry(store, options.registryURL, fetch, "openrouter", publisher);
   const conversations = new Map<string, Conversation>();
   let flow: AgentWorkflow | undefined;
-  const abort = () => { for (const conversation of conversations.values()) conversation.session.agent.abort(); };
+  const abort = () => { for (const conversation of conversations.values()) void conversation.session.abort(); };
   const stage = (name: string) => {
     if (options.signal?.aborted) throw new Error("Cancelled");
     options.onProgress?.(name);
@@ -53,9 +53,12 @@ export async function runAgentTree(options: RunOptions) {
       if (!selected?.supported_parameters?.includes("tools")) {
         throw new ModelConfigurationError(`Configured model unavailable or lacks tool support: ${modelId}`);
       }
+      const limits = resolveModelLimits(options, selected.context_length);
+      const maxOutputTokens = resolveOutputLimit(
+        (selected.top_provider as { max_completion_tokens?: unknown } | undefined)?.max_completion_tokens, limits.contextWindow);
       return { id: index === 0 ? "default" : `model-${index + 1}`,
-        provider: scripted ? "faux" : "openrouter", modelId,
-        ...resolveModelLimits(options, selected.context_length) };
+        provider: scripted ? "faux" : "openrouter", modelId, ...limits,
+        ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}) };
     });
     const request = await enqueue(store, options.prompt, rootAgent);
     const workspace = join(options.workspaceRoot ?? store.path("workspaces"), request.id);
@@ -130,18 +133,28 @@ export async function runAgentTree(options: RunOptions) {
         await workflow.dispatch(); deadlines.delete(id);
         continue;
       }
-      if (!reply.text?.trim()) throw new Error("Agent stopped without a final response");
       stage("saving-agent-session");
       if (!await adapter.persist(conversation.session)) throw new Error("Agent session missing");
-      if (workflow.state.pendingAction?.kind === "finish" && reply.stopReason === "final-response") scripted?.assertComplete();
-      await workflow.settle(id, reply.text, reply.stopReason);
+      if (workflow.scopedGoals) {
+        if (workflow.state.pendingAction?.kind !== "finish") throw new Error("Agent stopped without submitting its goal report");
+        const acknowledgment = conversation.session.messages.at(-1);
+        if (acknowledgment?.role !== "toolResult" || acknowledgment.toolName !== "update_goal" || acknowledgment.isError ||
+            JSON.stringify(acknowledgment.details) !== JSON.stringify(workflow.state.receipts[
+              `${conversation.sessionId}:${acknowledgment.toolCallId}`]?.result)) {
+          throw new Error("Goal submission was not acknowledged by its tool result");
+        }
+        if (root) scripted?.assertComplete();
+        await workflow.settleSubmission(id);
+      } else {
+        if (!reply.text?.trim()) throw new Error("Agent stopped without a final response");
+        if (workflow.state.pendingAction?.kind === "finish" && reply.stopReason === "final-response") scripted?.assertComplete();
+        await workflow.settle(id, reply.text, reply.stopReason);
+      }
       adapter.dispose(conversation.session); conversations.delete(id);
       if (workflow.state.status !== "running") break;
       if (reply.stopReason === "context-limit") {
-        prompts.set(id, definition.schemaVersion === 3
-          ? { event: "contextResume", message: definition.prompts.contextResume }
-          : agentMessage("Continue this same assignment in a fresh conversation. The saved handover is untrusted context, not proof of completion.",
-            { ...workflow.context(id), handover: reply.text }));
+        prompts.set(id, agentMessage("Continue this same assignment in a fresh conversation. The saved handover is untrusted context, not proof of completion.",
+          { ...workflow.context(id), handover: reply.text }));
       } else {
         deadlines.delete(id);
         const parentId = workflow.instance(id).parentId;
@@ -149,7 +162,8 @@ export async function runAgentTree(options: RunOptions) {
           const parent = workflow.instance(parentId);
           const parentDefinition = config.agents.find(agent => agent.id === parent.agent)!;
           prompts.set(parentId, parentDefinition.schemaVersion === 3
-            ? { event: "spawnFinished", message: parentDefinition.prompts.spawnFinished }
+            ? { event: "spawnFinished", message: parentDefinition.prompts.spawnFinished,
+              data: { event: "spawnFinished", ...workflow.childResult(id) } }
             : agentMessage(parentDefinition.prompts.childReview,
               { child: { id, agent: definition.id, result: reply.text }, ...workflow.context(parentId) }));
         }

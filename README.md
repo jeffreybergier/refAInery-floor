@@ -79,7 +79,8 @@ command. Automated checks use disposable fixtures, never shared run storage.
 The application has one generic agent runtime for catalog-based runs.
 **Orchestrator, implementer, tester, researcher, etc. are config definitions—not
 built-in runtime roles.** Each invocation creates a new agent instance; each
-instance can have multiple conversations when its context fills.
+instance owns one assigned goal and continues in the same Pi session through
+native automatic compaction.
 
 The shared config repository supplies `agents.json`:
 
@@ -118,29 +119,30 @@ for permissions and lifecycle tools. Permission overlaps deduplicate; repeated
 injections execute repeatedly. Resolved definitions and source hashes are frozen per run.
 See [inheritance and lifecycle messages](schemas/config/v3/README.md).
 
-Each prompt is `{ "text": "...", "tools": ["get_goal"] }`. Message names are
-`firstPrompt`, `firstReply`, `finalAnswer`, `spawnFinished`, `contextLimit`, and
-`contextResume`. Configured tools execute with `{}` independently of model tool
-permissions, including at context limits. Boot/intake validate that the tool has
-an executor and accepts `{}`; there is no additional approval list. Paired calls
-and actual results are saved as harness injections. No task/context JSON is
-silently appended. The shipped orchestrator injects `get_goal` and `agent_type_list` in
-`firstReply`; the worker injects `get_task` and `skill_list`. Both inject
-`context_get` on `contextResume`; the orchestrator also injects it on
-`spawnFinished`. The empty base seeds nothing. Overridden lists replace these
-injections unless they include `{{ SUPER }}`.
+Each prompt is `{ "text": "...", "tools": ["get_goal"] }`. Current message names
+are `firstPrompt`, `firstReply`, `finalAnswer`, and `spawnFinished`.
+`contextLimit` and `contextResume` are retired. Configured tools execute with `{}`
+independently of model permissions; boot/intake validate their actual schemas.
+Paired calls and real results are saved as harness injections. The orchestrator
+injects `get_goal` and `agent_type_list` at startup; the worker injects `get_goal`
+and `skill_list`. The empty base seeds nothing. Overrides replace injections
+unless they include `{{ SUPER }}`.
 
-`get_task` returns only the current task. `agent_type_list` lists the caller's
-allowed agent IDs/names from frozen config. `context_get` returns the latest
-successful model final-response text in the request, or null before any response;
-reads do not clear it. It is one request-local latest-value slot, not an inbox or
-a full transcript. Lifecycle text explains whether it is a child result or a
-continuation handover. Native messages remain the durable history. Configuration
-alone selects whether each getter is injected, model-callable, or both.
+`get_goal` returns **the caller's assigned goal**, original user request,
+completion destination, and a page of exact submitted direct-child results.
+Optional `childOffset`/`childLimit` select a newest-first page (default 10, maximum
+50). `agent_type_list` lists allowed agent IDs/names. `get_task` and `context_get`
+are retired; ordinary assistant responses are not authoritative result records.
 
-`firstReply` runs once in every fresh conversation. `contextResume` replaces
-`firstPrompt` on rollover. A configured `finalAnswer` reminder requests another
-turn at any depth; clearing it allows an assignment to return normally.
+`spawnFinished` always includes a labeled child-result event containing identity,
+objective, outcome and the exact submitted report—even when its configured text
+and tools are empty. Configuration controls review guidance and optional tools,
+not whether the parent receives its child's result.
+
+`firstReply` runs once per session, not again after compaction or child return.
+Both templates have a `finalAnswer` reminder requesting explicit submission.
+Clearing it does not enable prose-only completion: a stop without submission
+interrupts the unfinished run.
 
 `spawn_agent` requires a nonempty `allowedAgents` list, and
 only listed definitions can be spawned. Every spawn creates a new instance with
@@ -154,7 +156,8 @@ orchestrator
     └── tester
 ```
 
-The current shared config repo enables this hierarchy.
+The offline fixture enables this nested hierarchy. The shared operator catalog
+currently lets the orchestrator spawn implementer or tester; neither delegates.
 `spawn_agent` accepts only `agent`, `title` (1–128 characters), and `task`:
 
 ```json
@@ -173,15 +176,17 @@ request. Any catalog definition can start a request; tree position grants no too
 python3 refinery.py prod run --prompt-file request.md --root-agent tester
 ```
 
-Any instance granted `update_goal` can finalize the entire original goal. The
-caller supplies the final summary; waiting ancestors stop without being falsely
-marked completed and do not resume. Ordinary child final responses return to
-their caller. Returning from the initial assignment without a goal update
-interrupts the unfinished run rather than declaring success. Goal and task data
-are available through explicit getters/injections, not implicit prompt additions.
-There is no `update_plan` tool or separate plan bookkeeping; task results and
-continuation handovers preserve progress. Handovers are evidence for review,
-not proof of success.
+`update_goal({status, report})` submits **only the caller's assigned goal**. The
+required report is persisted exactly and successful submission ends the assignment
+immediately; no later final answer or acknowledgment replaces it. A child returns
+to its parent, including for blocked/paused outcomes. Only the root closes the
+request. Status is `complete`, `blocked`, or `paused` (the last is intended only
+at the user's explicit request). Reports are evidence, not proof of success.
+The UI highlights submitted reports, and the same text reaches the parent.
+
+There is no `update_task`, latest-response cache, `update_plan`, or separate plan
+bookkeeping. These scoped-goal semantics are **tool protocol v14**, a breaking
+change from v13's request-wide goal authority. Historical runs remain readable.
 
 Definitions, skill contents, runtime settings, model selection and extension
 sources are frozen for each run. Invalid catalogs, missing references, invalid
@@ -257,12 +262,16 @@ intake. Context overrides apply to every model and cannot exceed any selected
 model's catalog capacity; the reserve must be positive and smaller than each
 context. Without a context override, each model uses its own catalog capacity.
 
-Pi detects context pressure; actual compaction is always cancelled. The agent
-returns a tool-free continuation handover, which is published before a successor
-conversation starts **on the same agent instance**. Parent relationships, assignments,
-results, workspace, and run-wide inference accounting survive rollover.
-Provider overflow, empty handovers, cancellation, and failed publication stop
-explicitly rather than silently replaying uncertain work.
+Pi performs native automatic compaction in the **same session and instance**.
+It retains recent context, summarizes older messages, and preserves original
+session records. Goal state and submitted reports remain independently readable
+through `get_goal`. Compaction is not submission or delegation.
+
+Native one-attempt overflow/early-length compact-and-retry recovery is enabled;
+failed attempts remain in raw history even when omitted from future model context.
+General provider retries remain disabled. Compaction failure, cancellation and
+failed publication interrupt explicitly. No interrupted request is automatically
+replayed. Legacy config v2 execution retains its old rollover behavior.
 
 Optional `runtime.json`:
 
@@ -271,14 +280,15 @@ Optional `runtime.json`:
 ```
 
 Zero disables the respective limit. A positive inference budget covers the
-entire tree. A positive prompt deadline covers a prompted phase and its context
-rollovers; waiting for a child does not consume the parent's next phase. There
+entire tree, including native summary calls. A positive prompt deadline covers a
+prompted phase and compaction; waiting for a child does not consume the parent's
+next phase. There
 are no new depth, process, output, CPU, memory, or shell caps. Pi's native tool
 cancellation/timeouts and provider limits remain. Unlimited runs can incur
 unbounded costs.
 
-`complete`, `blocked`, and `paused` goal updates require the caller's final summary.
-Blocked/paused and interrupted runs block new intake until explicit recovery or
+Every goal update requires its report in the tool call, not a subsequent reply.
+Root blocked/paused and interrupted runs block new intake until explicit recovery or
 archiving. There is no automatic replay, queue draining, or resume API.
 
 ```sh
@@ -296,13 +306,16 @@ python3 refinery.py test check
 ```
 
 Docker checks include TypeScript, Node and Python contracts, native Pi tools,
-nested delegation, root selection, historical plan readability, context rollover, cancellation,
-run-wide budgets, persistence failures, frozen config, and independently
+nested delegation, scoped report submission, root selection, historical plan
+readability, native compaction, legacy context rollover, cancellation, run-wide
+budgets, persistence failures, frozen config, and independently
 reconstructed Git checkpoints. Chromium checks cover submission, snapshot request history, error states,
 keyboard/mobile behavior, bounded indexed timelines, explicit optional refresh,
 source-integrity checks, a 6,000-response/3,000-tool-result performance fixture, and sandboxed Pi
 exports. Manual views never poll. Checks use disposable storage under `/tmp`, with
-scripted configuration in `tests/fixtures/config/`.
+scripted configuration in `tests/fixtures/config/`. See the
+[scoped-goal validation record](docs/scoped-goals-validation.md) for tested
+invariants and the remaining live-provider/model-quality checks.
 
 `/` contains the branded request form and newest-first saved request history:
 original prompt, status, timestamps, model/root agent, phase and result summary.
@@ -321,7 +334,8 @@ not the complete transcript or unopened payloads. Previous/Next links use pinned
 keyset cursors. Native GET filters retain level, literal full-text substring
 search, page size, chronological/reverse order and the tool-error override in the
 URL. Levels are cumulative: Workflow, Conversation (default), Activity, and
-Details. Tool failures belong to Activity (3). **Always Show Tool Errors** is on
+Details. Submitted goal reports are readable Workflow-level cards, rather than
+collapsed tool JSON. Tool failures belong to Activity (3). **Always Show Tool Errors** is on
 by default and also exposes them at lower levels; switching it off restores
 strict tool tiers, without hiding non-tool failures. The toggle applies immediately
 and still respects search. Mixed messages keep their source block indexes.
@@ -330,7 +344,7 @@ text even when a match is outside the preview, but excludes opaque signatures,
 image data and redacted reasoning. Search never accepts SQL.
 
 Numbered sticky sections preserve agent ownership, ancestry, resumption and
-context rollover in journal causal order. The roster highlights the section being
+historical context rollover in journal causal order. The roster highlights the section being
 read, not worker liveness. Stable group/item links seek directly to the relevant
 page without loading intervening history. Tool calls/results retain exact
 session/branch-scoped links and stable T01/T02 references. Applying filters/order

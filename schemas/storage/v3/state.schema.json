@@ -28,10 +28,11 @@
             "id": {"$ref": "legacy#/$defs/id"}, "provider": {"enum": ["openrouter", "faux"]},
             "modelId": {"$ref": "legacy#/$defs/text"},
             "contextWindow": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
-            "compactionReserveTokens": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+            "compactionReserveTokens": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+            "maxOutputTokens": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
           }
         }},
-        "sdkVersion": {"const": "1.4.0"}, "toolCatalogVersion": {"enum": ["refainery-tools-v8", "refainery-tools-v9", "refainery-tools-v10", "refainery-tools-v11", "refainery-tools-v12", "refainery-tools-v13"]}
+        "sdkVersion": {"const": "1.4.0"}, "toolCatalogVersion": {"enum": ["refainery-tools-v8", "refainery-tools-v9", "refainery-tools-v10", "refainery-tools-v11", "refainery-tools-v12", "refainery-tools-v13", "refainery-tools-v14"]}
       }
     },
     "goal": {"$ref": "legacy#/properties/goal"},
@@ -44,7 +45,7 @@
       "properties": {"kind": {"const": "assign"}, "parentId": {"$ref": "legacy#/$defs/id"}, "childId": {"$ref": "legacy#/$defs/id"}}
     }, {
       "type": "object", "additionalProperties": false, "required": ["kind", "outcome"],
-      "properties": {"kind": {"const": "finish"}, "outcome": {"enum": ["complete", "blocked", "paused"]}}
+      "properties": {"kind": {"const": "finish"}, "outcome": {"enum": ["complete", "blocked", "paused"]}, "report": {"$ref": "legacy#/$defs/markdown"}}
     }]},
     "failure": {"type": ["string", "null"]}, "resultSummary": {"type": ["string", "null"]}
   },
@@ -58,7 +59,7 @@
         "transcript": {"$ref": "legacy#/$defs/transcript"},
         "startedAt": {"$ref": "legacy#/$defs/time"},
         "endedAt": {"anyOf": [{"$ref": "legacy#/$defs/time"}, {"type": "null"}]},
-        "stopReason": {"enum": [null, "context-limit", "final-response", "interrupted", "goal-finalized"]},
+        "stopReason": {"enum": [null, "context-limit", "final-response", "interrupted", "goal-finalized", "goal-submitted"]},
         "handover": {"$ref": "#/$defs/nullableDocument"}
       }
     },
@@ -76,6 +77,7 @@
         "sessions": {"type": "array", "items": {"$ref": "#/$defs/session"}},
         "plan": {"$ref": "#/$defs/nullableDocument"}, "parentPlan": {"$ref": "#/$defs/nullableDocument"},
         "result": {"$ref": "#/$defs/nullableDocument"},
+        "outcome": {"enum": [null, "complete", "blocked", "paused"]},
         "plans": {"type": "array", "uniqueItems": true, "items": {"$ref": "legacy#/$defs/markdown"}}
       }
     }

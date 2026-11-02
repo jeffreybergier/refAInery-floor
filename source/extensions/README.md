@@ -59,21 +59,21 @@ unverified; the deterministic first milestone deliberately avoids web calls.
 
 ## Workflow tools
 
-`workflow.ts` exports `createWorkflowExtension(Type, availableTools, host, allowedAgents)`.
+`workflow.ts` exports `createWorkflowExtension(Type, availableTools, host, allowedAgents, scopedGoals = true)`.
 The backend injects TypeBox from its pinned Pi SDK and a caller-bound persistence
 callback. This avoids runtime module resolution from the separate config repo.
 
-- `get_goal({})` reads the immutable objective and current status when granted.
-- `get_task({})` returns only `{task}` for the current assignment.
+- `get_goal({childOffset?, childLimit?})` reads the caller's assigned objective,
+  status, original request, destination and exact direct-child results. Results
+  are newest first, default page size 10, maximum 50. Reads do not consume them.
 - `agent_type_list({})` lists `{id, name}` for the caller's frozen allowed agents.
-- `context_get({})` reads the request's latest successful model final-response
-  text, or null before any response. Reads do not consume it. Synthetic assistant
-  messages, text with tool calls, failed/truncated responses and failed publication
-  do not update the cache. The native transcript remains the durable history.
-- `update_goal({status})` accepts `complete`, `blocked`, or `paused` from any
-  granted instance at any depth. After persistence it allows the caller's final
-  customer response, not further tools. Suspended ancestors stop without
-  fabricated completion. This is not an independent correctness check.
+- `update_goal({status, report})` accepts `complete`, `blocked`, or `paused` and a
+  required nonblank report. It submits only the caller's assignment and terminates
+  immediately. Children return to their parents; only the root closes the request.
+  There is no subsequent final-answer inference. Reports are not independent
+  correctness checks; paused is intended only at the user's explicit request.
+- `get_task` and `context_get` are retired. Mandatory `spawnFinished` event data
+  carries the exact submitted child result without a getter injection.
 - `spawn_agent` saves the next task and yields. Catalog agents use only `agent`,
   `title` (1–128 characters), and `task`. Models belong to agent definitions;
   `allowedAgents` limits delegation choices. The result is `{agentID, title}`,
@@ -81,21 +81,22 @@ callback. This avoids runtime module resolution from the separate config repo.
   signaling is unchanged. Retired personality/model/assignment/rationale
   arguments are rejected; there is no two-role execution path.
 
-Inherited catalog execution uses `refainery-tools-v13`. V2 JSON catalogs retain
-`refainery-tools-v11`; old personality runs are read-only history. Configured lifecycle injections use
+Inherited catalog execution uses `refainery-tools-v14`. V2 JSON catalogs pass
+`scopedGoals = false` and retain `refainery-tools-v11`; saved older runs are history.
+Configured lifecycle injections use
 the same tool schemas/executors with `{}`, independently of model permissions;
 see `schemas/config/v3/README.md`.
 `update_plan` is removed, including its active bookkeeping; old records remain readable. `create_goal` is not exposed; intake
-creates the goal. Workers use ordinary final responses, not `finish_task`.
-The harness records their stop reason as `final-response` or `context-limit`.
-No `finish_request` remains. A goal update plus a durable final summary/session
-produces a completed run or a stopped blocked/paused run. Blocked/paused runs
+creates the root goal and delegation creates child goals. All v14 agents submit
+through `update_goal`; sessions end with `goal-submitted` or `interrupted`.
+No `finish_request` remains. A root submission plus durable tool-result/session
+publication produces a completed run or a stopped blocked/paused run. Such runs
 retain phase `waiting-for-user` and block fresh intake until recovery/archive.
 There is no automatic resume or user-answer ingestion. Old calls are rejected
 for new execution, but saved historical runs remain readable.
 
-All workflow tools execute sequentially. `spawn_agent` alone returns Pi's termination
-flag, after the backend acknowledges durable state. Delegation and goal updates
+All workflow tools execute sequentially. `spawn_agent` and v14 `update_goal`
+return Pi's termination flag after the backend acknowledges durable state. Delegation and goal updates
 cannot share a batch with another tool. Errors become failed tool results, never
 fabricated success. Default file loading registers no tools. Permission checks,
 mutation idempotency, sequential scheduling and publication remain backend-owned.
@@ -105,8 +106,8 @@ The startup goal exchange uses the same goal-read handler but is harness-seeded
 assistant/tool history, visibly marked as such, not an extra inference.
 
 The web factory also accepts an optional `enabled()` predicate. The adapter uses
-it to suppress provider-native web tools during context handoff and final summary
-so those capabilities cannot bypass an empty local-tool loadout. The faux
+it to suppress provider-native web tools after goal submission (and during legacy
+v2 context handoff/final summary) so those capabilities cannot bypass the loadout. The faux
 transport passes an empty web allowlist and never exercises paid web services.
 
 ## Skill tools

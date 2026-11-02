@@ -2,6 +2,18 @@ import { SettingsManager } from "@earendil-works/pi-coding-agent";
 
 export class ModelConfigurationError extends Error {}
 
+/** Provider-advertised output capacity, not an application output budget.
+ * Unknown capacity stays unknown; do not request the entire context window as
+ * a fabricated completion limit during native summarization.
+ */
+export function resolveOutputLimit(value: unknown, contextWindow: number): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Number.isSafeInteger(value) || (value as number) < 1) {
+    throw new ModelConfigurationError("Invalid provider output capacity");
+  }
+  return Math.min(value as number, contextWindow);
+}
+
 export interface ModelLimits {
   contextWindow?: number;
   compactionReserveTokens?: number;

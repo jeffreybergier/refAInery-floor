@@ -344,12 +344,13 @@ export async function loadRun(store: Store, id: string,
           !identities.some(identity => identity.sessionId === record.sessionId) ||
           [record.provider, record.requestedModel].some(value => typeof value !== "string" || !value) ||
           [record.actualModel, record.actualModelSource, record.providerResponseId, record.registrySnapshotId].some(value => value !== null && typeof value !== "string") ||
+          (record.purpose !== undefined && !["agent", "compaction"].includes(record.purpose)) ||
           !["fresh", "stale", "unavailable"].includes(record.registryFreshness) ||
           (record.revision === 2 && !["stop", "length", "toolUse", "error", "aborted", "deferred"].includes(record.status)) ||
           ![1, 2].includes(record.revision) || record.revision !== (previous ? 2 : 1) || previous?.revision === 2 ||
           typeof record.sessionId !== "string" || typeof record.startedAt !== "string" || !Number.isFinite(Date.parse(record.startedAt)) ||
           (record.revision === 1 ? record.endedAt !== null || record.status !== "started" : !Number.isFinite(Date.parse(record.endedAt ?? ""))) ||
-          (previous && ["schemaVersion", "runId", "sessionId", "personalityId", "agentId", "agentInstanceId", "startedAt", "provider", "requestedModel", "registrySnapshotId", "registryFreshness"].some(key => data[key] !== (previous as unknown as Record<string, unknown>)[key]))) throw new Error("Invalid inference record");
+          (previous && ["schemaVersion", "runId", "sessionId", "personalityId", "agentId", "agentInstanceId", "purpose", "startedAt", "provider", "requestedModel", "registrySnapshotId", "registryFreshness"].some(key => data[key] !== (previous as unknown as Record<string, unknown>)[key]))) throw new Error("Invalid inference record");
       inferences.set(record.id, record);
     } else if (entry.type === "sandbox") {
       if (sandbox !== null || execution !== null) throw new Error("Duplicate execution record");
@@ -368,6 +369,20 @@ export async function loadRun(store: Store, id: string,
     ...(state.orchestrator.sessions ?? []).map(session => session.handover),
     ...state.tasks.flatMap(t => t.attempts.map(a => a.handover))].filter((p): p is string => typeof p === "string"));
   for (const path of referenced) if (!documents.has(path)) throw new Error("Missing accepted document");
+  if (state.schemaVersion === 3 && state.configuration.toolCatalogVersion === "refainery-tools-v14") {
+    for (const agent of state.agents) {
+      const path = agent.result ?? (state.pendingAction?.kind === "finish" &&
+        state.pendingAction.report === `handovers/${agent.id}-${String(agent.sessions.length).padStart(3, "0")}.md`
+          ? state.pendingAction.report : null);
+      if (!path) continue;
+      const receipt = Object.entries(state.receipts).find(([key, receipt]) => receipt.action === "update_goal" &&
+        key.startsWith(`${agent.sessions.at(-1)?.sessionId}:`))?.[1].result as { report?: string } | undefined;
+      if (!receipt || receipt.report !== documents.get(path) ||
+          (agent.parentId === null && agent.result && state.resultSummary !== receipt.report)) {
+        throw new Error("Submitted report differs from its accepted receipt");
+      }
+    }
+  }
   const identities = runSessions(state);
   for (const publication of sessions.values()) {
     if (!identities.some(s => s.sessionId === publication.sessionId && s.sessionPath === publication.path)) throw new Error("Unlinked session publication");

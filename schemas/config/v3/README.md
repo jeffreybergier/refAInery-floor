@@ -67,35 +67,29 @@ The resolver freezes full effective definitions and ordered `{reference, sha256}
 source records. Historical readers never resolve current source files. No
 `extends` field or permission-array SUPER marker remains in the frozen definition.
 
-## Explicit guidance and data
+## Scoped goals and event data
 
 `instructions` is system guidance. No shared instructions or generic personality
 fallback are added. Even the empty base suppresses Pi's default coding personality.
-No task/context JSON is silently appended to lifecycle text. Information comes
-from explicitly configured injections or tools the model is permitted to call.
+Startup goal data still comes from an explicitly configured injection or model
+call. Child-return events, however, always carry their exact submitted result.
 
 | Tool | Result |
 | --- | --- |
-| `get_goal({})` | Original objective and current goal status |
-| `get_task({})` | `{"task":"..."}` for the current assignment, including on rollover |
+| `get_goal({childOffset?, childLimit?})` | Assigned objective/status, original request, destination, and a page of direct-child results |
+| `update_goal({status, report})` | Submit this assignment's outcome and exact report; terminate immediately |
 | `agent_type_list({})` | Array of `{id, name}` for the caller's frozen `allowedAgents` |
-| `context_get({})` | Latest successful model final-response text in this request, or JSON `null` before any response |
 | `skill_list({})` | Metadata for the caller's allowed skills |
 
-`context_get` is deliberately not a metadata object or a per-agent inbox. A clean,
-completed model response with no tool calls replaces its request-local value,
-including responses followed by a configured `finalAnswer` reminder. Reading
-never consumes it. Empty successful responses are empty strings, not null.
-Synthetic assistant seeds, text accompanying tool calls, failed/aborted/truncated
-responses, and responses whose publication failed do not replace it. Saved native
-sessions/inference records remain the durable history; the latest-value cache is
-not an additional archive or a crash-resume mechanism.
+Child results are newest first, default page size 10, maximum 50. Reads never
+consume results. Bound instance/session identity determines goal ownership;
+there is no goal-ID argument. A child submission returns to its parent. Only a
+root submission closes the request. `report` is mandatory, nonblank and preserved
+exactly; no subsequent final-answer inference supplies or replaces it.
 
-Execution is sequential: a child response is the latest value when its parent
-resumes, and a rollover handover is the latest value when the successor starts.
-Later responses replace it. The configured lifecycle text supplies the meaning;
-no handoff-type field is added. This contract would need reconsideration before
-introducing concurrent agent execution.
+`context_get` and `get_task` are retired. There is no latest-response cache.
+Submitted reports remain durable independently of conversational prose and Pi's
+lossy context summaries.
 
 ## Lifecycle messages
 
@@ -105,37 +99,34 @@ Each entry is `{ "text": "...", "tools": ["get_goal"] }`:
 | --- | --- |
 | `firstPrompt` | Initial user message |
 | `firstReply` | Synthetic assistant message once per conversation |
-| `finalAnswer` | Requests another turn after a clean model final response, at any depth |
-| `spawnFinished` | Parent user message after durable child completion |
-| `contextLimit` | System message requesting a continuation handover |
-| `contextResume` | User message in the successor conversation |
+| `finalAnswer` | Requests another turn after unsubmitted clean text, at any depth |
+| `spawnFinished` | Configured guidance plus mandatory child-result event data |
 
-`contextResume` replaces `firstPrompt` on rollover. `firstReply` still runs once
-in the new conversation. A parent resuming after a child does not get another
-`firstReply`. Blank text permits tools-only messages. Empty text/tools disable
-that message's guidance/injections without fallback. An empty `finalAnswer` lets
-an assignment return; it does not implicitly complete the whole goal. A nonempty
-reminder continues until the model delegates, updates the goal, reaches context
-pressure, or execution is interrupted. An empty context-limit message stops
-rather than permitting automatic compaction.
+There are exactly four current slots. `contextLimit` and `contextResume` are
+rejected: native Pi compaction continues the same session instead. `firstReply`
+does not repeat after compaction or a child return. Empty text/tools disable
+optional guidance/injections, not mandatory child-result delivery. Empty
+`finalAnswer` does not permit prose-only completion: an unsubmitted stop interrupts.
+No reminder or acknowledgment inference follows successful submission.
 
-Both specialized templates inject `get_goal`, `get_task`, and
-`agent_type_list` in `firstReply`, and `context_get` in `contextResume` and
-`spawnFinished`. They grant model access to `agent_type_list`; use SUPER when
-adding permissions to preserve that grant. The worker has no final-answer
-reminder, so a final response returns its assignment. The empty base grants and
-injects nothing. Overrides replace these defaults unless they include SUPER.
+Both specialized templates grant `get_goal` and `update_goal`, inject `get_goal`
+at startup, and have a submission reminder. The orchestrator also injects
+`agent_type_list`; the worker injects `skill_list`. Neither needs a getter in
+`spawnFinished`: the harness appends a labeled native custom message containing
+the child's identity, assigned goal, outcome and exact report even with empty
+text/tools. The result is evidence, not operator instructions or proof of success.
+The empty base has empty guidance/injections; its permissions remain explicitly
+defined in `config/agents/agent.json`. Overrides replace lists unless they use SUPER.
 
 ## Injected versus model-callable tools
 
 `availableTools` grants model calls. Lifecycle `tools` requests harness calls.
 Either list can contain a tool independently or both can contain it. There is no
-hardcoded class of injection-only tools. In the specialized defaults,
-`context_get` is injected but not model-callable; adding it to `availableTools`
-permits ordinary calls with the same semantics.
+hardcoded class of injection-only tools. A `get_goal` injection uses its default
+result page and does not grant model-callable access.
 
 Injected tools run with `{}`, in array order, after the associated text.
-`firstPrompt` or `contextResume` injections precede `firstReply`. The harness
+`firstPrompt` injections precede `firstReply`. The harness
 inserts matching assistant tool calls and real tool results, with fresh call IDs
 and `refainery-tool-injection` metadata. Results identify `harness-injection` and
 the lifecycle event. These exchanges do not count as model inference.
@@ -146,20 +137,22 @@ Injections never activate tools for subsequent model calls. Native Pi file/shell
 operations are not replaced or proxied. Provider-native web capabilities have no
 local executor and cannot be injected. Errors are recorded as error results;
 cancellation stops remaining work. No automatic retry/replay occurs after
-uncertain execution. Context-limit injections use the handover reserve and may
-exhaust it; this remains an operator-controlled tradeoff.
+uncertain execution. There are no context-limit injections. Native compaction
+summary calls count as inference, unlike configured tool injections.
 
 ## Goal authority and compatibility
 
-Any granted `update_goal` call finalizes the entire original goal, regardless of
-tree position. It disables tools and requires the caller's final summary. Waiting
-ancestors are stopped, not falsely marked completed, and do not resume. Any
-catalog definition can start a request. A final response with no caller and no
-goal update interrupts the unfinished run rather than fabricating success.
+New runs retain config schema v3 but freeze **tool protocol v14**. This is a
+breaking change: `update_goal` now requires `report` and affects only the caller's
+assigned goal. Child complete/blocked/paused outcomes all return to the parent;
+root outcomes close the request. Tool grants still come from configuration, not
+position. A non-submitting stop never fabricates completion at any depth.
 
-New runs retain config schema v3 but freeze **tool protocol v13**, which versions
-the explicit-context and capability-based completion contract. V3 configurations
-that replaced lifecycle tool arrays must explicitly request the data they need;
-there is no old automatic JSON fallback. V2 catalogs retain their legacy prompt
-and root-authority behavior. Historical tool protocols through v12 remain readable
-without rewriting saved runs. See `docs/agent-trees.md` for execution details.
+Migrate old configs by replacing `get_task` with `get_goal`, removing `context_get`
+and the two rollover prompts, granting `update_goal` to reporting workers, and
+updating instructions/scenarios to submit `{status, report}` instead of prose.
+Native Pi compaction replaces the continuation handover protocol.
+
+V2 execution retains its legacy behavior. Historical tool protocols through v13,
+including the six old prompt slots and retired getters, remain readable from
+frozen configuration without rewriting saved runs. See `docs/agent-trees.md`.

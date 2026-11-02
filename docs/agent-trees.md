@@ -1,198 +1,185 @@
-# Config-defined agents and sequential delegation
+# Config-defined agents and scoped goals
 
-## Definitions are configuration; instances are execution
+Current inherited catalogs use config schema v3 and **tool protocol v14**.
+Every instance owns one assigned goal. The user supplies the root goal; a parent
+supplies a child's goal through `spawn_agent`. Definitions such as orchestrator,
+implementer and tester are configuration, not runtime roles.
 
-Current catalogs use [config v3](../schemas/config/v3/README.md). The catalog
-selects a default root and lists concrete definitions. IDs do not imply roles.
-Extra files can be inheritance parents but are not automatically runnable agents.
+## Goal API
 
-`config/agents/agent.json` is the empty base in the application repository.
-`orchestrator.json` and `worker.json` extend it with reusable guidance. Environment
-files extend `builtin:orchestrator`, `builtin:worker`, or `config:<id>` explicitly.
-Single inheritance resolves before validation/intake. Omitted fields inherit;
-strings and arrays replace (including empty values). `{{ SUPER }}` inserts the
-resolved parent's same field, inline in text or as a standalone array element.
-Permission lists deduplicate overlaps; lifecycle tools preserve duplicates and
-order. Message `text` and `tools` compose independently. Identity/name are local,
-not inherited. Cycles and missing
-parents fail preflight. Resolved definitions and ordered source hashes are frozen.
+`get_goal({childOffset?, childLimit?})` returns a stable, caller-scoped object:
 
-Concrete definitions have a name and resolved tools, delegation IDs, skills,
-optional model, instructions and lifecycle messages. `spawn_agent` requires a
-nonempty `allowedAgents`; targets must be listed in the catalog. Recursive
-execution definitions are allowed even though inheritance cycles are forbidden.
-`model` inherits from the parent or ultimately `model.json`.
+```json
+{
+  "instanceId": "agent-002",
+  "parentId": "agent-001",
+  "objective": "Verify the login implementation",
+  "status": "active",
+  "originalRequest": "Build an application with authentication",
+  "completionDestination": "parent",
+  "childResults": [],
+  "totalChildResults": 0,
+  "nextChildOffset": null
+}
+```
 
-No shared personality, skill instructions, role prose or task/context JSON is
-silently appended for v3, even when instructions are empty. SUPER resolves only
-at config load. The working-directory marker in instructions remains supported.
-Task data is delivered through explicit tools/injections. Environment guidance
-belongs in explicit configuration or skills.
+The root's objective is the original request and its destination is `user`.
+Results include only the caller's directly owned, completed children, newest
+first. Each contains child identity, definition, title, objective, outcome and
+exact submitted report. The default page is 10 results, with an explicit limit
+of 1–50 and a nonnegative offset. Reads never consume results. No caller-supplied
+agent ID or goal ID can change ownership. `get_task` and `context_get` are retired.
 
-Each lifecycle message is `{ "text": "...", "tools": ["get_goal"] }`:
+`update_goal({status, report})` submits the outcome of **this instance's goal**:
 
-- `firstPrompt`: initial user guidance.
-- `firstReply`: optional synthetic assistant history, once per conversation, not inference.
-- `finalAnswer`: requests another turn after a clean final response, at any depth.
-- `spawnFinished`: parent review guidance after a child finishes.
-- `contextLimit`: system guidance requesting a handover with model tools disabled.
-- `contextResume`: user guidance replacing `firstPrompt` in a successor conversation.
+- `complete`: the assigned work is achieved and verified.
+- `blocked`: the agent cannot proceed; its report explains why and what remains.
+- `paused`: guidance permits this only at the user's explicit request.
 
-`firstReply` runs again in a successor but not on a child's return. A configured
-`finalAnswer` keeps requesting work until delegation, goal update, context pressure
-or interruption. Empty reminders let assignments return; they do not finalize
-the goal. The worker template deliberately has an empty reminder.
+`report` is required, nonblank text. It is preserved exactly, including whitespace
+and literal template markers. Successful submission terminates the model turn;
+there is no subsequent acknowledgment or final-answer inference. Reports are
+agent-supplied evidence, not independently verified success.
 
-Empty text does not disable configured tools. Empty text and tools together disable
-that message's guidance/injections; no fallback is substituted. A goal still
-cannot complete without an explicit goal update. A missing context-limit message
-stops explicitly rather than silently compacting. Provider errors, truncations
-and aborts are not retried as empty responses.
+A child submission returns to its immediate parent, for all three outcomes. A
+blocked child does not block the whole request; its parent can try another
+approach. Only the root's submission closes the request as completed, blocked,
+or paused. An agent selected as root follows the same API regardless of its
+configured name. Every agent expected to submit needs an explicit or inherited
+`update_goal` grant. Root position does not itself grant tools.
 
-Configured tools execute with `{}` in array order and produce paired synthetic
-assistant calls and actual results. Boot and intake check that an executable tool
-exists and its real schema accepts `{}`. There is no separate approval list,
-agent-permission check or lifecycle restriction; duplicates execute repeatedly.
-These host calls never activate the tool for the model. Errors become real error
-results, not invented successes. Pi's native executors are used directly.
-Injection metadata records the event/call ID, and exchanges are persisted before
-inference. An uncertain interrupted run is never automatically replayed.
-Context-limit injections consume handover reserve; large results can cause overflow.
+A plain assistant response never completes an assignment. If the configured
+`finalAnswer` reminder is empty and an agent returns without submission, the
+unfinished run interrupts. Nonempty reminders can request more turns. Their
+text cannot replace a previously accepted report because accepted submission
+ends the assignment immediately.
 
-Model selection belongs to definitions, not tool calls. `allowedAgents` controls
-which model-backed definitions a caller can spawn. Every configured model is
-validated for catalog availability, tool support and context capacity before
-intake, and its resolved limits are frozen. `model.json` context/reserve overrides
-apply to every selected model; without a context override each model uses its
-own catalog capacity. Root selection, nested calls, parent resumption and context
-rollover all retain the selected definition's model. Inference records identify
-the actual requested model per call.
+## Delegation and automatic result delivery
 
-## Request root
+`spawn_agent` accepts exactly `agent`, `title` (nonblank, up to 128 Unicode code
+points), and `task` (the complete child objective). The immediate tool result is
+`{agentID, title}`. Model selection belongs to the definition, not the call.
 
-Selection precedence is CLI `--root-agent`, scenario `rootAgent`, catalog default.
-The chosen definition must exist; this is checked before intake. Goal-update
-permission may instead be granted to a delegated agent. The resolved ID is stored in `request.rootAgent`. The default remains in
-the frozen config independently of that request override.
+Every spawn creates a new instance with one immutable parent. Execution is
+iterative, sequential and depth-first: a parent waits while its child and any
+descendants run. Recursive definitions are supported without a depth cap.
+All instances share the request workspace; conversation boundaries are not
+filesystem/process isolation.
 
-A root is only a scheduling position. Tool grants do not depend on tree depth.
-The backend checks the active instance/session and its configured permissions,
-not whether it is the initial caller. V2 execution retains its legacy root rules.
+After a child's report and final session are durable, its parent's existing
+session resumes. The harness delivers:
 
-Both v3 specializations explicitly inject `get_goal`, `get_task`, and
-`agent_type_list` through `firstReply.tools`. These return the original goal,
-`{task}` for the current assignment, and the frozen allowed agent IDs/names.
-They grant model access to `agent_type_list`; explicit permission overrides must
-include SUPER or that tool name to retain it.
+1. Configured `spawnFinished.text` guidance.
+2. A native custom message, `refainery-child-result`, containing the exact
+   submitted child result, labeled as agent-supplied evidence rather than
+   operator instructions.
+3. Optional `spawnFinished.tools` injections.
 
-`context_get` returns only the latest successful model final-response text for
-this request, or null before any response. It updates after the model response
-and inference record are durable, including text followed by a final-answer
-reminder. Synthetic assistant history, text with tool calls, provider failures,
-truncation, cancellation and failed publication do not overwrite it. Reads do not
-consume it. Built-in templates inject it at `spawnFinished` and `contextResume`.
-Those configured texts explain the meaning; there is no extra handoff-type field.
-The same getter can be model-callable if configured. The value is request-local,
-not an independent per-agent mailbox; depth-first execution ensures the intended
-response is latest at these continuation boundaries. Old messages remain in
-native history, not in a growing context snapshot.
+This event data is mandatory even if both configured fields are empty. It is
+not fetched from a request-wide latest-response slot. The UI's submitted-report
+card, persisted document, and parent event all use the same accepted text.
+`get_goal` can retrieve these exact results again after compaction.
 
-## Tree and scheduler
+## Configurable lifecycle
 
-Every spawn creates a new `AgentInstance` with an immutable instance ID,
-definition ID, parent ID, title and assignment.
-The stored tree cannot contain cycles: a parent always predates its child.
-Recursive *definitions* are not cyclic *instances*.
+There are four current prompt slots, each `{ "text": "...", "tools": [] }`:
 
-There is one active branch. Parents wait while children run, and only the deepest
-active instance is prompted. This is an iterative depth-first scheduler, not
-recursive JavaScript execution or parallel agents. There is no arbitrary depth
-limit. Delegation loops can still consume unlimited inference when runtime
-budgets are disabled; configuration and instructions should avoid pointless work.
+| Prompt | Meaning |
+| --- | --- |
+| `firstPrompt` | Initial user guidance |
+| `firstReply` | Synthetic assistant history and optional tools, once per session |
+| `finalAnswer` | Reminder after an unsubmitted, clean text response |
+| `spawnFinished` | Parent review guidance accompanying mandatory child-result data |
 
-`spawn_agent` takes exactly `agent`, `title` (nonblank, at most 128 Unicode
-characters), and `task` (nonblank full instructions). It has no model override or
-separate rationale. The backend stores `task` as the instance's `assignment` to
-preserve the existing storage/context representation. The immediate result is
-`{agentID, title}`: the new instance ID and the exact supplied title. The child's
-final response arrives later; internal handoff signaling is not part of this payload.
+`firstReply` does not repeat after a child returns or after compaction.
+`contextLimit` and `contextResume` are retired and rejected in new configuration.
+The worker and orchestrator templates both inject `get_goal` at startup and
+both remind the model to submit an outcome and full report. The empty base stays
+empty: it does not silently seed a goal or supply reminder prose. Automatic
+child-return data is the explicit exception to configuration-only data injection.
 
-A successful `spawn_agent` call yields to the harness. Its intent and parent
-session are durable before child dispatch. After the child returns a nonempty
-final response, its result and native session are published before its immediate
-parent resumes. The parent reviews that evidence and may continue, delegate
-again, or finish its own assignment. Workspace files and processes remain shared.
+Injected tools execute with `{}` in order, independently of model tool grants.
+Their actual schemas must accept `{}`. Synthetic calls and real results are
+persisted and do not count as model inference. Errors remain error results.
+See [inheritance and injection rules](../schemas/config/v3/README.md).
 
-Configured startup getters supply the goal and delegated assignment; configured
-continuation getters supply child results or handovers. No descendant
-conversation is implicitly copied. There is no `update_plan` tool, plan revision history, or inherited
-parent-plan field. Continuation handovers and task/result context preserve progress.
+## Native Pi compaction
 
-Any granted `update_goal` call changes the entire request goal (`complete`,
-`blocked`, `paused`), then requires the caller's final summary with tools disabled.
-Waiting ancestors do not resume: their assignments become `stopped`, with
-`goal-finalized` session endings and no fabricated results. Ordinary child final
-responses complete only their assignments. If the initial assignment returns
-without updating the goal, execution interrupts rather than claiming success.
+V14 uses Pi 1.4.0's automatic compaction in the same native session. Pi summarizes
+older context, retains its recent tail, appends a compaction entry, and rebuilds
+model context. Original session records remain stored. There is no application
+continuation report, new session, new assignment, or goal-status update.
 
-## Sessions are not child instances
+The model window, compaction reserve, and available provider-advertised output
+capacity are validated and frozen per selected model. Pi's default retained-tail
+setting is used. Native summary requests may use a verified output capacity;
+unknown capacity retains the existing provider-managed output policy rather
+than requesting a fabricated context-sized completion budget. Ordinary agent
+calls remain provider-managed/uncapped. Compaction is lossy context
+maintenance, not an authoritative result; goal records and submitted reports
+remain independently retrievable through `get_goal`.
 
-An instance owns an ordered list of native Pi conversations. At context pressure,
-Pi's compaction hook is cancelled and tools are disabled. A clean continuation
-handover is persisted with `context-limit`; only then may the harness open the
-next conversation for the **same** instance. Original objective, assignment, parent,
-completed children, and accounting are preserved in workflow state. The latest
-handover is supplied only through configured `context_get` injection. Fresh
-startup getters can re-supply the immutable task and goal independently of the
-lossy handover. This is compaction via conversation rollover, not a new assignment.
+Summary calls, including split summaries, use the same run-wide inference budget
+and journal as ordinary calls, with `purpose: "compaction"`. Their usage is also
+stored in Pi's native compaction record. A phase's deadline includes compaction;
+cancellation aborts Pi's full operation, including an active summary request.
 
-The run-wide inference budget does not reset for a child or rollover. A configured
-phase deadline spans rollover setup and prompting. After a child returns, its
-parent starts a new prompted phase. There are no new application shell deadlines.
+Native threshold compaction and Pi's one-attempt overflow/early-length recovery
+are enabled. Recovery can omit an attempt from future model context while keeping
+it in the raw transcript. This is not replay of a saved interrupted request.
+General provider retries remain disabled. Compaction failure interrupts rather
+than inventing a report. A successful terminal tool suppresses post-run compaction:
+no model inference follows report submission or delegation. A suspended parent
+reenables compaction when it resumes.
 
-## Authorization and durability
+## Durability and failure behavior
 
-Tool schemas expose only allowed delegation IDs. Backend checks use the bound
-instance/session identity, never a caller-supplied parent ID. They validate the
-active instance, current conversation, frozen tool grants and allowed target. Receipts keyed by session/tool-call ID prevent a
-repeated delegation call from creating duplicate instances; changed arguments
-under the same ID are rejected.
+Tool schemas and backend checks enforce caller/session identity, frozen grants,
+allowed child definitions and exclusive terminal calls. Receipts keyed by
+session/tool-call ID make repeated identical submissions/delegations idempotent;
+changed arguments under the same ID are rejected.
 
-Capabilities govern application workflow, **not filesystem security**. Native
-shell access in the trusted container is intentionally unrestricted by these
-allowlists. No separate agent sandbox is introduced.
+Submission first journals the exact report and a checkpointed finish intent.
+Only after Pi's tool-result/session publication can the scheduler settle it and
+resume the parent or close the request. A failed publication cannot silently
+turn an uncertain intent into completed work. Readers verify that report
+references agree with the accepted tool receipt and root summary.
 
-Provider failures, cancellation, missing final responses and exhausted budgets
-interrupt the tree. Waiting ancestors are marked interrupted, not completed.
-There is no synthesized success, automatic retry, or automatic replay. A child
-reporting an ordinary blocker can still return a final handover for its parent
-to assess; a transport/persistence failure is an interruption, not such a report.
-Persistence/publication failures poison dispatch and retain recovery locks when
-state is uncertain. Blocked/paused requests require explicit recovery/archive;
-a live context rollover is not a crash-resume feature.
+Instance execution status `completed` means the invocation returned; its separate
+`outcome` says `complete`, `blocked`, or `paused`. Current sessions end with
+`goal-submitted` or `interrupted`. Failure/cancellation interrupts unfinished
+agents and their waiting ancestors; previously completed children remain intact.
+Persistence errors poison dispatch and retain recovery locks when necessary.
+No automatic replay, crash resume, or user-answer ingestion is provided.
+Root blocked/paused requests and interrupted runs require explicit recovery/archive.
 
-## Code map and compatibility
+## Compatibility and migration
 
-- `source/backend/agent-config.ts`: catalog validation and frozen definitions.
-- `config/agents/*.json`: inherited built-in guidance.
-- `source/backend/lifecycle-tools.ts`: real tool definitions and injection validation.
-- `source/backend/agent-prompts.ts`: task-data/workspace helpers, tool-boundary
-  protocol and v2 catalog instance-position protocol.
-- `source/backend/agent-workflow.ts`: tree state, identity, actions and persistence.
-- `source/backend/agent-validation.ts`: tree/session/checkpoint invariants.
-- `source/backend/agent-runner.ts`: iterative sequential scheduling.
-- `source/backend/pi.ts`: shared native Pi integration, with an instance binding.
-- `source/extensions/workflow.ts`: schemas and Pi-facing workflow tools.
+V14 is a breaking tool-contract change, while config/storage schema numbers stay
+v3. Update authored configuration and scripts:
 
-Config v3 execution uses tool protocol v13 and storage v3. The protocol version
-records the switch to explicit context and capability-based goal finalization;
-existing v3 overrides must explicitly configure desired data injections.
-Historical v8–v12 checkpoints remain readable, including plans and retired tool grants. Readers
-use frozen definitions, never today's inheritance sources. No run migration is
-required. Both v2 and v3 JSON catalogs execute through the generic tree runtime.
-V2's shared guidance is data in `config/catalog-v2.json`; v3 does not append it.
-The v1 personality loader, implicit default roles and two-role runner are removed.
-Boot and intake require `agents.json`. Historical two-role storage remains
-readable without loading agent defaults or executing frozen code.
+- Replace `get_task` injections with `get_goal`.
+- Remove `context_get`; child events carry their own results.
+- Remove `contextLimit` and `contextResume`.
+- Grant `update_goal` to every reporting agent and supply `report` in each call.
+- Replace prose-only worker completion with explicit submission.
+- Remove any instruction allowing a child to finalize the entire original request.
 
-Root selection is exposed in the CLI. Web submissions use the catalog default.
+Single inheritance, SUPER composition, frozen sources, allowed skills and model
+selection are unchanged. Root selection remains CLI override, offline scenario
+override, then catalog default.
+
+Historical v8–v13 checkpoints, old getter grants, six-slot prompts, plans,
+`final-response`, `context-limit` and `goal-finalized` endings remain readable.
+Readers use frozen definitions, never today's authoring defaults. No saved-run
+migration is performed. Config v2 execution retains its legacy root authority,
+plain-response completion and rollover path for compatibility tests.
+
+## Code map
+
+- `agent-config.ts`, `lifecycle-tools.ts`: configuration and injections.
+- `agent-workflow.ts`, `agent-validation.ts`: scoped goals and durable invariants.
+- `agent-runner.ts`: sequential scheduling and mandatory child-result events.
+- `pi.ts`: native tools, compaction, inference accounting and reminders.
+- `source/extensions/workflow.ts`: model-facing tool contracts.
+- `timeline-record.ts`, `timeline-summary.ts`: prominent submitted-report cards.

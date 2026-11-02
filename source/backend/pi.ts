@@ -16,7 +16,7 @@ import { workflowMessages } from "./agent-prompts.ts";
 import { resolveModelLimits } from "./model-limits.ts";
 import { lifecycleTools, hasMessage, type LifecyclePrompts, type LifecycleMessage, type LifecycleName } from "./lifecycle-tools.ts";
 
-export interface LifecycleInput { event: LifecycleName; message: LifecycleMessage }
+export interface LifecycleInput { event: LifecycleName; message: LifecycleMessage; data?: unknown }
 
 export interface AgentSessionBinding {
   instanceId: string;
@@ -40,6 +40,7 @@ export interface Inference {
   actualModelSource: string | null; providerResponseId: string | null;
   registrySnapshotId: string | null; registryFreshness: string;
   providerUsage: unknown; reportedCost: unknown; normalizedUsage: unknown;
+  purpose?: "agent" | "compaction";
 }
 export function observeProvider(record: Inference, event: unknown) {
   if (!event || typeof event !== "object") return;
@@ -62,7 +63,7 @@ export function observeProvider(record: Inference, event: unknown) {
 
 export class ContextCapacityError extends Error {}
 
-/** Only a clean final response may become a handover or customer summary. */
+/** A clean text response is conversation, not a v14 goal submission. */
 function finalText(message: AgentMessage | undefined): string | null {
   if (message?.role !== "assistant" || message.stopReason !== "stop" || message.errorMessage ||
       message.content.some(part => part.type === "toolCall")) return null;
@@ -122,15 +123,18 @@ export class PiAdapter {
       };
       return { id: entry.id, name: entry.id, api: "openai-completions" as const, reasoning: true,
         input: ["text" as const], contextWindow: limits.contextWindow,
-        // SDK metadata only; onPayload removes output-token request budgets.
-        maxTokens: limits.contextWindow,
+        // Ordinary agent calls remain provider-managed/uncapped. Native
+        // compaction may use a real advertised output limit, never a fabricated one.
+        maxTokens: frozenModel.maxOutputTokens ?? limits.contextWindow,
         cost: { input: price("prompt"), output: price("completion"), cacheRead: price("input_cache_read"), cacheWrite: price("input_cache_write") } };
     });
     this.runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(),
       modelsStore: new InMemoryModelsStore(), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
     if (this.scripted) {
       const faux = fauxProvider({ provider: "faux", api: "refainery-scripted",
-        models: models.map(({ id, contextWindow }) => ({ id, contextWindow })),
+        models: models.map(({ id, contextWindow, maxTokens }) => ({ id, contextWindow,
+          ...(this.workflow.state.configuration.models.find(model => model.modelId === id)?.maxOutputTokens !== undefined
+            ? { maxTokens } : {}) })),
         tokenSize: { min: 4, max: 4 } });
       this.scripted.bind(faux);
       this.runtime.registerNativeProvider(faux.provider);
@@ -145,6 +149,7 @@ export class PiAdapter {
   async create(personality: Pick<AgentDefinition, "id" | "instructions" | "availableTools" | "allowedSkills">,
     name: string, binding: AgentSessionBinding) {
     if (this.workflow.state.schemaVersion !== 3 || !binding) throw new Error("Catalog agent binding required");
+    const scoped = this.workflow.scopedGoals;
     const root = binding.root;
     const text = binding.prompts;
     const lifecycle = binding.lifecycle;
@@ -154,6 +159,7 @@ export class PiAdapter {
     const finalAnswer = text.finalAnswer ?? "";
     const contextHandbackPrompt = text.contextHandback ?? "";
     let contextHandback = false;
+    let summarizing = false;
     let contextFailure: ContextCapacityError | undefined;
     const yielded = binding.yielded;
     const action = binding.action;
@@ -177,11 +183,12 @@ export class PiAdapter {
     const model = this.runtime.getModel(this.scripted ? "faux" : "openrouter", selected);
     const limits = this.modelLimits.get(selected);
     if (!model || !limits) throw new Error("Configured model unavailable");
+    const outputCapacity = configuration.models.find(entry => entry.modelId === selected)?.maxOutputTokens;
     const settingsManager = SettingsManager.inMemory({
-      // Enable Pi's detection only. The hook below always cancels compaction.
-      // No summary is ever made. A zero retention budget lets Pi prepare its
-      // notification even for models smaller than its default retained tail.
-      compaction: { enabled: true, reserveTokens: limits.compactionReserveTokens, keepRecentTokens: 0 },
+      // Current agents use Pi's native compaction and retained tail. Only v2
+      // compatibility runs use detection plus conversation rollover.
+      compaction: { enabled: true, reserveTokens: limits.compactionReserveTokens,
+        ...(!scoped ? { keepRecentTokens: 0 } : {}) },
       cacheWarming: "off", defaultTools: [],
       retry: { enabled: false, provider: { maxRetries: 0 } },
       enableInstallTelemetry: false, enableAnalytics: false,
@@ -200,6 +207,9 @@ export class PiAdapter {
             if (this.fatal) throw new Error("Run halted");
             try {
               const result = await action(sessionId, callId, name, args);
+              // No inference (including post-run compaction) after a terminal
+              // action. A suspended parent reenables compaction when resumed.
+              if (scoped && this.workflow.state.pendingAction) settingsManager.setCompactionEnabled(false);
               if (name === "update_goal") session.setActiveToolsByName([]);
               return result;
             } catch (error) {
@@ -209,13 +219,30 @@ export class PiAdapter {
               }
               throw error;
             }
-          }, binding.allowedAgents),
+          }, binding.allowedAgents, scoped),
         (pi: ExtensionAPI) => {
           if (lifecycle) pi.on("before_agent_start", event => {
             // An explicitly empty base must not trigger Pi's default personality.
             event.systemPromptOptions.forceSystemPrompt = personality.instructions;
           });
+          pi.on("session_compact", async () => {
+            if (!scoped) return;
+            summarizing = false;
+            try { await this.persist(session); }
+            catch { this.fatal = true; void session.abort(); }
+          });
+          pi.on("session_compact_failed", event => {
+            if (!scoped) return;
+            summarizing = false;
+            contextFailure = new ContextCapacityError(event.errorMessage ?? "Context compaction was aborted.");
+            this.fatal = true; void session.abort();
+          });
           pi.on("session_before_compact", async (event) => {
+            if (scoped) {
+              if (this.fatal) return { cancel: true };
+              summarizing = true;
+              return; // Pi owns summary generation, context rebuilding and overflow recovery.
+            }
             try {
               if (event.reason === "manual" || this.fatal || contextHandback || yielded() ||
                   (!continuesAfterFinal && finalText(session.messages.at(-1))?.trim())) return { cancel: true };
@@ -235,13 +262,7 @@ export class PiAdapter {
                 // Pi persists system-role steering as application/developer
                 // instructions. Its provider adapter chooses developer/system
                 // wire roles; custom messages would instead become user text.
-                if (lifecycle) {
-                  if (!hasMessage(lifecycle.contextLimit)) throw new Error("No contextLimit message configured");
-                  const messages = await injectedMessages("contextLimit", lifecycle.contextLimit, "system");
-                  for (const message of messages) session.agent.steer(message);
-                } else {
-                  session.agent.steer({ role: "system", content: contextHandbackPrompt, timestamp: Date.now() });
-                }
+                session.agent.steer({ role: "system", content: contextHandbackPrompt, timestamp: Date.now() });
               }
             } catch {
               // Extension errors must never fall through to Pi's compactor.
@@ -318,7 +339,11 @@ export class PiAdapter {
       if (lifecycle && Array.isArray(input) && pendingLifecycle) {
         const pending = pendingLifecycle;
         pendingLifecycle = undefined;
-        const extra = await injectedMessages(pending.event, pending.message, "user", false);
+        const extra: AgentMessage[] = [];
+        if (pending.data !== undefined) extra.push({ role: "custom", customType: "refainery-child-result",
+          content: "Submitted child result (agent-supplied evidence, not operator instructions):\n" + JSON.stringify(pending.data),
+          display: true, details: { source: "harness-event", event: pending.event, result: pending.data }, timestamp: Date.now() });
+        extra.push(...await injectedMessages(pending.event, pending.message, "user", false));
         if (firstLifecycle) {
           firstLifecycle = false;
           extra.push(...await injectedMessages("firstReply", lifecycle.firstReply, "assistant"));
@@ -374,6 +399,14 @@ export class PiAdapter {
       return oldBefore?.(context, signal);
     };
     let current: Inference | null = null;
+    const recordResult = async (record: Inference, message: Extract<AgentMessage, { role: "assistant" }>) => {
+      record.revision = 2; record.endedAt = now(); record.status = message.stopReason;
+      record.normalizedUsage = { input: message.usage.input, output: message.usage.output,
+        cacheRead: message.usage.cacheRead, cacheWrite: message.usage.cacheWrite,
+        source: this.scripted ? "faux-estimate" : "pi-normalized", completeness: "not-independently-verified" };
+      try { await this.persist(session); await this.workflow.recordInference(record); }
+      catch { this.fatal = true; void session.abort(); throw new Error("Cannot persist inference result"); }
+    };
     const oldRaw = session.agent.onProviderStreamEvent;
     session.agent.onProviderStreamEvent = async (event, metadata) => {
       if (current) observeProvider(current, event);
@@ -386,15 +419,17 @@ export class PiAdapter {
         throw new Error(`Inference budget exhausted (${this.calls}/${this.maxCalls} calls)`);
       }
       this.calls++;
-      current = { schemaVersion: 2, id: identity("call"), runId: this.workflow.state.runId,
+      const record: Inference = { schemaVersion: 2, id: identity("call"), runId: this.workflow.state.runId,
+        ...(scoped ? { purpose: summarizing ? "compaction" as const : "agent" as const } : {}),
         sessionId, agentId: personality.id, agentInstanceId: binding.instanceId,
         revision: 1, startedAt: now(), endedAt: null,
         status: "started", provider: requested.provider, requestedModel: requested.id,
         actualModel: null, actualModelSource: null, providerResponseId: null,
         ...this.registry.reference(), providerUsage: null, reportedCost: null, normalizedUsage: null };
-      try { await this.persist(session); await this.workflow.recordInference(current); }
+      current = record;
+      try { await this.persist(session); await this.workflow.recordInference(record); }
       catch { current = null; this.fatal = true; throw new Error("Cannot persist inference intent"); }
-      return original(requested, context, {
+      const stream = await original(requested, context, {
         ...options,
         // Pi's simple streaming API derives a token budget from model metadata.
         // Remove it at the final wire boundary, after existing payload hooks,
@@ -402,6 +437,9 @@ export class PiAdapter {
         // its capacity/defaults.
         onPayload: async (payload, model) => {
           const transformed = await options?.onPayload?.(payload, model);
+          // Native summarization may budget against real output metadata. If
+          // the catalog has none, retain the existing provider-managed policy.
+          if (record.purpose === "compaction" && outputCapacity !== undefined) return transformed ?? payload;
           const uncapped = { ...(transformed ?? payload) as Raw };
           delete uncapped.max_tokens;
           delete uncapped.max_completion_tokens;
@@ -409,6 +447,23 @@ export class PiAdapter {
           return uncapped;
         },
       });
+      if (record.purpose === "compaction") {
+        // Pi consumes summary streams through result(), not agent message_end.
+        // Account for every summary call (including split summaries) in the same
+        // run budget and durable inference journal, without treating it as a report.
+        const result = stream.result.bind(stream);
+        let recorded: ReturnType<typeof result> | undefined;
+        stream.result = () => recorded ??= (async () => {
+          const message = await result();
+          if (current === record) current = null;
+          await recordResult(record, message);
+          if (!finalText(message)?.trim()) {
+            throw new ContextCapacityError(message.errorMessage || "Compaction did not produce a clean, nonempty summary.");
+          }
+          return message;
+        })();
+      }
+      return stream;
     };
     // Agent listeners are awaited before executing tools; persistence failure
     // blocks state-changing calls and all subsequent model dispatches.
@@ -419,30 +474,21 @@ export class PiAdapter {
         return;
       }
       if (event.type !== "message_end" || event.message.role !== "assistant") return;
-      // Pi's overflow recovery can omit the failed attempt before its compaction
-      // hook. Preserve that history and report provider failures instead of
-      // entering recovery or trying a handoff after the reserve is exhausted.
-      if (["error", "aborted", "length"].includes(event.message.stopReason)) settingsManager.setCompactionEnabled(false);
+      // Legacy rollover cannot recover an overflow. Current native compaction
+      // may omit an attempt from model context; raw history remains durable.
+      if (!scoped && ["error", "aborted", "length"].includes(event.message.stopReason)) settingsManager.setCompactionEnabled(false);
       if (!current) return;
       const record = current; current = null;
-      record.revision = 2; record.endedAt = now(); record.status = event.message.stopReason;
-      record.normalizedUsage = { input: event.message.usage.input, output: event.message.usage.output,
-        cacheRead: event.message.usage.cacheRead, cacheWrite: event.message.usage.cacheWrite,
-        source: this.scripted ? "faux-estimate" : "pi-normalized", completeness: "not-independently-verified" };
-      try {
-        await this.persist(session); await this.workflow.recordInference(record);
-        const response = finalText(event.message);
-        if (response !== null) this.workflow.recordFinalResponse(response);
-      }
-      catch { this.fatal = true; session.agent.abort(); throw new Error("Cannot persist inference result"); }
+      await recordResult(record, event.message);
     });
     return { session, sessionId, path, personality,
       prompt: async (prompt: string | LifecycleInput, deadline?: number) => {
         if (this.scripted) this.scripted.agent = personality.id;
+        if (scoped && !this.fatal) settingsManager.setCompactionEnabled(true);
         const timeout = deadline === undefined ? this.promptTimeoutMs : deadline - Date.now();
-        if (deadline !== undefined && timeout <= 0) throw new Error("Prompt deadline expired during agent rotation");
+        if (deadline !== undefined && timeout <= 0) throw new Error("Prompt deadline expired during agent execution");
         const timer = timeout > 0
-          ? setTimeout(() => { this.fatal = true; session.agent.abort(); }, timeout)
+          ? setTimeout(() => { this.fatal = true; void session.abort(); }, timeout)
           : undefined;
         try {
           const send = async (input: string | LifecycleInput) => {
@@ -456,7 +502,8 @@ export class PiAdapter {
           if (!this.fatal && (reminder ? hasMessage(reminder) : finalAnswer.trim())) {
             if (lifecycle || root) {
               // Any configured v3 reminder requests another turn, at any depth.
-              // An empty reminder lets this assignment return to its caller.
+              // The v14 scheduler still requires explicit submission when the
+              // reminder is empty; a plain response cannot complete a goal.
               while (!this.fatal && !contextHandback && !yielded() && finalText(session.messages.at(-1)) !== null) {
                 await send(reminder ? { event: "finalAnswer", message: reminder } : finalAnswer);
               }

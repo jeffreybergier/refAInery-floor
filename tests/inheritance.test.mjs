@@ -15,9 +15,8 @@ import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { stream as streamCompletions } from '@earendil-works/pi-ai/api/openai-completions';
 
 const json = (file, data) => writeFile(file, JSON.stringify(data));
-const finish = (agent = 'root') => [
-  { agent, tool: 'update_goal', arguments: { status: 'complete' } },
-  { agent, text: 'Verified all deliverables.' },
+const finish = (agent = 'root', report = 'Verified all deliverables.') => [
+  { agent, tool: 'update_goal', arguments: { status: 'complete', report } },
 ];
 async function setup(t) {
   const dir = await mkdtemp(join(tmpdir(), 'refainery-inheritance-'));
@@ -28,7 +27,7 @@ async function setup(t) {
   const definitions = {
     root: { schemaVersion: 3, id: 'root', name: 'Root', extends: 'builtin:orchestrator',
       availableTools: ['update_goal', 'spawn_agent'], allowedAgents: ['child'] },
-    child: { schemaVersion: 3, id: 'child', name: 'Child', extends: 'builtin:worker', availableTools: [] },
+    child: { schemaVersion: 3, id: 'child', name: 'Child', extends: 'builtin:worker', availableTools: ['update_goal'] },
   };
   const save = async (id, value = definitions[id]) => json(join(config, `agents/${id}.json`), value);
   await save('root'); await save('child');
@@ -69,15 +68,15 @@ test('single inheritance replaces strings/arrays and merges message members; fre
     availableTools: ['read'], instructions: 'Template instructions',
     prompts: { firstReply: { text: 'Template reply', tools: ['get_goal', 'get_goal'] } } });
   definitions.child.extends = 'config:template';
-  definitions.child.instructions = '';
-  definitions.child.prompts = { firstReply: { text: '' }, contextResume: { tools: ['ls'] } };
+  definitions.child.instructions = ''; definitions.child.availableTools = [];
+  definitions.child.prompts = { firstReply: { text: '' }, spawnFinished: { tools: ['ls'] } };
   await save('child');
   const c = await loadAgentConfiguration(config), child = c.agents[1];
   assert.equal(child.instructions, ''); assert.deepEqual(child.availableTools, []);
   assert.deepEqual(child.prompts.firstReply, { text: '', tools: ['get_goal', 'get_goal'] });
   const worker = JSON.parse(await readFile(new URL('../config/agents/worker.json', import.meta.url), 'utf8'));
-  assert.equal(child.prompts.contextResume.text, worker.prompts.contextResume.text);
-  assert.deepEqual(child.prompts.contextResume.tools, ['ls']);
+  assert.equal(child.prompts.spawnFinished.text, worker.prompts.spawnFinished.text);
+  assert.deepEqual(child.prompts.spawnFinished.tools, ['ls']);
   assert.deepEqual(child.sources.map(s => s.reference), ['builtin:agent', 'builtin:worker', 'config:template', 'config:child']);
   assert(child.sources.every(s => /^[a-f0-9]{64}$/.test(s.sha256)));
   definitions.child.prompts.firstReply.tools = []; await save('child');
@@ -126,13 +125,13 @@ test('SUPER injection order is frozen and executes without granting the inherite
   await save('template', { schemaVersion: 3, id: 'template', extends: 'builtin:agent',
     prompts: { firstReply: { text: 'Parent seed', tools: ['get_goal', 'get_goal'] } } });
   definitions.root.extends = 'config:template';
-  definitions.root.prompts = { firstReply: { text: '{{ SUPER }}\nChild seed', tools: ['get_task', '{{ SUPER }}', 'agent_type_list'] } };
+  definitions.root.prompts = { firstReply: { text: '{{ SUPER }}\nChild seed', tools: ['skill_list', '{{ SUPER }}', 'agent_type_list'] } };
   await save('root');
   const contexts = capture(t);
   const { run: saved } = await run(options);
-  assert.deepEqual(injected(contexts[0].messages).map(message => message.toolName), ['get_task', 'get_goal', 'get_goal', 'agent_type_list']);
+  assert.deepEqual(injected(contexts[0].messages).map(message => message.toolName), ['skill_list', 'get_goal', 'get_goal', 'agent_type_list']);
   assert(contexts[0].messages.some(message => message.role === 'assistant' && plain(message) === 'Parent seed\nChild seed'));
-  assert.deepEqual(saved.state.configuration.agents[0].prompts.firstReply.tools, ['get_task', 'get_goal', 'get_goal', 'agent_type_list']);
+  assert.deepEqual(saved.state.configuration.agents[0].prompts.firstReply.tools, ['skill_list', 'get_goal', 'get_goal', 'agent_type_list']);
   assert(!saved.state.configuration.agents[0].availableTools.includes('get_goal'));
   await rm(join(config, 'agents/template.json'));
   assert.equal(saved.state.configuration.agents[0].prompts.firstReply.text, 'Parent seed\nChild seed');
@@ -206,7 +205,7 @@ test('configured calls bypass model permissions, repeat in order, persist and do
   await save('root'); await save('child');
   options.scenario.responses = [
     { agent: 'root', tool: 'spawn_agent', arguments: { agent: 'child', title: 'Task', task: 'Verify' } },
-    { agent: 'child', text: 'Child evidence.' }, { agent: 'root', text: 'Still working.' }, ...finish(),
+    ...finish('child', 'Child evidence.'), { agent: 'root', text: 'Still working.' }, ...finish(),
   ];
   const contexts = capture(t);
   const { run: saved, messages } = await run(options);
@@ -220,7 +219,7 @@ test('configured calls bypass model permissions, repeat in order, persist and do
   assert(injected(messages).some(m => m.details.event === 'finalAnswer'));
   const childContext = contexts[1];
   assert.equal(injected(childContext.messages).filter(m => m.toolName === 'get_goal').length, 1);
-  assert.equal(childContext.messages.filter(m => m.role === 'system').flatMap(m => m.toolsAdded ?? []).length, 0);
+  assert.deepEqual(childContext.messages.filter(m => m.role === 'system').flatMap(m => m.toolsAdded ?? []).map(t => t.name), ['update_goal']);
   for (const result of injected(messages)) {
     const calls = messages.filter(m => m.role === 'assistant').flatMap(m => m.content).filter(p => p.type === 'toolCall' && p.id === result.toolCallId);
     assert.equal(calls.length, 1); assert.deepEqual(calls[0].arguments, {});
@@ -254,27 +253,21 @@ test('OpenRouter-compatible serialization retains undeclared injected calls with
   assert(payload.messages.some(m => m.role === 'tool' && m.tool_call_id === call.id));
 });
 
-test('contextLimit injects while model tools are disabled; contextResume runs once in successor', async t => {
+test('empty spawnFinished preserves mandatory result data without rerunning firstReply', async t => {
   const { definitions, save, options } = await setup(t);
-  definitions.root.availableTools.push('skill_list');
-  definitions.root.prompts = {
-    contextLimit: { tools: ['get_goal', 'get_goal'] },
-    contextResume: { tools: ['skill_list'] },
-  };
-  await save('root');
-  options.contextWindow = 60000; options.compactionReserveTokens = 20000;
+  definitions.root.prompts = { spawnFinished: { text: '', tools: [] } }; await save('root');
   options.scenario.responses = [
-    { agent: 'root', text: 'Progress and verification. '.repeat(8000), tool: 'skill_list', arguments: {} },
-    { agent: 'root', text: 'Handover: continue verification.' }, ...finish(),
+    { agent: 'root', tool: 'spawn_agent', arguments: { agent: 'child', title: 'Review', task: 'Verify' } },
+    ...finish('child', 'Child evidence.'), ...finish(),
   ];
   const contexts = capture(t);
   const { run: saved, messages } = await run(options);
-  assert.deepEqual(saved.state.agents[0].sessions.map(s => s.stopReason), ['context-limit', 'final-response']);
-  assert.equal(injected(messages).filter(m => m.details.event === 'contextLimit').length, 2);
-  assert.equal(injected(messages).filter(m => m.details.event === 'contextResume').length, 1);
-  const handover = contexts[1];
-  assert.equal(injected(handover.messages).filter(m => m.details.event === 'contextLimit').length, 2);
-  assert(injected(contexts[2].messages).some(m => m.details.event === 'contextResume'));
+  assert.equal(saved.state.agents[0].sessions.length, 1);
+  assert.equal(injected(contexts[2].messages).filter(m => m.toolName === 'get_goal').length, 1);
+  assert.equal(injected(messages).filter(m => m.details.event === 'spawnFinished').length, 0);
+  const event = messages.find(m => m.role === 'custom' && m.customType === 'refainery-child-result');
+  assert.equal(event.details.result.report, 'Child evidence.');
+  assert(contexts[2].messages.some(m => m.role === 'user' && plain(m).includes('Child evidence.')));
 });
 
 test('source edits after acceptance cannot change frozen prompts or injections', async t => {

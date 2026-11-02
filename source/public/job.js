@@ -244,8 +244,8 @@ function renderBlock(block, item, index) {
   if (block.contentIndex !== undefined) section.dataset.contentIndex = String(block.contentIndex);
   const body = () => {
     const result = node('div', 'block-body');
-    result.append(preview(block.text, `${section.id}-preview`, item.kind === 'tool-result' || !['text', 'reasoning', 'notice', 'workflow'].includes(block.kind),
-      !['reasoning', 'shell', 'notice', 'workflow', 'image'].includes(block.kind)));
+    result.append(preview(block.text, `${section.id}-preview`, (item.kind === 'tool-result' && block.field !== 'details.report') || !['text', 'reasoning', 'notice', 'workflow'].includes(block.kind),
+      block.field !== 'details.report' && !['reasoning', 'shell', 'notice', 'workflow', 'image'].includes(block.kind)));
     if (block.image) {
       const image = node('img', 'item-attachment'); image.alt = 'Saved Pi attachment'; image.loading = 'lazy';
       image.src = `data:${block.image.mimeType};base64,${block.image.data}`; result.append(image);

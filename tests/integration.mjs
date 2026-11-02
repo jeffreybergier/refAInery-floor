@@ -94,8 +94,8 @@ for (const mode of ['test', 'prod']) {
       { agent: 'implementer', tool: 'bash', arguments: {
         command: 'node -e \'process.stdout.write("x".repeat(3 * 1024 * 1024))\'', timeout: 120,
       } },
-      { agent: 'implementer', text: 'Native tools verified.' },
-      ...scenario.responses.slice(-2),
+      { agent: 'implementer', tool: 'update_goal', arguments: { status: 'complete', report: 'Native tools verified.' } },
+      ...scenario.responses.slice(-1),
     ];
     const result = await runOnce({ ...options, storage: root, scenario: { ...scenario, responses } });
     assert.equal(result.outcome, 'completed');
