@@ -22,7 +22,7 @@ export function createSkillsExtension(
   return pi => {
     pi.registerTool({
       name: "skill_list", label: "skill_list",
-      description: "List the filename, title, and description of skills allowed for this personality. Use skill_read to load a skill's instructions. An empty list means no skills are enabled for this agent.",
+      description: "View the titles and short description of the skills available to you.",
       parameters: Type.Object({}, { additionalProperties: false }),
       async execute() {
         const entries = [...allowed.values()].map(({ filename, title, description }) => ({ filename, title, description }));
@@ -31,7 +31,7 @@ export function createSkillsExtension(
     });
     pi.registerTool({
       name: "skill_read", label: "skill_read",
-      description: "Read an allowed skill by its exact filename from skill_list. Call skill_list first; do not guess filenames from subagent personality names. Returns the whole Markdown file, including frontmatter.",
+      description: "Read the full text of a skill you identified by calling skill_list.",
       parameters: Type.Object({ filename: Type.String({ minLength: 1, maxLength: 128 }) }, { additionalProperties: false }),
       async execute(_callId, { filename }) {
         const skill = allowed.get(filename);
