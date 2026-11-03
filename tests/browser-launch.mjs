@@ -106,6 +106,10 @@ try {
     json: { error: 'Saved requests are unavailable or invalid.' } }));
   await page.reload();
   await page.waitForFunction(() => document.querySelector('#history-status').textContent.includes('unavailable'));
+  await page.waitForFunction(() => document.querySelector('#root-agent').value === 'orchestrator');
+  assert.deepEqual(await chooser.locator('option').evaluateAll(options => options.map(o => o.value)), ['orchestrator', 'alternate']);
+  assert(await chooser.isDisabled());
+  assert.match(await page.locator('#submit-status').textContent(), /saved requests can be loaded/);
   assert(await submit.isDisabled());
   const viewer = await browser.newPage();
   await viewer.route('**/api/requests', route => route.fulfill({ json: {

@@ -55,44 +55,49 @@ function renderRequest(request) {
 }
 // One read per page load. No timers, polling, event streams or automatic reload.
 async function loadRequests() {
+  let data;
   try {
     const response = await fetch('/api/requests');
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error);
+    const snapshot = await response.json();
+    if (!response.ok) throw new Error(snapshot.error);
+    data = snapshot;
     // History remains readable even if the current catalog cannot be loaded.
     document.querySelector('#history-count').textContent = `${data.requests.length} total · Shared history`;
     document.querySelector('#history-note').textContent = `Snapshot ${date(data.asOf)}. Reload this page for updates; no live refresh.`;
     for (const request of data.requests) renderRequest(request);
     historyStatus.textContent = data.requests.length ? '' : 'No goals yet. Your first goal will appear here after you submit and reload.';
     historyStatus.hidden = data.requests.length > 0;
-    try {
-      const catalogResponse = await fetch('/api/agents');
-      const catalog = await catalogResponse.json();
-      if (!catalogResponse.ok) throw new Error(catalog.error);
-      if (!catalog.agents?.length || !catalog.agents.some(agent => agent.id === catalog.rootAgent)) {
-        throw new Error('No valid root agent is available.');
-      }
-      rootAgent.replaceChildren(...catalog.agents.map(agent => {
-        const option = element('option', '', `${agent.name} (${agent.id})`);
-        option.value = agent.id;
-        return option;
-      }));
-      rootAgent.value = catalog.rootAgent;
-      enabled = data.enabled && !data.busy;
-      rootAgent.disabled = !enabled;
-      submit.disabled = !enabled;
-    } catch (error) {
-      rootAgent.replaceChildren(element('option', '', 'Agents unavailable'));
-      showStatus(error.message || 'Agent configuration is unavailable. Reload to try again.');
-      return;
-    }
-    if (!data.enabled) showStatus('Viewing only. Start with prod serve --enable-submit to authorize live execution.');
-    else if (data.busy) showStatus('A goal is already starting or running. Reload to see saved progress before submitting another.');
-    else if (data.environment === 'prod') showStatus('Live goals use paid model calls and can modify shared storage and workspaces.');
   } catch (error) {
+    data = undefined;
     historyStatus.textContent = error.message || 'Could not load saved requests. Reload to try again.';
     showStatus('Submission is unavailable until saved requests can be loaded.');
   }
+  // A history failure must not leave a healthy catalog stuck on "Loading".
+  try {
+    const catalogResponse = await fetch('/api/agents');
+    const catalog = await catalogResponse.json();
+    if (!catalogResponse.ok) throw new Error(catalog.error);
+    if (!catalog.agents?.length || !catalog.agents.some(agent => agent.id === catalog.rootAgent)) {
+      throw new Error('No valid root agent is available.');
+    }
+    rootAgent.replaceChildren(...catalog.agents.map(agent => {
+      const option = element('option', '', `${agent.name} (${agent.id})`);
+      option.value = agent.id;
+      return option;
+    }));
+    rootAgent.value = catalog.rootAgent;
+    enabled = Boolean(data?.enabled && !data.busy);
+    rootAgent.disabled = !enabled;
+    submit.disabled = !enabled;
+  } catch (error) {
+    rootAgent.replaceChildren(element('option', '', 'Agents unavailable'));
+    showStatus(error.message || 'Agent configuration is unavailable. Reload to try again.');
+    return;
+  }
+  if (!data) return;
+  if (!data.enabled) showStatus('Viewing only. Start with prod serve --enable-submit to authorize live execution.');
+  else if (data.busy) showStatus('A goal is already starting or running. Reload to see saved progress before submitting another.');
+  else if (data.environment === 'prod') showStatus('Live goals use paid model calls and can modify shared storage and workspaces.');
 }
 form.addEventListener('submit', async event => {
   event.preventDefault();
