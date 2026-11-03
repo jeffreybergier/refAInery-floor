@@ -156,7 +156,9 @@ function renderHeader(data) {
 function heading(item, tag = 'div') {
   const row = node(tag, 'item-heading');
   const identity = node('div', 'item-identity');
-  const title = item.kind === 'user' ? 'Harness Message' : item.kind === 'agent' && item.prominent ? 'Agent Message' : item.title;
+  const title = item.kind === 'user' ? 'Harness Message' : item.kind === 'agent' && item.handoff
+    ? `${{ assignment: 'Assigned work', context: 'Goal context requested', result: 'Outcome submitted · acceptance pending' }[item.handoff]} · Agent Message`
+    : item.kind === 'agent' && item.prominent ? 'Agent Message' : item.title;
   identity.append(node('h4', 'item-title', title + (item.isError ? ' · Needs attention' : '')));
   const time = node('time', 'item-time', new Date(item.at).toLocaleTimeString()); time.dateTime = item.at; time.title = date(item.at);
   row.append(identity, time); return row;
@@ -175,6 +177,7 @@ function toolHeading(item, block, tag = 'summary') {
 function renderItem(item) {
   const article = node('article', `timeline-item item-${item.kind} ${item.prominent ? 'message-card' : 'compact-record'}${item.isError ? ' item-error' : ''}${item.source.annotation ? ' workflow-annotation' : ''}`);
   article.id = item.id; article.dataset.kind = item.kind;
+  if (item.handoff) { article.classList.add(`handoff-${item.handoff}`); article.dataset.handoff = item.handoff; }
   if (['user', 'system', 'developer'].includes(item.kind)) article.classList.add('harness-message');
   const call = item.singleCall === null ? null : item.blocks.find(block => block.index === item.singleCall);
   const tool = !item.prominent && (call || item.kind === 'tool-result');
@@ -188,6 +191,18 @@ function renderItem(item) {
       const section = node('div', `summary-block block-${block.kind}`); section.dataset.contentIndex = String(block.contentIndex ?? '');
       if (block.kind === 'tool-call') {
         section.append(toolHeading(item, block, 'div'), linkTarget(`${item.id}-block-${block.index}`, 'Inspect Call'));
+      } else if (block.kind === 'handoff') {
+        section.append(node('h5', 'block-title', block.title));
+        const secondary = block.field === 'result.originalRequest' || block.field?.startsWith('result.childResults[');
+        if (!secondary) section.append(node('p', 'preview-text', block.text || block.summary));
+        // Always offer full text: CSS can clamp a short multiline value even
+        // when the server's character budget did not truncate it.
+        section.append(disclosure(`Show full ${block.title.toLowerCase()}`, async () => {
+          const full = await detail(item.id);
+          const body = node('p', 'handoff-full-text');
+          body.textContent = full.blocks[block.index].text;
+          return body;
+        }, 'handoff-disclosure'));
       } else {
         if (!['text', 'workflow'].includes(block.kind)) section.append(node('h5', 'block-title', block.title));
         section.append(node('p', 'preview-text', block.text || block.summary));
@@ -244,8 +259,8 @@ function renderBlock(block, item, index) {
   if (block.contentIndex !== undefined) section.dataset.contentIndex = String(block.contentIndex);
   const body = () => {
     const result = node('div', 'block-body');
-    result.append(preview(block.text, `${section.id}-preview`, (item.kind === 'tool-result' && block.field !== 'details.report') || !['text', 'reasoning', 'notice', 'workflow'].includes(block.kind),
-      block.field !== 'details.report' && !['reasoning', 'shell', 'notice', 'workflow', 'image'].includes(block.kind)));
+    result.append(preview(block.text, `${section.id}-preview`, (item.kind === 'tool-result' && block.field !== 'details.report' && block.kind !== 'handoff') || !['text', 'reasoning', 'notice', 'workflow', 'handoff'].includes(block.kind),
+      block.field !== 'details.report' && !['reasoning', 'shell', 'notice', 'workflow', 'image', 'handoff'].includes(block.kind)));
     if (block.image) {
       const image = node('img', 'item-attachment'); image.alt = 'Saved Pi attachment'; image.loading = 'lazy';
       image.src = `data:${block.image.mimeType};base64,${block.image.data}`; result.append(image);
@@ -255,7 +270,10 @@ function renderBlock(block, item, index) {
     else if (block.kind === 'tool-call') result.append(node('p', 'detail-hint', 'No matching result in this saved revision.'));
     return result;
   };
-  if (['text', 'image', 'workflow', 'notice'].includes(block.kind)) section.append(body());
+  if (['text', 'image', 'workflow', 'notice', 'handoff'].includes(block.kind)) {
+    if (block.kind === 'handoff') section.append(node('h5', 'block-title', block.title));
+    section.append(body());
+  }
   else {
     const title = block.kind === 'tool-call' ? toolHeading(item, block) : node('summary', 'block-heading');
     if (block.kind !== 'tool-call') title.append(node('h5', 'block-title', block.title), node('span', 'block-location',

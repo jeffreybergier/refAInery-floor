@@ -48,7 +48,7 @@ test('timeline preserves each native record, exact payload and causal order acro
       const key = `${item.source.path}:${item.source.line}`;
       assert(!seen.has(key), 'native source line appears exactly once'); seen.add(key);
       if (Array.isArray(item.payload.message?.content)) {
-        assert.deepEqual(item.blocks.filter(block => block.contentIndex !== undefined).map(block => block.contentIndex),
+        assert.deepEqual(item.blocks.filter(block => block.contentIndex !== undefined && block.kind !== 'handoff').map(block => block.contentIndex),
           item.payload.message.content.map((_, index) => index));
       }
     }

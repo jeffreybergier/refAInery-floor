@@ -14,7 +14,7 @@ type Row = Record<string, any>;
 type Manifest = { path: string; hash: string | null }[];
 type NativeLine = { entry: any; offset: number; length: number; line: number };
 // Bump for schema OR projection/classification changes; caches are disposable.
-const version = 4;
+const version = 5;
 const schema = `
 CREATE TABLE runs (id TEXT PRIMARY KEY, revision TEXT NOT NULL, journal_hash TEXT NOT NULL,
   journal_prefix TEXT NOT NULL, sequence INTEGER NOT NULL, projection TEXT, prior_active TEXT, manifest TEXT NOT NULL,

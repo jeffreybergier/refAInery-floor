@@ -4,6 +4,7 @@
 export interface TimelineBlock {
   kind: string; title: string; text: string;
   contentIndex?: number; field?: string;
+  handoff?: "assignment" | "context" | "result";
   image?: { mimeType: string; data: string };
   callId?: string; relatedItemId?: string;
 }
@@ -49,6 +50,50 @@ export function nativeItem(entry: any): RecordPreview {
     if (role === "toolResult") result.callId = message.toolCallId;
     const submitted = role === "toolResult" && message.toolName === "update_goal" &&
       !message.isError && message.details?.saved === true && typeof message.details?.report === "string";
+    // Handoff data is a labeled projection of saved fields, never new speech.
+    const handoff = (category: TimelineBlock["handoff"], title: string, body: unknown,
+      field: string, contentIndex?: number) => {
+      if (body !== undefined) add("handoff", title, body, { handoff: category, field,
+        ...(contentIndex === undefined ? {} : { contentIndex }) });
+    };
+    const childReport = (value: any, field: string) => {
+      if (!value || typeof value !== "object") return;
+      handoff("result", "Child identity and outcome", {
+        agentInstanceId: value.agentInstanceId, agent: value.agent,
+        title: value.title, status: value.status,
+      }, field);
+      handoff("result", "Child objective", value.objective, `${field}.objective`);
+      handoff("result", "Child report · agent-supplied evidence", value.report, `${field}.report`);
+    };
+    if (role === "custom" && message.customType === "refainery-child-result" && message.details?.result) {
+      result.title = "Child report received · Harness event";
+      childReport(message.details.result, "details.result");
+    }
+    if (role === "toolResult" && ["get_goal", "spawn_agent", "update_goal"].includes(message.toolName) && !submitted) {
+      let value = message.details?.source === "harness-injection" ? message.details.result : message.details;
+      if (!value || !Object.keys(value).length) {
+        try { value = JSON.parse(message.content?.find((b: any) => b.type === "text")?.text); } catch { /* Historical/unstructured result. */ }
+      }
+      if (message.toolName === "get_goal" && typeof value?.objective === "string" && !message.isError) {
+        result.title = "Goal context received";
+        handoff("context", "Assigned objective", value.objective, "result.objective");
+        handoff("context", "Goal identity and destination", {
+          instanceId: value.instanceId, parentId: value.parentId,
+          status: value.status, completionDestination: value.completionDestination,
+        }, "result");
+        handoff("context", "Original user request", value.originalRequest, "result.originalRequest");
+        if (Array.isArray(value.childResults)) value.childResults.forEach((child: any, i: number) => childReport(child, `result.childResults[${i}]`));
+        handoff("context", "Child report pagination", {
+          totalChildResults: value.totalChildResults, nextChildOffset: value.nextChildOffset,
+        }, "result");
+      } else {
+        result.title = message.toolName === "update_goal"
+          ? message.isError ? "Goal submission failed" : "Goal submission response · inspect acknowledgment"
+          : message.toolName === "spawn_agent" ? "Assignment acknowledgment" : "Goal context response";
+        handoff(message.toolName === "get_goal" ? "context" : message.toolName === "spawn_agent" ? "assignment" : "result",
+          result.title, value ?? message.content, "result");
+      }
+    }
     if (submitted) {
       result.title = `Submitted Goal Report · ${message.details.status}`;
       add("text", "Submitted Report", message.details.report, { field: "details.report" });
@@ -68,14 +113,29 @@ export function nativeItem(entry: any): RecordPreview {
       for (const [index, block] of content.entries()) {
         const location = array ? { contentIndex: index } : { field: "content" };
         if (block?.type === "text") {
-          add("text", "Text", block.text, location);
+          // Keep the original result/event available without duplicating its
+          // projected narrative in Conversation view.
+          add((role === "toolResult" || role === "custom") && blocks.some(b => b.kind === "handoff") ? "raw" : "text", "Text", block.text, location);
         } else if (block?.type === "thinking") {
           add("reasoning", block.redacted ? "Reasoning · Redacted" : "Reasoning · Recorded",
             block.redacted ? "The provider marked this block as redacted. No reasoning is reconstructed."
               : block.thinking || "No visible reasoning text was recorded.", location);
         } else if (block?.type === "toolCall") {
           add("tool-call", `Tool Call · ${block.namespace ? `${block.namespace}.` : ""}${block.name}`,
-            json(block.arguments), { ...location, callId: block.id });
+            json(block.arguments), { ...location, callId: block.id,
+              ...(["spawn_agent", "get_goal", "update_goal"].includes(block.name)
+                ? { handoff: block.name === "spawn_agent" ? "assignment" as const : block.name === "get_goal" ? "context" as const : "result" as const } : {}) });
+          const args = block.arguments;
+          if (block.name === "spawn_agent") {
+            handoff("assignment", "Assigned work · target agent", args?.agent, "arguments.agent", index);
+            handoff("assignment", "Assignment title", args?.title, "arguments.title", index);
+            handoff("assignment", "Exact assignment", args?.task, "arguments.task", index);
+          } else if (block.name === "update_goal") {
+            handoff("result", "Outcome submitted · acceptance pending", args?.status, "arguments.status", index);
+            handoff("result", "Submitted report · acceptance pending", args?.report, "arguments.report", index);
+          } else if (block.name === "get_goal") {
+            handoff("context", "Goal context requested", args ?? {}, "arguments", index);
+          }
         } else if (block?.type === "image") {
           const valid = /^(image\/(png|jpeg|gif|webp))$/.test(block.mimeType) &&
             typeof block.data === "string" && block.data.length > 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(block.data);

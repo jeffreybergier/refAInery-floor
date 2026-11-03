@@ -22,6 +22,14 @@ try {
     registryURL: join(config, model.registry), scenario: { prompt: 'Test explicit report presentation', rootAgent: 'tester', responses: [
       { agent: 'tester', tool: 'update_goal', arguments: { status: 'complete', report: submittedReport } },
     ] } });
+  const handoffTask = 'Build Quad-Fat macOS and iOS binaries.\n' + 'Exact requirement. '.repeat(180) + '\nEND ASSIGNMENT <script>window.fixturePwned=true</script>';
+  const handoffRun = await runOnce({ config, storage: directory, prompt: 'Original handoff request', apiKey: '',
+    selectedModel: model.model, contextWindow: model.contextWindow, compactionReserveTokens: model.compactionReserveTokens,
+    registryURL: join(config, model.registry), scenario: { prompt: 'Original handoff request', rootAgent: 'orchestrator', responses: [
+      { agent: 'orchestrator', tool: 'spawn_agent', arguments: { agent: 'tester', title: 'Verify targets', task: handoffTask } },
+      { agent: 'tester', tool: 'update_goal', arguments: { status: 'blocked', report: 'Exact blocked child report <script>window.fixturePwned=true</script>' } },
+      { agent: 'orchestrator', tool: 'update_goal', arguments: { status: 'complete', report: 'Parent assessed child evidence.' } },
+    ] } });
   const { store, flow } = await timelineFixture(directory, { padding: 240 });
   const interrupted = await timelineFixture(directory, { interrupted: true });
   const live = await jsonlFixture(directory, 'Live completed-response fixture');
@@ -354,6 +362,34 @@ try {
   await page.locator('.detail-status').waitFor();
   await page.waitForFunction(() => [...document.querySelectorAll('.detail-status')].some(e => e.textContent.includes('Saved progress changed')));
   assert(await page.getByRole('link', { name: 'Refresh activity', exact: true }).isVisible());
+
+  await visit(`${origin}/jobs/${handoffRun.runId}?level=2&toolErrors=0&limit=200`);
+  const assignment = page.locator('.item-agent.handoff-assignment');
+  assert.equal(await assignment.count(), 1);
+  assert.match(await assignment.textContent(), /Assigned work.*Agent Message/s);
+  assert((await assignment.textContent()).includes('Build Quad-Fat macOS and iOS binaries.'));
+  const readsBeforeHandoff = detailReads().length;
+  const fullAssignment = assignment.locator('.handoff-disclosure').filter({ hasText: 'Show full exact assignment' });
+  await fullAssignment.locator('summary').click();
+  await fullAssignment.locator('.handoff-full-text').waitFor();
+  assert.equal(await fullAssignment.locator('.handoff-full-text').textContent(), handoffTask);
+  assert.equal(detailReads().length, readsBeforeHandoff + 1);
+  await fullAssignment.locator('summary').click();
+  await fullAssignment.locator('summary').click();
+  assert.equal(detailReads().length, readsBeforeHandoff + 1, 'handoff details are reused');
+  assert(await page.locator('.item-tool-result.handoff-context').count() >= 2);
+  const childReturn = page.locator('.timeline-item').filter({ hasText: 'Child report received · Harness event' });
+  assert.equal(await childReturn.count(), 1);
+  assert((await childReturn.textContent()).includes('Exact blocked child report'));
+  assert((await childReturn.textContent()).includes('agent-002'));
+  assert(await page.locator('.item-agent.handoff-result').count() >= 2);
+  assert.equal(await page.evaluate(() => window.fixturePwned), undefined);
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await visit(`${origin}/jobs/${handoffRun.runId}?level=1&toolErrors=0&limit=200`);
+  assert.equal(await page.locator('.item-agent.handoff-assignment').count(), 0);
+  assert.equal(await page.locator('.item-tool-result.handoff-result').count(), 2, 'accepted reports stay Workflow-visible');
 
   await visit(`${origin}/jobs/${submitted.runId}?level=1&toolErrors=0`);
   const reportCard = page.locator('.item-tool-result').filter({ hasText: 'Submitted Goal Report' });

@@ -111,7 +111,8 @@ Levels are cumulative:
 
 1. **Workflow:** submitted goal reports, delegation, returns, historical rollover
    and run lifecycle markers.
-2. **Conversation:** harness/input and agent text/image notices.
+2. **Conversation:** harness/input and agent text/image notices, exact assignments,
+   goal context, submission attempts/acknowledgments, and delivered child reports.
 3. **Activity:** compact calls, results (including failures) and other technical/session events.
 4. **Details:** recorded reasoning and supporting block previews, with complete
    records available on demand. This does not expand/download every payload.
@@ -120,14 +121,44 @@ Successful `update_goal` results carrying a submitted report render as readable
 report cards at level 1, not ordinary collapsed tool JSON. The exact report is
 plain text, subject to the same bounded preview/full-detail rules; source links
 retain the complete native acknowledgment and submitted outcome. Legacy status
-updates without reports keep their historical representation.
+updates without reports are labeled submission responses, not accepted reports.
 
-Tool failures are classified as level 3, not level 1. The separate **Always Show
+Conversation includes the handoff protocol even when it travels through tools:
+
+- `spawn_agent`: target agent, title, and exact assignment, followed by the
+  recorded child-identity acknowledgment. The enclosing section identifies the
+  assigning parent; tool call/result links remain available.
+- `get_goal`: the call and actual result, including assigned objective, instance
+  and parent IDs, status, completion destination, original request, and the
+  returned page of direct-child reports. Harness-injected and model-requested
+  results have the same presentation. Original requests and historical child
+  reports use explicit disclosures to avoid repeating long context by default.
+- `update_goal`: requested status and exact report, labeled **acceptance pending**.
+  Only a successful saved-report acknowledgment receives the level-1 submitted
+  report presentation. Failed or unrecognized acknowledgments are labeled as
+  such; a call alone is not evidence of successful submission.
+- The harness's `refainery-child-result` event: child identity, objective,
+  outcome and exact report, labeled agent-supplied evidence rather than operator
+  instructions. Parent review guidance remains a separate Harness Message.
+
+Assignment, Context, and Result cards have distinct accents and explicit text
+labels. Long projected fields have **Show full …** disclosures that lazily fetch
+and reuse the exact record. These are source-field projections, not generated
+summaries or additional messages. Raw tool/event text and complete JSON payloads
+remain inspectable. Source content indexes, record IDs, and call links are
+preserved; derived handoff blocks may share their source call's content index.
+The disposable index version changes when these projections change, so saved
+runs gain the presentation without migrations or edits to their records.
+Ordinary shell/file tools and skill/catalog lookups remain Activity-level.
+
+Ordinary tool failures are classified as level 3, not level 1. The separate **Always Show
 Tool Errors** checkbox is enabled by default, preserving their visibility at
 levels 1–2. Switching it off hides them at those levels; levels 3–4 still show
 them. This includes failed tool results, failed tool-only assistant records and
 failed/cancelled direct shell execution. Non-tool message/provider failures and
-run lifecycle errors retain their attention treatment independently.
+run lifecycle errors retain their attention treatment independently. Handoff
+failures (such as rejected goal submissions) remain Conversation-level even
+with the override off, because they are essential to interpreting the handoff.
 
 The checkbox applies immediately using the same GET form and resets the page
 cursor/source anchor. Its `toolErrors=0` or `toolErrors=1` setting survives paging,

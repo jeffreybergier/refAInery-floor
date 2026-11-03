@@ -2,6 +2,11 @@
    through hundreds of records via Bootstrap's default smooth scrolling. */
 :root { scroll-behavior: auto; }
 .job-layout { max-width: 1320px; }
+.timeline-item.handoff-assignment { border-left: 3px solid #8ab4e8; }
+.timeline-item.handoff-context { border-left: 3px solid #c4a1e6; }
+.timeline-item.handoff-result { border-left: 3px solid #89c7a3; }
+.handoff-full-text { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: .75rem; }
+.handoff-disclosure > summary { color: #d4b899; font-size: .8rem; margin-block: .5rem; }
 .job-heading-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
 .back-link { font-size: .82rem; text-decoration: none; }
 .snapshot-label { color: #b0aaa3; font-size: .72rem; letter-spacing: .02em; }

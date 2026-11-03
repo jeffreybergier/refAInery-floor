@@ -334,8 +334,14 @@ not the complete transcript or unopened payloads. Previous/Next links use pinned
 keyset cursors. Native GET filters retain level, literal full-text substring
 search, page size, chronological/reverse order and the tool-error override in the
 URL. Levels are cumulative: Workflow, Conversation (default), Activity, and
-Details. Submitted goal reports are readable Workflow-level cards, rather than
-collapsed tool JSON. Tool failures belong to Activity (3). **Always Show Tool Errors** is on
+Details. Conversation includes readable `spawn_agent` assignments, `get_goal`
+context, `update_goal` attempts/acknowledgments, and child reports delivered to
+parents. Assignment, Context, and Result cards preserve exact text with lazy
+full-text disclosures; original requests and previous child reports can be
+expanded separately. Submission attempts are explicitly acceptance-pending.
+Accepted goal reports remain readable Workflow-level cards, rather than
+collapsed tool JSON. Ordinary tool failures belong to Activity (3); handoff
+failures remain Conversation-visible. **Always Show Tool Errors** is on
 by default and also exposes them at lower levels; switching it off restores
 strict tool tiers, without hiding non-tool failures. The toggle applies immediately
 and still respects search. Mixed messages keep their source block indexes.
