@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { stringify } from 'yaml';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -19,7 +20,7 @@ const definition = (id, allowedSkills = []) => ({ schemaVersion: 3, id, name: id
   extends: 'builtin:agent', allowedSkills,
   availableTools: ['get_goal', 'skill_list', 'skill_read', ...(id === 'orchestrator' ? ['update_goal', 'spawn_agent'] : [])],
   allowedAgents: id === 'orchestrator' ? ['worker'] : [] });
-const save = (root, id, value) => writeFile(join(root, 'agents', `${id}.json`), JSON.stringify(value));
+const save = (root, id, value) => writeFile(join(root, 'agents', `${id}.yaml`), stringify(value));
 async function setup(t) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-skills-'));
   t.after(() => rm(root, { recursive: true, force: true }));

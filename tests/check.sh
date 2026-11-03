@@ -2,11 +2,9 @@
 set -euo pipefail
 npm run check
 npm test
-# Validate active definitions independently; .orig.json files are review copies.
-shopt -s nullglob extglob
-python3 tests/check-agent-schema.py config/agents/!(*.orig).json
-python3 tests/check-agent-schema.py /config-repo/agents/!(*.orig).json
-python3 tests/check-agent-schema.py tests/fixtures/config/agents/!(*.orig).json
+# Keep legacy JSON Schema checks; validate current YAML with the runtime reader.
+python3 tests/check-agent-schema.py
+node scripts/check-agent-configs.mjs config/agents /config-repo/agents tests/fixtures/config/agents
 # Disposable storage never resets or rewrites interactive runs.
 node tests/container-layout.mjs
 export REFAINERY_CHECK_STORAGE

@@ -1,0 +1,28 @@
+schemaVersion: 3
+id: orchestrator
+name: Orchestrator
+extends: builtin:orchestrator
+availableTools:
+  - "{{ SUPER }}"
+  - get_goal
+  - update_goal
+  - spawn_agent
+  - read
+  - web_search
+  - web_fetch
+  - skill_list
+  - skill_read
+allowedAgents:
+  - implementer
+  - tester
+allowedSkills:
+  - development-environment.md
+  - c-objective-c.md
+  - git-github.md
+prompts:
+  firstPrompt:
+    text: |-
+      Call skill_list before starting. Read relevant skills using skill_read.
+      If no skills are available, continue.
+
+      Keep reviews concise, practical, and easy for the operator to scan. Delegate implementation work to implementer and independent verification, test coverage, and regression investigation to tester.

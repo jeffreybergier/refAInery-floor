@@ -1,0 +1,31 @@
+schemaVersion: 3
+id: agent
+instructions: ""
+availableTools:
+  - get_goal
+  - update_goal
+  - spawn_agent
+  - agent_type_list
+  - read
+  - write
+  - edit
+  - bash
+  - skill_list
+  - skill_read
+  - web_search
+  - web_fetch
+allowedAgents: []
+allowedSkills: []
+prompts:
+  firstPrompt:
+    text: ""
+    tools: []
+  firstReply:
+    text: ""
+    tools: []
+  finalAnswer:
+    text: ""
+    tools: []
+  spawnFinished:
+    text: ""
+    tools: []

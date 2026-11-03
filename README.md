@@ -92,26 +92,37 @@ The shared config repository supplies `agents.json`:
 }
 ```
 
-And one `agents/<id>.json` per listed definition:
+And one `agents/<id>.yaml` per listed definition:
 
-```json
-{
-  "schemaVersion": 3,
-  "id": "implementer",
-  "name": "Implementer",
-  "extends": "builtin:worker",
-  "availableTools": [
-    "{{ SUPER }}", "get_goal", "update_goal", "spawn_agent",
-    "read", "write", "edit", "bash", "skill_list", "skill_read"
-  ],
-  "allowedAgents": ["tester"],
-  "allowedSkills": []
-}
+```yaml
+schemaVersion: 3
+id: implementer
+name: Implementer
+extends: builtin:worker
+availableTools:
+  - "{{ SUPER }}"
+  - get_goal
+  - update_goal
+  - spawn_agent
+  - read
+  - write
+  - edit
+  - bash
+  - skill_list
+  - skill_read
+allowedAgents: [tester]
+allowedSkills: []
 ```
 
+Agent instructions and prompt text can use literal multiline YAML blocks (`|-`).
+The reader accepts data-only YAML 1.2, rejects tags, anchors/aliases, merge keys,
+duplicate keys, prototype-related keys and non-JSON values, then applies the
+existing JSON Schemas. `agents.json`, model/runtime configuration, and frozen
+run snapshots remain JSON. See [YAML authoring and migration](schemas/config/v3/README.md#yaml-authoring-and-migration).
+
 There is no `role` field. Tool access, instructions, skills, and delegation choices
-come from config. The application ships `config/agents/agent.json` (empty guidance),
-`orchestrator.json`, and `worker.json`. Definitions inherit from `builtin:<id>` or
+come from config. The application ships `config/agents/agent.yaml` (empty guidance),
+`orchestrator.yaml`, and `worker.yaml`. Definitions inherit from `builtin:<id>` or
 `config:<id>` using `extends`. Omitted fields inherit; strings and arrays replace,
 including empty values. `{{ SUPER }}` inserts the resolved parent's value of the
 same field: inline in instructions/prompt text, or as a standalone array element

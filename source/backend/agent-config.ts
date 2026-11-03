@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { safeRead } from "./storage.ts";
 import { loadSkills } from "./skills.ts";
+import { parseAgentYAML } from "./agent-yaml.ts";
 import { emptyPrompts, lifecycleNames, validateLifecycleTools, type LifecyclePrompts } from "./lifecycle-tools.ts";
 
 interface AgentFields {
@@ -63,13 +64,12 @@ function inheritedResolver(root: string, validate: ReturnType<Ajv2020["compile"]
     if (cache.has(reference)) return structuredClone(cache.get(reference)!);
     visiting.add(reference);
     const [namespace, id] = reference.split(":");
-    const path = namespace === "builtin" ? `${id}.json` : `agents/${id}.json`;
+    const path = namespace === "builtin" ? `${id}.yaml` : `agents/${id}.yaml`;
     const directory = namespace === "builtin" ? builtin : root;
     let text: string;
     try { text = await safeRead(directory, path); }
     catch { throw new Error(`${reference}: missing or unreadable ${join(directory, path)}`); }
-    let value: any;
-    try { value = JSON.parse(text); } catch { throw new Error(`${reference}: invalid JSON`); }
+    const value: any = parseAgentYAML(text, join(directory, path));
     if (!validate(value) || value.id !== id) throw new Error(`${reference}: Invalid agent: ${JSON.stringify(validate.errors)}`);
     if (reference !== "builtin:agent" && !value.extends) {
       throw new Error(`${reference}: extends is required (use builtin:agent for empty guidance)`);
@@ -127,8 +127,8 @@ async function load(root: string): Promise<AgentConfiguration> {
     let agent: AgentDefinition;
     if (version === 3) {
       agent = await resolve(`config:${id}`);
-      if (!agent.name.trim()) throw new Error(`agents/${id}.json: concrete agent requires its own name`);
-      validateLifecycleTools(agent.prompts, `agents/${id}.json`);
+      if (!agent.name.trim()) throw new Error(`agents/${id}.yaml: concrete agent requires its own name`);
+      validateLifecycleTools(agent.prompts, `agents/${id}.yaml`);
     } else {
       const value = JSON.parse(await safeRead(root, `agents/${id}.json`));
       if (!validateAgent(value) || value.id !== id) throw new Error(`Invalid agent: ${id}`);

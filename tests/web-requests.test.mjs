@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { stringify } from 'yaml';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -93,7 +94,7 @@ test('root chooser exposes only eligible identities and revalidates current perm
   ] });
   assert.equal((await fetch(origin + '/api/agents', { method: 'HEAD' })).status, 200);
   // Inherited permissions qualify; an explicit replacement removes eligibility.
-  const save = (id, extra) => writeFile(join(config, `agents/${id}.json`), JSON.stringify({
+  const save = (id, extra) => writeFile(join(config, `agents/${id}.yaml`), stringify({
     schemaVersion: 3, id, name: id, extends: 'builtin:worker', ...extra,
   }));
   await save('alternate', { extends: 'config:orchestrator' });
@@ -104,7 +105,7 @@ test('root chooser exposes only eligible identities and revalidates current perm
   assert.equal((await post({ prompt: 'No eligible default' })).status, 400);
   await save('alternate', { availableTools: ['get_goal', 'update_goal'] });
   assert.equal((await catalog()).rootAgent, 'alternate');
-  await writeFile(join(config, 'agents/alternate.json'), '{');
+  await writeFile(join(config, 'agents/alternate.yaml'), '{');
   assert.equal((await fetch(origin + '/api/agents')).status, 503);
   assert.equal((await post({ prompt: 'Invalid config', rootAgent: 'alternate' })).status, 503);
   assert.equal(calls, 0);

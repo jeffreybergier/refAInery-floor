@@ -12,6 +12,7 @@ COPY source ./source
 COPY schemas ./schemas
 COPY config ./config
 COPY tests ./tests
+COPY scripts ./scripts
 COPY *.py tsconfig.json ./
 # The source bind mount is read-only; dependencies are supplied by a separate
 # Docker-managed volume populated from this image's /app/node_modules.

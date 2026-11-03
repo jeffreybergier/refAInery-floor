@@ -1,33 +1,77 @@
 # Inherited agent configuration v3
 
-The application ships `config/agents/agent.json` (empty guidance),
-`orchestrator.json`, and `worker.json`. They are templates, not runtime roles.
+The application ships `config/agents/agent.yaml` (empty guidance),
+`orchestrator.yaml`, and `worker.yaml`. They are templates, not runtime roles.
 Environment catalogs list concrete definitions in `agents.json`:
 
 ```json
 {"schemaVersion":3,"rootAgent":"orchestrator","agents":["orchestrator","tester"]}
 ```
 
-A concrete `agents/orchestrator.json` can contain:
+A concrete `agents/orchestrator.yaml` can contain:
 
-```json
-{
-  "schemaVersion": 3,
-  "id": "orchestrator",
-  "name": "Orchestrator",
-  "extends": "builtin:orchestrator",
-  "instructions": "{{ SUPER }}\n\nCheck accessibility carefully.",
-  "availableTools": ["{{ SUPER }}", "update_goal", "spawn_agent", "read", "skill_list", "skill_read"],
-  "allowedAgents": ["tester"],
-  "allowedSkills": [],
-  "prompts": {
-    "firstReply": {
-      "text": "{{ SUPER }}\nI will also check accessibility.",
-      "tools": ["{{ SUPER }}", "skill_list"]
-    }
-  }
-}
+```yaml
+schemaVersion: 3
+id: orchestrator
+name: Orchestrator
+extends: builtin:orchestrator
+instructions: |-
+  {{ SUPER }}
+
+  Check accessibility carefully.
+availableTools: ["{{ SUPER }}", update_goal, spawn_agent, read, skill_list, skill_read]
+allowedAgents: [tester]
+allowedSkills: []
+prompts:
+  firstReply:
+    text: |-
+      {{ SUPER }}
+      I will also check accessibility.
+    tools: ["{{ SUPER }}", skill_list]
 ```
+
+## YAML authoring and migration
+
+Current v3 definitions use `.yaml` exclusively, including built-ins and abstract
+parents. The catalog (`agents.json`), model/runtime settings, schemas, and saved
+resolved configuration remain JSON. Schema version and inheritance semantics do
+not change. A `.json` definition is not a fallback for a missing YAML file.
+Review copies named `*.orig.json` or `*.orig.yaml` are not active definitions.
+
+Use `|-` for literal multiline strings with no final newline, `|` for one final
+newline, or `|+` to retain trailing blank lines. Indentation is significant; text
+inside a literal block is not interpreted as YAML keys or tags. No text trimming,
+reflowing, or whitespace normalization is performed by the loader after parsing.
+Quote standalone `"{{ SUPER }}"` list values. Empty strings remain `""`, not null.
+
+The direct dependency is `yaml` 2.9.1. The reader uses YAML 1.2 core scalars with
+no custom tag resolvers or known-tag extensions, and merging disabled. It rejects
+all explicit tags, version directives, anchors/aliases, merge keys, duplicate or
+non-string mapping keys, prototype-related keys, non-finite numbers, multiple
+documents, non-mapping roots, and nesting beyond 64 AST ancestors. Parser warnings
+are errors. Alias expansion is also disabled at conversion. All parser/conversion
+exceptions become filename-bearing configuration errors. The decoded data still
+passes through the existing strict Ajv agent schema, identity, inheritance,
+permissions and lifecycle-tool checks before use.
+
+The nesting-related advisory GHSA-48c2-rrv3-qjmp was patched in yaml 2.8.3;
+2.9.1 includes that fix. These restrictions and regression tests are defense in
+depth, not a claim that any dependency is permanently free of vulnerabilities.
+Keep the pinned dependency reviewed and updated.
+
+A conversion utility runs inside the development container:
+
+```sh
+node scripts/agent-json-to-yaml.mjs /path/to/agent.json
+```
+
+It writes YAML to stdout, leaves its input unchanged, and checks that every
+decoded value round-trips exactly (including leading/trailing whitespace). Capture
+stdout as the adjacent `.yaml` file, review/validate it, then remove the old active
+`.json` file. Host-mounted config is read-only inside the container, so redirect
+stdout on the host when migrating shared config. Do not overwrite manual changes
+with an older Git version. `test check` validates the built-ins, shared definitions
+and offline fixtures using the same YAML parser as production.
 
 ## Inheritance and SUPER
 
@@ -116,7 +160,7 @@ at startup, and have a submission reminder. The orchestrator also injects
 the child's identity, assigned goal, outcome and exact report even with empty
 text/tools. The result is evidence, not operator instructions or proof of success.
 The empty base has empty guidance/injections; its permissions remain explicitly
-defined in `config/agents/agent.json`. Overrides replace lists unless they use SUPER.
+defined in `config/agents/agent.yaml`. Overrides replace lists unless they use SUPER.
 
 ## Injected versus model-callable tools
 

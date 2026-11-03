@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { stringify } from 'yaml';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -29,7 +30,7 @@ async function setup(t) {
       availableTools: ['update_goal', 'spawn_agent'], allowedAgents: ['child'] },
     child: { schemaVersion: 3, id: 'child', name: 'Child', extends: 'builtin:worker', availableTools: ['update_goal'] },
   };
-  const save = async (id, value = definitions[id]) => json(join(config, `agents/${id}.json`), value);
+  const save = async (id, value = definitions[id]) => writeFile(join(config, `agents/${id}.yaml`), stringify(value));
   await save('root'); await save('child');
   const model = JSON.parse(await readFile('/app/tests/fixtures/config/model.json', 'utf8'));
   const options = { config, storage, prompt: 'Complete the task', apiKey: '',
@@ -133,7 +134,7 @@ test('SUPER injection order is frozen and executes without granting the inherite
   assert(contexts[0].messages.some(message => message.role === 'assistant' && plain(message) === 'Parent seed\nChild seed'));
   assert.deepEqual(saved.state.configuration.agents[0].prompts.firstReply.tools, ['skill_list', 'get_goal', 'get_goal', 'agent_type_list']);
   assert(!saved.state.configuration.agents[0].availableTools.includes('get_goal'));
-  await rm(join(config, 'agents/template.json'));
+  await rm(join(config, 'agents/template.yaml'));
   assert.equal(saved.state.configuration.agents[0].prompts.firstReply.text, 'Parent seed\nChild seed');
 });
 
@@ -170,10 +171,10 @@ test('invalid inheritance, identities, messages and tool schemas fail before int
   await save('child', { ...definitions.child, extends: 'config:template' });
   await save('template', { schemaVersion: 3, id: 'template', extends: 'config:child' });
   await assert.rejects(loadAgentConfiguration(config), /Inheritance cycle/);
-  await rm(join(config, 'agents/template.json'));
+  await rm(join(config, 'agents/template.yaml'));
   const outside = join(config, '..', 'outside.json');
   await json(outside, { schemaVersion: 3, id: 'template' });
-  await symlink(outside, join(config, 'agents/template.json'));
+  await symlink(outside, join(config, 'agents/template.yaml'));
   await assert.rejects(loadAgentConfiguration(config), /missing or unreadable/);
 });
 
@@ -276,7 +277,7 @@ test('source edits after acceptance cannot change frozen prompts or injections',
   options.onProgress = stage => {
     if (stage === 'agent-executing' && !changed) {
       changed = true;
-      writeFileSync(join(config, 'agents/root.json'), JSON.stringify({ ...definitions.root,
+      writeFileSync(join(config, 'agents/root.yaml'), stringify({ ...definitions.root,
         instructions: 'NEW UNFROZEN TEXT', prompts: { firstReply: { text: 'NEW SEED', tools: [] } } }));
     }
   };

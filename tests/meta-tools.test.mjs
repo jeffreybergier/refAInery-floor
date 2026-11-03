@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { stringify } from 'yaml';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -47,7 +48,7 @@ async function setup(t) {
     leaf: { schemaVersion: 3, id: 'leaf', name: 'Leaf', extends: 'builtin:worker', availableTools: ['get_goal', 'update_goal'] },
   };
   await json(join(config, 'agents.json'), { schemaVersion: 3, rootAgent: 'coordinator', agents: Object.keys(definitions) });
-  const save = id => json(join(config, `agents/${id}.json`), definitions[id]);
+  const save = id => writeFile(join(config, `agents/${id}.yaml`), stringify(definitions[id]));
   for (const id of Object.keys(definitions)) await save(id);
   const model = JSON.parse(await readFile('/app/tests/fixtures/config/model.json', 'utf8'));
   const options = { config, storage, prompt: 'Original objective', apiKey: '',

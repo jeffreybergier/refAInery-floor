@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { stringify } from 'yaml';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -19,7 +20,7 @@ async function setup(t, summaryStop) {
   const config = join(dir, 'config'), storage = join(dir, 'storage');
   await mkdir(join(config, 'agents'), { recursive: true }); await mkdir(storage);
   await writeFile(join(config, 'agents.json'), JSON.stringify({ schemaVersion: 3, rootAgent: 'root', agents: ['root'] }));
-  await writeFile(join(config, 'agents/root.json'), JSON.stringify({ schemaVersion: 3, id: 'root', name: 'Root',
+  await writeFile(join(config, 'agents/root.yaml'), stringify({ schemaVersion: 3, id: 'root', name: 'Root',
     extends: 'builtin:agent', availableTools: ['get_goal', 'update_goal'],
     prompts: { firstPrompt: { text: 'Work on your goal.' } } }));
   const model = JSON.parse(await readFile('/app/tests/fixtures/config/model.json', 'utf8'));
