@@ -74,10 +74,14 @@ There is no shared-data reset/demo command. Offline scenarios live under
 Switching execution modes recreates the same service and clears authorization;
 stop active work deliberately before switching. Do not run both old projects.
 
-Preserve frozen configuration, native Pi sessions, workflow checkpoints, scoped
-local Git publication, and historical run readability during refactors. Keep
-browser-content sandboxing and HTTP route protection: those protect viewers
-from rendered content and are unrelated to agent execution restrictions.
+refAInery is currently pre-production. Do not preserve historical run data or
+legacy data structures for backward compatibility. Database migrations are not
+needed, and historical runs may be discarded. Configuration files, on the other
+hand, should receive best-effort migration to newer schemas.
+
+Keep scoped local Git publication, browser-content sandboxing, and HTTP route
+protection. The latter two protect viewers from rendered content and are
+unrelated to agent execution restrictions.
 
 This project-specific architecture supersedes generic workspace/home-mount
 recipes in parent guidance. If another instruction conflicts with this file,
