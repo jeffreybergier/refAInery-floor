@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { Type as SchemaType } from "@earendil-works/pi-ai";
+import type { Type as SchemaType } from "typebox";
 
 export interface Skill {
   filename: string;

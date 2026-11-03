@@ -255,6 +255,35 @@ test('submission validates identity, arguments and idempotence without changing 
   await assert.rejects(flow.action('agent-001', 'session-test', 'again', 'update_goal', args));
 });
 
+for (const invalid of [
+  call('coordinator', 'update_goal', { status: 'paused', report: 'Rejected outcome' }),
+  call('coordinator', 'spawn_agent', { agent: 'leaf', title: 'Old fields', task: 'Rejected delegation' }),
+  call('coordinator', 'update_goal', { status: 'complete' }),
+  call('coordinator', 'update_goal', { status: 'complete', report: 'Rejected extra field', goalId: 'other' }),
+]) {
+  test(`SDK validation rejects ${invalid.tool} ${JSON.stringify(invalid.arguments)} before the backend`, async t => {
+    const { options, storage, interrupted } = await setup(t), mutations = [];
+    const action = AgentWorkflow.prototype.action;
+    t.mock.method(AgentWorkflow.prototype, 'action', async function(...args) {
+      if (['update_goal', 'spawn_agent'].includes(args[3])) mutations.push(args[3]);
+      return action.apply(this, args);
+    });
+    // The offline script intentionally stops on tool errors rather than hiding
+    // them or manufacturing a successful follow-up response.
+    options.scenario.responses = [invalid, finish()];
+    const saved = await interrupted(), store = new Store(storage);
+    assert.deepEqual(mutations, []);
+    assert.equal(saved.state.agents.length, 1);
+    assert.equal(saved.state.status, 'interrupted');
+    assert.equal(saved.state.resultSummary, null);
+    assert.equal(Object.keys(saved.state.receipts).length, 0);
+    const messages = saved.sessions.flatMap(session => SessionManager.open(
+      store.path(`runs/${saved.state.runId}`, session.path)).buildSessionContext().messages);
+    const errors = results(messages, invalid.tool).filter(m => m.isError);
+    assert.equal(errors.length, 1); assert(plain(errors[0]).length > 0);
+  });
+}
+
 test('failed submission publication never resumes a parent or manufactures a completed result', async t => {
   const { options, contexts, interrupted } = await setup(t);
   const save = AgentWorkflow.prototype.save;

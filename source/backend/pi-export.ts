@@ -27,7 +27,7 @@ function trustedProfile() {
   if (!beforeCSS || !beforeData || !afterData || extraCSS !== undefined || extraData !== undefined || scripts.length !== 4) {
     throw new Error("Unsupported pinned Pi export template");
   }
-  // Pi 1.4.0 also emits these three fixed inline handlers. No arbitrary inline
+  // Pi 1.5.0 also emits these three fixed inline handlers. No arbitrary inline
   // script, eval, same-origin privilege, network access, frames, or popups.
   const handlers = [
     "if(window.getSelection().toString())return;this.classList.toggle('expanded')",

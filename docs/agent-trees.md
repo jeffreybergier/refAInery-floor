@@ -105,7 +105,7 @@ See [inheritance and injection rules](../schemas/config/v3/README.md).
 
 ## Native Pi compaction
 
-V14 uses Pi 1.4.0's automatic compaction in the same native session. Pi summarizes
+V14 uses Pi 1.5.0's automatic compaction in the same native session. Pi summarizes
 older context, retains its recent tail, appends a compaction entry, and rebuilds
 model context. Original session records remain stored. There is no application
 continuation report, new session, new assignment, or goal-status update.

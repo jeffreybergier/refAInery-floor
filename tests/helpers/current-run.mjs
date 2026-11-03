@@ -16,7 +16,7 @@ export const currentConfiguration = () => ({ schemaVersion: 3, id: identity('con
       .map(name => [name, { text: '', tools: [] }])),
     sources: [{ reference: `config:${id}`, sha256: 'a'.repeat(64) }],
   })), skills: [], extensions: [], runtime: { schemaVersion: 1, maxInferenceCalls: 0, promptTimeoutMs: 0 },
-  sdkVersion: '1.4.0', toolCatalogVersion: 'refainery-tools-v14',
+  sdkVersion: '1.5.0', toolCatalogVersion: 'refainery-tools-v14',
   models: [{ id: 'default', provider: 'faux', modelId: 'offline-ui-fixture', contextWindow: 250000 }] });
 
 export async function currentJsonlFixture(root, content = 'Fixture request') {

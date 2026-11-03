@@ -97,6 +97,12 @@ test('YAML definitions retain schema validation, inheritance and exact source pr
     instructions: 'First line\n\n  Exact indentation.\n', prompts: { firstReply: { text: '', tools: [] } } };
   const text = stringify(value); await writeFile(file, text);
   const configuration = await loadAgentConfiguration(root), agent = configuration.agents[0];
+  const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  const installed = JSON.parse(await readFile(new URL('../package.json',
+    import.meta.resolve('@earendil-works/pi-coding-agent')), 'utf8'));
+  assert.equal(configuration.sdkVersion, manifest.dependencies['@earendil-works/pi-coding-agent']);
+  assert.equal(configuration.sdkVersion, manifest.dependencies['@earendil-works/pi-ai']);
+  assert.equal(configuration.sdkVersion, installed.version);
   assert.equal(agent.instructions, value.instructions);
   assert.deepEqual(agent.prompts.firstReply, { text: '', tools: [] });
   assert(agent.availableTools.includes('update_goal'));

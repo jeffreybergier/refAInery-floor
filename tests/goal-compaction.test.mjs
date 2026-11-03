@@ -25,7 +25,9 @@ async function setup(t, summaryStop) {
     prompts: { firstPrompt: { text: 'Work on your goal.' } } }));
   const model = JSON.parse(await readFile('/app/tests/fixtures/config/model.json', 'utf8'));
   const options = { config, storage, prompt: 'Immutable original goal', apiKey: '', selectedModel: model.model,
-    contextWindow: 60000, compactionReserveTokens: 20000,
+    // Two ~15k-token replies cross the 28k threshold; one stays below it.
+    // Pi 1.5 no longer double-counts faux cache-write tokens as input tokens.
+    contextWindow: 48000, compactionReserveTokens: 20000,
     registryURL: join('/app/tests/fixtures/config', model.registry), scenario: { prompt: 'Immutable original goal', responses: [
       progress(), progress(), { agent: 'root', text: summary },
       { agent: 'root', tool: 'get_goal', arguments: {} },

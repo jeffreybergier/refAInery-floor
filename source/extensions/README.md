@@ -135,9 +135,14 @@ Run `python3 refinery.py test check` from the application repository. Extensions
 and their tests now live with the application; configuration directories contain
 only environment data. Both environments load these same implementations.
 
-The container checks types against pinned Pi 1.4.0 declarations, tests provider
+The container checks types against pinned Pi 1.5.0 declarations, tests provider
 mappings and workflow registration, then runs actual Pi sessions using the faux
 provider and native Pi tools. The faux transport omits native web capabilities.
 No host Node installation, 1Password or model service is needed. Third-party
 declaration checking remains skipped for the existing upstream NodeNext/optional
 dependency issues; extension implementation code is strictly checked.
+
+Schema builders/types are imported directly from the pinned `typebox` package;
+Pi 1.5 no longer exports them from the published `pi-ai` root module. Pi's runtime
+validates tool arguments through pi-schema. Our tool schemas remain plain JSON
+Schema; the backend still independently validates workflow mutations.

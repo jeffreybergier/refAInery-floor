@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { Type as SchemaType, TSchema } from "@earendil-works/pi-ai";
+import type { Type as SchemaType, TSchema } from "typebox";
 
 // AGENT INSTRUCTION: Workflow tool names and descriptions are user-authored.
 // Ask the user for explicit permission before changing either, including wording

@@ -168,5 +168,5 @@ async function load(root: string): Promise<AgentConfiguration> {
     extensions.push({ name, code, sha256: hash(code) });
   }
   return { schemaVersion: version, rootAgent: manifest.rootAgent, agents, runtime, skills,
-    extensions, sdkVersion: "1.4.0", toolCatalogVersion: version === 3 ? "refainery-tools-v14" : "refainery-tools-v11" };
+    extensions, sdkVersion: "1.5.0", toolCatalogVersion: version === 3 ? "refainery-tools-v14" : "refainery-tools-v11" };
 }

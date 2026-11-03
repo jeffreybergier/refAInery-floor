@@ -1,7 +1,10 @@
 # Agent tree storage v3
 
 Catalog-based runs use v3 checkpoints in the existing append-only workflow
-journal. Physical layout remains:
+journal. Current frozen configuration records `sdkVersion: "1.5.0"`, matching
+the pinned Pi packages. The v3 validator requires that version; older SDK v3
+snapshots are not migrated under the pre-production compatibility policy.
+Physical layout remains:
 
 ```text
 requests/<request-id>.json             # Immutable prompt and resolved rootAgent

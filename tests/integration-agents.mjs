@@ -58,8 +58,10 @@ const scenario = { ...nested, responses: [
   { agent: 'orchestrator', text: 'Working detail. '.repeat(4000), tool: 'get_goal', arguments: {} },
   { agent: 'orchestrator', text: 'Compaction summary: continue the same goal and preserve the recorded workflow.' }, ...nested.responses,
 ] };
+// With Pi 1.5's corrected faux cache accounting, two ~15k-token replies
+// exceed this 28k threshold without relying on double-counted input tokens.
 const result = await runOnce({ ...options, storage: root, workspaceRoot: join(base, 'git-workspace'), prompt: scenario.prompt, scenario,
-  contextWindow: 60000, compactionReserveTokens: 20000, git: { root } });
+  contextWindow: 48000, compactionReserveTokens: 20000, git: { root } });
 assert.equal(result.outcome, 'completed');
 assert.equal(await git('diff', '--cached'), staged);
 const data = await loadProduction(new Store(root));

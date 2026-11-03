@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Type } from '@earendil-works/pi-ai';
+import { Type } from 'typebox';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import disabled, { createWorkflowExtension } from '../source/extensions/workflow.ts';
 

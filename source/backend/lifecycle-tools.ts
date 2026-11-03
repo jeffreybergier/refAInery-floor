@@ -1,5 +1,5 @@
 import { Ajv2020 } from "ajv/dist/2020.js";
-import { Type } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { createCodingTools, createReadOnlyTools } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createWorkflowExtension, workflowToolNames } from "../extensions/workflow.ts";
