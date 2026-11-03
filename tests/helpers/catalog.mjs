@@ -43,7 +43,7 @@ export async function boundAgent(adapter, flow, definition, root = true, prompts
     parent.session.sessionManager.appendMessage({ role: 'user', content: 'Fixture delegation', timestamp: Date.now() });
     await adapter.persist(parent.session);
     await flow.action(flow.state.rootAgentId, parent.sessionId, 'fixture-spawn', 'spawn_agent', {
-      agent: definition.id, title: 'Fixture assignment', task: 'Do useful work',
+      kind: definition.id, title: 'Fixture assignment', goal: 'Do useful work',
     });
     await flow.dispatch();
     adapter.dispose(parent.session);

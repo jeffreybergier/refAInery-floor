@@ -27,7 +27,7 @@ export interface Attempt extends Execution {
 }
 export interface Goal {
   objective: string;
-  status: "active" | "complete" | "blocked" | "paused";
+  status: "active" | "complete" | "failed" | "blocked" | "paused";
 }
 export interface OrchestratorSession {
   sessionId: string; sessionPath: string; transcript: TranscriptState;

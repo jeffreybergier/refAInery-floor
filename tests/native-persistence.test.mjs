@@ -88,6 +88,6 @@ test('checkpoint Git publication failure poisons the workflow before a subsequen
   flow.publishCheckpoint = async () => { throw new Error('injected Git failure'); };
   await assert.rejects(flow.action(flow.state.rootAgentId, flow.state.agents[0].sessions[0].sessionId, 'finish', 'update_goal', { status: 'complete' }), /Git failure/);
   await assert.rejects(flow.action(flow.state.rootAgentId, flow.state.agents[0].sessions[0].sessionId, 'assign', 'spawn_agent', {
-    agent: 'worker', title: 'Task', task: 'Task',
+    kind: 'worker', title: 'Task', goal: 'Task',
   }), /degraded/);
 });

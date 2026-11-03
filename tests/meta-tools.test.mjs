@@ -18,7 +18,7 @@ import { archiveRun } from '../source/backend/archive.ts';
 const json = (path, value) => writeFile(path, JSON.stringify(value));
 const call = (agent, tool, args = {}) => ({ agent, tool, arguments: args });
 const spawn = (agent, child) => call(agent, 'spawn_agent', {
-  agent: child, title: `Task for ${child}`, task: `Assigned work for ${child}`,
+  kind: child, title: `Task for ${child}`, goal: `Assigned work for ${child}`,
 });
 const finish = (agent = 'coordinator', status = 'complete', report = 'Final verified result.') =>
   call(agent, 'update_goal', { status, report });
@@ -114,13 +114,16 @@ test('get_goal returns the bound assignment, original request, destination and e
   assert.equal(reports[0].blocks[0].text, leafReport);
 });
 
-for (const status of ['complete', 'blocked', 'paused']) {
+for (const status of ['complete', 'failed', 'blocked']) {
   test(`a child's ${status} outcome returns to its parent; only the root closes the request`, async t => {
     const { options, contexts, run } = await setup(t);
     options.scenario.responses = [spawn('coordinator', 'helper'), spawn('helper', 'leaf'),
       finish('leaf', status, 'Leaf report'), finish('helper', status, 'Helper report'), finish('coordinator', status, 'Root report')];
     const { saved, store } = await run();
     assert.equal(saved.state.status, status === 'complete' ? 'completed' : status);
+    assert.equal(saved.state.phase, status === 'blocked' ? 'waiting-for-user' : 'ended');
+    assert.equal(saved.state.endedAt !== null, status !== 'blocked');
+    assert.equal(saved.state.failure, null, 'a submitted failure is not a harness interruption');
     assert.equal(saved.state.resultSummary, 'Root report');
     assert.deepEqual(saved.state.agents.map(a => a.outcome), [status, status, status]);
     assert(saved.state.agents.every(a => a.status === 'completed'));
@@ -129,6 +132,10 @@ for (const status of ['complete', 'blocked', 'paused']) {
     validateAgentCheckpoint(saved.state);
     for (const mutate of [s => { s.agents[1].outcome = null; }, s => { s.agents[1].sessions[0].stopReason = 'final-response'; },
       s => { s.agents[1].status = 'stopped'; }, s => { delete s.agents[0].outcome; },
+      s => { s.agents[1].outcome = 'paused'; }, s => { s.goal.status = 'paused'; },
+      s => { s.status = 'paused'; },
+      s => { s.phase = status === 'blocked' ? 'ended' : 'waiting-for-user'; },
+      s => { s.endedAt = status === 'blocked' ? s.savedAt : null; },
       s => { s.configuration.toolCatalogVersion = 'refainery-tools-v13'; }]) {
       const invalid = structuredClone(saved.state); mutate(invalid); assert.throws(() => validateAgentCheckpoint(invalid));
     }
@@ -137,7 +144,7 @@ for (const status of ['complete', 'blocked', 'paused']) {
   });
 }
 
-for (const status of ['blocked', 'paused']) {
+for (const status of ['failed', 'blocked']) {
   test(`a root ${status} submission closes the request with exactly its report and no acknowledgment inference`, async t => {
     const { options, run } = await setup(t);
     const report = `Root ${status}: required follow-up and current evidence.`;
@@ -149,8 +156,24 @@ for (const status of ['blocked', 'paused']) {
     assert.equal(saved.state.resultSummary, report);
     assert.equal(saved.state.agents[0].sessions[0].stopReason, 'goal-submitted');
     assert.equal(saved.inferences.length, 1);
+    if (status === 'failed') {
+      const next = await run();
+      assert.notEqual(next.saved.state.runId, saved.state.runId, 'submitted failure releases the run lock');
+      assert.equal(next.saved.state.status, 'failed');
+    }
   });
 }
+
+test('a failed child does not fail the root or prevent another delegation', async t => {
+  const { options, contexts, run } = await setup(t);
+  options.scenario.responses = [spawn('coordinator', 'leaf'), finish('leaf', 'failed', 'First approach failed.'),
+    spawn('coordinator', 'helper'), finish('helper', 'complete', 'Alternative verified.'), finish()];
+  const { saved } = await run();
+  assert.deepEqual(saved.state.agents.map(a => a.outcome), ['complete', 'failed', 'complete']);
+  assert.equal(saved.state.status, 'completed');
+  assert.equal(events(contexts[2].messages).at(-1).details.result.status, 'failed');
+  assert.equal(events(contexts[2].messages).at(-1).details.result.report, 'First approach failed.');
+});
 
 test('plain reports and yes acknowledgments never replace an explicit submission; reminders work at every depth', async t => {
   const { options, contexts, run } = await setup(t);
@@ -160,8 +183,11 @@ test('plain reports and yes acknowledgments never replace an explicit submission
   const { saved } = await run();
   assert.equal(saved.state.resultSummary, 'Submitted customer answer.');
   assert.equal(events(contexts[4].messages).at(-1).details.result.report, 'Submitted detailed report.');
-  assert(contexts[2].messages.some(m => m.role === 'user' && plain(m).includes('complete report itself')));
-  assert(contexts[5].messages.some(m => m.role === 'user' && plain(m).includes('complete report itself')));
+  for (const [index, agent] of [[2, 'leaf'], [5, 'coordinator']]) {
+    const guidance = saved.state.configuration.agents.find(a => a.id === agent).prompts.finalAnswer.text;
+    assert(guidance.length > 0);
+    assert(contexts[index].messages.some(m => m.role === 'user' && plain(m).includes(guidance)));
+  }
   assert.equal(saved.inferences.length, 6, 'no acknowledgment inference after either submission');
 });
 
@@ -215,7 +241,7 @@ test('submission validates identity, arguments and idempotence without changing 
     { ...await loadAgentConfiguration(config), id: 'config-test', models: [{ id: 'default', provider: 'faux', modelId: 'test', contextWindow: 250000 }] });
   await flow.save(); await flow.startSession('agent-001', 'session-test', 'sessions/test.jsonl');
   for (const args of [{ status: 'complete' }, { status: 'complete', report: ' ' }, { status: 'complete', report: 'Done', goalId: 'other' },
-    { status: 'active', report: 'Done' }]) await assert.rejects(flow.action('agent-001', 'session-test', 'bad', 'update_goal', args));
+    ...['active', 'paused', 'success', 'failure'].map(status => ({ status, report: 'Done' }))]) await assert.rejects(flow.action('agent-001', 'session-test', 'bad', 'update_goal', args));
   for (const args of [{ childOffset: -1 }, { childLimit: 51 }, { childLimit: 0 }, { childOffset: 0.5 }, { agentId: 'other' }]) {
     await assert.rejects(flow.action('agent-001', 'session-test', 'read', 'get_goal', args));
   }

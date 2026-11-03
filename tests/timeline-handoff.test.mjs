@@ -16,16 +16,17 @@ const call = (name, args, id = name) => ({ type: 'toolCall', id, name, arguments
 test('mixed handoff calls retain source indexes, tool links and exact assignment text', () => {
   const task = 'Build Quad-Fat macOS and iOS binaries.\n' + 'Evidence '.repeat(400) + '<script>unsafe()</script>';
   const { item, summary } = project({ role: 'assistant', content: [
-    { type: 'text', text: 'Before' }, call('spawn_agent', { agent: 'implementer', title: 'Build', task }),
+    { type: 'text', text: 'Before' }, call('spawn_agent', { kind: 'implementer', title: 'Build', goal: task }),
     call('bash', { command: 'echo unrelated' }), { type: 'text', text: 'After' },
   ] });
   assert.equal(summary.level, 2);
   assert.equal(summary.handoff, 'assignment');
-  const assignment = item.blocks.find(b => b.field === 'arguments.task');
+  assert.equal(item.blocks.find(b => b.field === 'arguments.kind').text, 'implementer');
+  const assignment = item.blocks.find(b => b.field === 'arguments.goal');
   assert.equal(assignment.text, task);
   assert.equal(assignment.contentIndex, 1);
   assert.equal(item.blocks.find(b => b.callId === 'spawn_agent').contentIndex, 1);
-  assert(summary.blocks.find(b => b.field === 'arguments.task').truncated);
+  assert(summary.blocks.find(b => b.field === 'arguments.goal').truncated);
   assert.equal(summary.blocks.find(b => b.title === 'Tool Call · bash').level, 3);
   assert.equal(summary.blocks.find(b => b.contentIndex === 3 && b.kind === 'text').level, 2);
   assert(summary.blocks.reduce((n, b) => n + [...b.text].length, 0) <= 1600);

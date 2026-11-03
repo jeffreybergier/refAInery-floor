@@ -16,7 +16,7 @@ test('agents expose only configured workflow tools and delegation choices', () =
     const tools = register(available, undefined, ['implementer', 'tester']);
     assert.deepEqual(tools.map(t => t.name), available);
     const spawn = tools.find(t => t.name === 'spawn_agent');
-    if (spawn) assert.deepEqual(spawn.parameters.properties.agent.anyOf.map(item => item.const), ['implementer', 'tester']);
+    if (spawn) assert.deepEqual(spawn.parameters.properties.kind.anyOf.map(item => item.const), ['implementer', 'tester']);
     assert.ok(tools.every(t => t.executionMode === 'sequential'));
   }
 });
@@ -40,12 +40,12 @@ test('goal schemas reject old completion arguments and retired tools stay absent
   assert(!get({ objective: 'Replacement' }));
   assert(get({ childOffset: 0, childLimit: 50 }));
   for (const args of [{ childOffset: -1 }, { childLimit: 51 }, { childLimit: 0 }, { childOffset: 0.5 }]) assert(!get(args));
-  for (const status of ['complete', 'blocked', 'paused']) {
+  for (const status of ['complete', 'failed', 'blocked']) {
     assert(update({ status, report: 'Exact report' }));
     assert(!update({ status })); assert(!update({ status, report: '  ' }));
     assert(!update({ status, report: '' }));
   }
-  for (const status of ['completed', 'success', 'failure', 'active', 'context-limit']) assert(!update({ status, report: 'Report' }));
+  for (const status of ['completed', 'success', 'failure', 'paused', 'active', 'context-limit']) assert(!update({ status, report: 'Report' }));
   assert(!update({ status: 'complete', summary: 'Not part of the API' }));
   assert.equal(register(['context_get', 'get_task', 'assignment_get', 'task_get', 'update_plan', 'finish_task', 'finish_request', 'create_goal', 'spawn_subagent']).length, 0);
   const retired = [];
@@ -65,20 +65,21 @@ test('getters preserve structured results and cannot select another agent identi
   }
 });
 
-test('catalog spawn accepts only an allowed agent, a 128-character title and a task', () => {
+test('catalog spawn accepts only an allowed kind, a 128-character title and a goal', () => {
   const tools = [];
   createWorkflowExtension(Type, names, async () => ({}), ['tester'])({ registerTool: tool => tools.push(tool) });
   const tool = tools.find(tool => tool.name === 'spawn_agent');
   const validate = new Ajv2020({ strict: true }).compile(tool.parameters);
-  assert.deepEqual(Object.keys(tool.parameters.properties), ['agent', 'title', 'task']);
-  const args = { agent: 'tester', title: 'Verify', task: 'Run tests' };
+  assert.deepEqual(Object.keys(tool.parameters.properties), ['kind', 'title', 'goal']);
+  const args = { kind: 'tester', title: 'Verify', goal: 'Run tests' };
   assert(validate(args));
   for (const title of ['x'.repeat(128), '😀'.repeat(128)]) assert(validate({ ...args, title }));
   for (const extra of [{ model: 'default' }, { rationale: 'Why' }, { assignment: 'Old' },
-    { agent: 'other' }, { title: '' }, { title: 'x'.repeat(129) }, { title: '😀'.repeat(129) }]) {
+    { kind: 'other' }, { agent: 'tester' }, { task: 'Old input' }, { goal: '' }, { title: '' }, { title: 'x'.repeat(129) }, { title: '😀'.repeat(129) }]) {
     assert(!validate({ ...args, ...extra }));
   }
-  for (const field of ['agent', 'title', 'task']) {
+  assert(!validate({ agent: 'tester', title: 'Verify', task: 'Run tests' }));
+  for (const field of ['kind', 'title', 'goal']) {
     const missing = { ...args }; delete missing[field]; assert(!validate(missing));
   }
 });

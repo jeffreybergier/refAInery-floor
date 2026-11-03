@@ -17,7 +17,7 @@ import { PiAdapter } from '../source/backend/pi.ts';
 const json = (path, value) => writeFile(path, JSON.stringify(value));
 const goal = agent => ({ agent, tool: 'get_goal', arguments: {} });
 const spawn = (agent, child) => ({ agent, tool: 'spawn_agent', arguments: {
-  agent: child, title: 'Delegation', task: `Assignment for ${child}`,
+  kind: child, title: 'Delegation', goal: `Assignment for ${child}`,
 } });
 const done = agent => [{ agent, tool: 'update_goal', arguments: { status: 'complete' } }, { agent, text: 'Verified request.' }];
 const nested = [goal('coordinator'), spawn('coordinator', 'implementer'), goal('implementer'),
@@ -216,9 +216,9 @@ test('unknown or incapable roots fail before accepting intake', async t => {
   assert.equal((await loadProduction(new Store(storage))).requests.length, 0);
 });
 
-test('scenario root selection supports a direct leaf request and blocked/paused outcomes', async t => {
+test('scenario root selection supports a direct leaf request and failed/blocked outcomes', async t => {
   const { options } = await setup(t);
-  for (const status of ['complete', 'blocked', 'paused']) {
+  for (const status of ['complete', 'failed', 'blocked']) {
     const storage = join(options.storage, status); await mkdir(storage);
     const { run, data } = await records({ ...options, storage, scenario: { prompt: options.prompt, rootAgent: 'tester', responses: [
       { agent: 'tester', tool: 'update_goal', arguments: { status } }, { agent: 'tester', text: 'Direct result.' },
@@ -226,7 +226,7 @@ test('scenario root selection supports a direct leaf request and blocked/paused 
     assert.equal(data.requests[0].rootAgent, 'tester');
     assert.equal(run.state.agents.length, 1);
     assert.equal(run.state.status, status === 'complete' ? 'completed' : status);
-    if (status !== 'complete') await assert.rejects(runOnce({ ...options, storage }), /interrupted/);
+    if (status === 'blocked') await assert.rejects(runOnce({ ...options, storage }), /interrupted/);
   }
 });
 
@@ -242,9 +242,10 @@ test('backend enforces frozen permissions, active identity, root authority and i
   assert(!Object.hasOwn(flow.context('agent-001'), 'plan'));
   assert(!Object.hasOwn(flow.context('agent-001'), 'parentPlan'));
   await assert.rejects(flow.action('agent-001', 'wrong-session', 'bad', 'spawn_agent', action), /authorized/);
-  await assert.rejects(flow.action('agent-001', 'session-root', 'bad', 'spawn_agent', { ...action, agent: 'missing' }), /allowlist/);
+  await assert.rejects(flow.action('agent-001', 'session-root', 'bad', 'spawn_agent', { ...action, kind: 'missing' }), /allowlist/);
   for (const extra of [{ model: 'default' }, { assignment: 'Old input' }, { rationale: 'Old input' },
-    { title: 'x'.repeat(129) }, { title: '😀'.repeat(129) }, { title: '' }, { title: ' ' }, { task: '' }]) {
+    { title: 'x'.repeat(129) }, { title: '😀'.repeat(129) }, { title: '' }, { title: ' ' }, { goal: '' },
+    { goal: ' ' }, { agent: 'implementer' }, { task: 'Old input' }]) {
     await assert.rejects(flow.action('agent-001', 'session-root', 'bad', 'spawn_agent', { ...action, ...extra }));
     assert.equal(flow.state.agents.length, 1);
   }
@@ -261,7 +262,7 @@ test('backend enforces frozen permissions, active identity, root authority and i
   flow.state.activeAgentId = 'agent-002'; flow.state.pendingAction = null;
   await flow.startSession('agent-002', 'session-child', 'sessions/child.jsonl');
   await assert.rejects(flow.action('agent-002', 'session-child', 'finish', 'update_goal', { status: 'complete' }), /Only the root/);
-  await assert.rejects(flow.action('agent-002', 'session-child', 'spawn', 'spawn_agent', { ...action, agent: 'coordinator' }), /allowlist/);
+  await assert.rejects(flow.action('agent-002', 'session-child', 'spawn', 'spawn_agent', { ...action, kind: 'coordinator' }), /allowlist/);
   await assert.rejects(flow.action('agent-001', 'session-root', 'read', 'get_goal', {}), /authorized/);
 });
 

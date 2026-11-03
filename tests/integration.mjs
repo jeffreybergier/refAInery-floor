@@ -81,7 +81,7 @@ for (const mode of ['test', 'prod']) {
   try {
     const responses = [
       { agent: 'orchestrator', tool: 'spawn_agent', arguments: {
-        agent: 'implementer', title: 'Native tools', task: 'Test native tools',
+        kind: 'implementer', title: 'Native tools', goal: 'Test native tools',
       } },
       { agent: 'implementer', tool: 'write', arguments: { path: outside, content: 'Before\n' } },
       { agent: 'implementer', tool: 'edit', arguments: { path: outside, edits: [{ oldText: 'Before', newText: 'After' }] } },

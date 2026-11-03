@@ -127,9 +127,9 @@ export function nativeItem(entry: any): RecordPreview {
                 ? { handoff: block.name === "spawn_agent" ? "assignment" as const : block.name === "get_goal" ? "context" as const : "result" as const } : {}) });
           const args = block.arguments;
           if (block.name === "spawn_agent") {
-            handoff("assignment", "Assigned work · target agent", args?.agent, "arguments.agent", index);
+            handoff("assignment", "Assigned work · target agent", args?.kind, "arguments.kind", index);
             handoff("assignment", "Assignment title", args?.title, "arguments.title", index);
-            handoff("assignment", "Exact assignment", args?.task, "arguments.task", index);
+            handoff("assignment", "Exact assignment", args?.goal, "arguments.goal", index);
           } else if (block.name === "update_goal") {
             handoff("result", "Outcome submitted · acceptance pending", args?.status, "arguments.status", index);
             handoff("result", "Submitted report · acceptance pending", args?.report, "arguments.report", index);

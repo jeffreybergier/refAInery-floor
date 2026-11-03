@@ -2,10 +2,11 @@
 set -euo pipefail
 npm run check
 npm test
-# Shared operator config and offline fixtures are validated independently.
-shopt -s nullglob
-python3 tests/check-agent-schema.py /config-repo/agents/*.json
-python3 tests/check-agent-schema.py tests/fixtures/config/agents/*.json
+# Validate active definitions independently; .orig.json files are review copies.
+shopt -s nullglob extglob
+python3 tests/check-agent-schema.py config/agents/!(*.orig).json
+python3 tests/check-agent-schema.py /config-repo/agents/!(*.orig).json
+python3 tests/check-agent-schema.py tests/fixtures/config/agents/!(*.orig).json
 # Disposable storage never resets or rewrites interactive runs.
 node tests/container-layout.mjs
 export REFAINERY_CHECK_STORAGE

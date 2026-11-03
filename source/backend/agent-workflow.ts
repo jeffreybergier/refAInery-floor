@@ -19,12 +19,12 @@ export interface AgentInstance {
   plan?: string | null; plans?: string[]; parentPlan?: string | null;
   result: string | null;
   /** v14: assignment outcome, separate from execution status. */
-  outcome?: "complete" | "blocked" | "paused" | null;
+  outcome?: "complete" | "failed" | "blocked" | null;
 }
 export interface AgentCheckpoint {
   schemaVersion: 3; runId: string; requestId: string; number: number; savedAt: string;
   startedAt: string; endedAt: string | null;
-  status: "running" | "completed" | "blocked" | "paused" | "interrupted";
+  status: "running" | "completed" | "failed" | "blocked" | "interrupted";
   phase: "created" | "executing" | "dispatching" | "awaiting-review" | "rotating-agent" | "finalizing" | "ended" | "waiting-for-user" | "recovery-required";
   configuration: AgentConfiguration & { id: string; models: { id: string; provider: string; modelId: string; contextWindow: number; compactionReserveTokens?: number; maxOutputTokens?: number }[] };
   goal: Goal; rootAgentId: string; activeAgentId: string | null; agents: AgentInstance[];
@@ -156,8 +156,8 @@ export class AgentWorkflow {
       this.state.goal.status = agent.outcome;
       this.state.resultSummary = report;
       this.state.status = agent.outcome === "complete" ? "completed" : agent.outcome;
-      this.state.phase = this.state.status === "completed" ? "ended" : "waiting-for-user";
-      this.state.endedAt = this.state.status === "completed" ? now() : null;
+      this.state.phase = this.state.status === "blocked" ? "waiting-for-user" : "ended";
+      this.state.endedAt = this.state.phase === "ended" ? now() : null;
       this.state.activeAgentId = null;
     }
     await this.save();
@@ -214,9 +214,9 @@ export class AgentWorkflow {
           }
         }
         this.state.resultSummary = text;
-        this.state.status = this.state.goal.status === "complete" ? "completed" : this.state.goal.status as "blocked" | "paused";
-        this.state.phase = this.state.status === "completed" ? "ended" : "waiting-for-user";
-        this.state.endedAt = this.state.status === "completed" ? now() : null;
+        this.state.status = this.state.goal.status === "complete" ? "completed" : this.state.goal.status as "failed" | "blocked";
+        this.state.phase = this.state.status === "blocked" ? "waiting-for-user" : "ended";
+        this.state.endedAt = this.state.phase === "ended" ? now() : null;
         this.state.pendingAction = null; this.state.activeAgentId = null;
       } else {
         this.state.activeAgentId = agent.parentId;
@@ -281,15 +281,15 @@ export class AgentWorkflow {
     }
     let result: unknown;
     if (name === "spawn_agent") {
-      if (Object.keys(args).some(key => !["agent", "title", "task"].includes(key)) ||
-          typeof args.agent !== "string" || !definition.allowedAgents.includes(args.agent)) {
+      if (Object.keys(args).some(key => !["kind", "title", "goal"].includes(key)) ||
+          typeof args.kind !== "string" || !definition.allowedAgents.includes(args.kind)) {
         throw new Error("Selection outside frozen agent allowlist");
       }
       // JSON Schema counts Unicode code points, not UTF-16 code units.
       if (typeof args.title !== "string" || [...args.title].length > 128) throw new Error("Invalid title");
-      const title = requireText(args.title), assignment = requireText(args.task);
+      const title = requireText(args.title), assignment = requireText(args.goal);
       const childId = localIdentity("agent", this.state.agents.length + 1);
-      this.state.agents.push({ id: childId, agent: args.agent, parentId: id, title, assignment,
+      this.state.agents.push({ id: childId, agent: args.kind, parentId: id, title, assignment,
         status: "pending", startedAt: now(), endedAt: null, sessions: [], result: null,
         ...(this.scopedGoals ? { outcome: null } : {}) });
       agent.status = "waiting";
@@ -300,7 +300,7 @@ export class AgentWorkflow {
       if (this.state.configuration.schemaVersion === 2 && agent.parentId !== null) throw new Error("Only the root can update the goal");
       const keys = this.scopedGoals ? ["status", "report"] : ["status"];
       if (Object.keys(args).length !== keys.length || Object.keys(args).some(key => !keys.includes(key)) ||
-          !["complete", "blocked", "paused"].includes(String(args.status))) throw new Error("Invalid goal submission");
+          !["complete", "failed", "blocked"].includes(String(args.status))) throw new Error("Invalid goal submission");
       if (this.scopedGoals) {
         const report = requireText(args.report, Number.MAX_SAFE_INTEGER);
         const path = `handovers/${id}-${String(agent.sessions.length).padStart(3, "0")}.md`;

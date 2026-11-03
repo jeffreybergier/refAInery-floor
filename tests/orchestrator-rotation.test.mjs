@@ -21,7 +21,7 @@ const finish = [
   { agent: 'orchestrator', text: 'Customer summary: independently verified the result.' },
 ];
 const spawn = { agent: 'orchestrator', tool: 'spawn_agent', arguments: {
-  agent: 'worker', title: 'Implementation', task: 'Implement the result once.',
+  kind: 'worker', title: 'Implementation', goal: 'Implement the result once.',
 } };
 async function setup(t, responses, runtime) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-rotation-'));

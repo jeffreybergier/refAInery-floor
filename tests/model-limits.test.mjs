@@ -101,7 +101,7 @@ test('long tool arguments survive the real provider adapter and reach the workfl
       const payload = JSON.parse(init.body);
       assert.equal('max_tokens' in payload || 'max_completion_tokens' in payload, false);
       if (calls++ === 0) return completion({ role: 'assistant', tool_calls: [{ index: 0,
-        id: 'large-task', type: 'function', function: { name: 'spawn_agent', arguments: JSON.stringify({ agent: 'worker', title: 'Large task', task: markdown }) } }] }, 'tool_calls');
+        id: 'large-task', type: 'function', function: { name: 'spawn_agent', arguments: JSON.stringify({ kind: 'worker', title: 'Large task', goal: markdown }) } }] }, 'tool_calls');
       return completion({ role: 'assistant', content: 'Task saved.' });
     },
   });

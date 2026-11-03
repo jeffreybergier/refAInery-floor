@@ -9,7 +9,7 @@
     "number": {"type": "integer", "minimum": 1},
     "savedAt": {"$ref": "legacy#/$defs/time"}, "startedAt": {"$ref": "legacy#/$defs/time"},
     "endedAt": {"anyOf": [{"$ref": "legacy#/$defs/time"}, {"type": "null"}]},
-    "status": {"enum": ["running", "completed", "blocked", "paused", "interrupted"]},
+    "status": {"enum": ["running", "completed", "failed", "blocked", "interrupted"]},
     "phase": {"enum": ["created", "executing", "dispatching", "awaiting-review", "rotating-agent", "finalizing", "ended", "waiting-for-user", "recovery-required"]},
     "configuration": {
       "type": "object", "additionalProperties": false,
@@ -35,7 +35,14 @@
         "sdkVersion": {"const": "1.4.0"}, "toolCatalogVersion": {"enum": ["refainery-tools-v8", "refainery-tools-v9", "refainery-tools-v10", "refainery-tools-v11", "refainery-tools-v12", "refainery-tools-v13", "refainery-tools-v14"]}
       }
     },
-    "goal": {"$ref": "legacy#/properties/goal"},
+    "goal": {
+      "type": "object", "additionalProperties": false,
+      "required": ["objective", "status"],
+      "properties": {
+        "objective": {"$ref": "legacy#/$defs/text"},
+        "status": {"enum": ["active", "complete", "failed", "blocked"]}
+      }
+    },
     "rootAgentId": {"$ref": "legacy#/$defs/id"},
     "activeAgentId": {"anyOf": [{"$ref": "legacy#/$defs/id"}, {"type": "null"}]},
     "agents": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/instance"}},
@@ -45,7 +52,7 @@
       "properties": {"kind": {"const": "assign"}, "parentId": {"$ref": "legacy#/$defs/id"}, "childId": {"$ref": "legacy#/$defs/id"}}
     }, {
       "type": "object", "additionalProperties": false, "required": ["kind", "outcome"],
-      "properties": {"kind": {"const": "finish"}, "outcome": {"enum": ["complete", "blocked", "paused"]}, "report": {"$ref": "legacy#/$defs/markdown"}}
+      "properties": {"kind": {"const": "finish"}, "outcome": {"enum": ["complete", "failed", "blocked"]}, "report": {"$ref": "legacy#/$defs/markdown"}}
     }]},
     "failure": {"type": ["string", "null"]}, "resultSummary": {"type": ["string", "null"]}
   },
@@ -77,7 +84,7 @@
         "sessions": {"type": "array", "items": {"$ref": "#/$defs/session"}},
         "plan": {"$ref": "#/$defs/nullableDocument"}, "parentPlan": {"$ref": "#/$defs/nullableDocument"},
         "result": {"$ref": "#/$defs/nullableDocument"},
-        "outcome": {"enum": [null, "complete", "blocked", "paused"]},
+        "outcome": {"enum": [null, "complete", "failed", "blocked"]},
         "plans": {"type": "array", "uniqueItems": true, "items": {"$ref": "legacy#/$defs/markdown"}}
       }
     }

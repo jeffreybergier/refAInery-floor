@@ -66,7 +66,8 @@ test('single inheritance replaces strings/arrays and merges message members; fre
   const { config, definitions, save } = await setup(t);
   await save('template', { schemaVersion: 3, id: 'template', extends: 'builtin:worker',
     availableTools: ['read'], instructions: 'Template instructions',
-    prompts: { firstReply: { text: 'Template reply', tools: ['get_goal', 'get_goal'] } } });
+    prompts: { firstReply: { text: 'Template reply', tools: ['get_goal', 'get_goal'] },
+      spawnFinished: { text: 'Template child review' } } });
   definitions.child.extends = 'config:template';
   definitions.child.instructions = ''; definitions.child.availableTools = [];
   definitions.child.prompts = { firstReply: { text: '' }, spawnFinished: { tools: ['ls'] } };
@@ -74,8 +75,7 @@ test('single inheritance replaces strings/arrays and merges message members; fre
   const c = await loadAgentConfiguration(config), child = c.agents[1];
   assert.equal(child.instructions, ''); assert.deepEqual(child.availableTools, []);
   assert.deepEqual(child.prompts.firstReply, { text: '', tools: ['get_goal', 'get_goal'] });
-  const worker = JSON.parse(await readFile(new URL('../config/agents/worker.json', import.meta.url), 'utf8'));
-  assert.equal(child.prompts.spawnFinished.text, worker.prompts.spawnFinished.text);
+  assert.equal(child.prompts.spawnFinished.text, 'Template child review');
   assert.deepEqual(child.prompts.spawnFinished.tools, ['ls']);
   assert.deepEqual(child.sources.map(s => s.reference), ['builtin:agent', 'builtin:worker', 'config:template', 'config:child']);
   assert(child.sources.every(s => /^[a-f0-9]{64}$/.test(s.sha256)));
@@ -204,7 +204,7 @@ test('configured calls bypass model permissions, repeat in order, persist and do
   definitions.child.prompts = { firstReply: { tools: ['get_goal'] } };
   await save('root'); await save('child');
   options.scenario.responses = [
-    { agent: 'root', tool: 'spawn_agent', arguments: { agent: 'child', title: 'Task', task: 'Verify' } },
+    { agent: 'root', tool: 'spawn_agent', arguments: { kind: 'child', title: 'Task', goal: 'Verify' } },
     ...finish('child', 'Child evidence.'), { agent: 'root', text: 'Still working.' }, ...finish(),
   ];
   const contexts = capture(t);
@@ -257,7 +257,7 @@ test('empty spawnFinished preserves mandatory result data without rerunning firs
   const { definitions, save, options } = await setup(t);
   definitions.root.prompts = { spawnFinished: { text: '', tools: [] } }; await save('root');
   options.scenario.responses = [
-    { agent: 'root', tool: 'spawn_agent', arguments: { agent: 'child', title: 'Review', task: 'Verify' } },
+    { agent: 'root', tool: 'spawn_agent', arguments: { kind: 'child', title: 'Review', goal: 'Verify' } },
     ...finish('child', 'Child evidence.'), ...finish(),
   ];
   const contexts = capture(t);

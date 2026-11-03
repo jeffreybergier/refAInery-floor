@@ -156,8 +156,8 @@ export async function timelineFixture(root, { interrupted = false, padding = 0 }
   for (let i = 0; i < padding; i++) manager.appendMessage(assistant(`Pagination item ${i + 1}.`));
   await flow.flushSessions();
   async function delegate(parentId, definition, depth) {
-    const result = await action(parentId, 'spawn_agent', { agent: definition, title: `Depth ${depth} verification`,
-      task: 'Synthetic nested delegation.' });
+    const result = await action(parentId, 'spawn_agent', { kind: definition, title: `Depth ${depth} verification`,
+      goal: 'Synthetic nested delegation.' });
     await flow.dispatch();
     const id = result.agentID;
     const child = await start(id);
@@ -171,8 +171,8 @@ export async function timelineFixture(root, { interrupted = false, padding = 0 }
   current(rootId).appendMessage(message('user', 'Controller review: the implementation and nested checks returned.'));
   await flow.flushSessions();
   // A second invocation of an existing definition is a different instance.
-  const sibling = await action(rootId, 'spawn_agent', { agent: 'tester', title: 'Independent final review',
-    task: 'Verify the synthetic gallery.' });
+  const sibling = await action(rootId, 'spawn_agent', { kind: 'tester', title: 'Independent final review',
+    goal: 'Verify the synthetic gallery.' });
   await flow.dispatch(); await start(sibling.agentID); await finish(sibling.agentID, 'Independent review passed.');
   await finish(rootId, 'Synthetic gallery complete. No tools, model calls or live services were executed.');
   return { store, flow, request };

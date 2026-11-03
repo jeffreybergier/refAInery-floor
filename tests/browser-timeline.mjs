@@ -27,7 +27,7 @@ try {
   const handoffRun = await runOnce({ config, storage: directory, prompt: 'Original handoff request', apiKey: '',
     selectedModel: model.model, contextWindow: model.contextWindow, compactionReserveTokens: model.compactionReserveTokens,
     registryURL: join(config, model.registry), scenario: { prompt: 'Original handoff request', rootAgent: 'orchestrator', responses: [
-      { agent: 'orchestrator', tool: 'spawn_agent', arguments: { agent: 'tester', title: 'Verify targets', task: handoffTask } },
+      { agent: 'orchestrator', tool: 'spawn_agent', arguments: { kind: 'tester', title: 'Verify targets', goal: handoffTask } },
       { agent: 'tester', tool: 'update_goal', arguments: { status: 'blocked', report: 'Exact blocked child report <script>window.fixturePwned=true</script>' } },
       { agent: 'orchestrator', tool: 'update_goal', arguments: { status: 'complete', report: 'Parent assessed child evidence.' } },
     ] } });

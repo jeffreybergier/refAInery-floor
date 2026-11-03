@@ -101,7 +101,7 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
         !before(state.startedAt, agent.startedAt) || !before(agent.startedAt, state.savedAt) ||
         (agent.endedAt !== null && (!before(agent.startedAt, agent.endedAt) || !before(agent.endedAt, state.savedAt))) ||
         (["completed", "interrupted", "stopped"].includes(agent.status) !== (agent.endedAt !== null)) ||
-        (agent.status === "stopped" && (!explicit || !["completed", "blocked", "paused"].includes(state.status))) ||
+        (agent.status === "stopped" && (!explicit || !["completed", "failed", "blocked"].includes(state.status))) ||
         ((agent.status === "completed") !== (agent.result !== null))) throw new Error("Invalid agent instance");
     if (scoped ? !Object.hasOwn(agent, "outcome") ||
         ((agent.status === "completed") !== (agent.outcome !== null)) || agent.sessions.length > 1 || agent.status === "stopped"
@@ -190,7 +190,8 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
           typeof receipt.report !== "string" || !receipt.report.trim()) throw new Error("Invalid pending goal receipt");
     } else if (pending.report !== undefined) throw new Error("Submission report in historical protocol");
   }
-  const terminal = ["completed", "blocked", "paused"].includes(state.status);
+  const terminal = ["completed", "failed", "blocked"].includes(state.status);
+  const ended = ["completed", "failed"].includes(state.status);
   const finalizer = explicit && !scoped && terminal ? state.agents.find(agent => agent.status === "completed" &&
     Object.entries(state.receipts).some(([key, receipt]) => receipt.action === "update_goal" &&
       key.startsWith(`${agent.sessions.at(-1)?.sessionId}:`))) : root;
@@ -198,10 +199,10 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
   let caller = finalizer?.parentId;
   while (caller) { stoppedCallers.add(caller); caller = seen.get(caller)!.parentId; }
   if (!before(state.startedAt, state.savedAt) ||
-      (state.status === "completed") !== (state.phase === "ended") ||
-      (["blocked", "paused"].includes(state.status)) !== (state.phase === "waiting-for-user") ||
+      ended !== (state.phase === "ended") ||
+      (state.status === "blocked") !== (state.phase === "waiting-for-user") ||
       (state.status === "interrupted") !== (state.phase === "recovery-required") ||
-      (state.status === "completed") !== (state.endedAt !== null) ||
+      ended !== (state.endedAt !== null) ||
       (state.endedAt && !before(state.endedAt, state.savedAt)) ||
       (terminal && (!finalizer || finalizer.status !== "completed" ||
         !definitions.find(agent => agent.id === finalizer.agent)!.availableTools.includes("update_goal") ||
