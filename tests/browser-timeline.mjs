@@ -8,7 +8,8 @@ import { chromium } from 'playwright-core';
 import { createAppServer } from '../source/server.ts';
 import { loadTimeline } from '../source/backend/timeline.ts';
 import { timelineFixture } from './helpers/timeline-fixture.mjs';
-import { jsonlFixture, assistant } from './helpers/jsonl.mjs';
+import { assistant } from './helpers/jsonl.mjs';
+import { currentJsonlFixture } from './helpers/current-run.mjs';
 import { runOnce } from '../source/backend/runner.ts';
 import { modelConfiguration } from '../source/environment.ts';
 
@@ -32,7 +33,7 @@ try {
     ] } });
   const { store, flow } = await timelineFixture(directory, { padding: 240 });
   const interrupted = await timelineFixture(directory, { interrupted: true });
-  const live = await jsonlFixture(directory, 'Live completed-response fixture');
+  const live = await currentJsonlFixture(directory, 'Live completed-response fixture');
   const expected = await loadTimeline(store, flow.state.runId);
   const all = expected.groups.flatMap(group => group.items);
   const mixed = all.find(item => item.blocks.some(block => block.callId === 'fixture-command'));
@@ -320,8 +321,8 @@ try {
   assert.deepEqual(JSON.parse(await paddedCard.locator('.json-payload pre').textContent()), padded.payload);
 
   // Exact per-response tokens/cost/timing are visible without expanding payloads.
-  const intent = { schemaVersion: 1, id: 'call-browser', runId: live.flow.state.runId, sessionId: live.session.sessionId,
-    personalityId: 'orchestrator', revision: 1, startedAt: new Date().toISOString(), endedAt: null, status: 'started',
+  const intent = { schemaVersion: 2, id: 'call-browser', runId: live.flow.state.runId, sessionId: live.session.sessionId,
+    agentId: 'orchestrator', agentInstanceId: live.flow.state.rootAgentId, revision: 1, startedAt: new Date().toISOString(), endedAt: null, status: 'started',
     provider: 'openrouter', requestedModel: 'fixture', actualModel: null, actualModelSource: null, providerResponseId: null,
     registrySnapshotId: null, registryFreshness: 'unavailable', providerUsage: null, reportedCost: null, normalizedUsage: null };
   await live.flow.recordInference(intent);

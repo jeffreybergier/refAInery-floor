@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, lstat, realpath, chmod, rm, open } from "node:fs/promises";
 import { resolve, relative, isAbsolute, join, sep } from "node:path";
 import { Store, safeReadBytes } from "./storage.ts";
-import { loadRun, type RequestRecord } from "./workflow.ts";
+import { loadCurrentRun, type RequestRecord } from "./workflow.ts";
 import { validateRequest } from "./validation.ts";
 import { readSessionBytes, validateSessionEntry, type SessionPublication } from "./sessions.ts";
 import { applyChanges, digest } from "./journal.ts";
@@ -14,7 +14,7 @@ type Row = Record<string, any>;
 type Manifest = { path: string; hash: string | null }[];
 type NativeLine = { entry: any; offset: number; length: number; line: number };
 // Bump for schema OR projection/classification changes; caches are disposable.
-const version = 5;
+const version = 6;
 const schema = `
 CREATE TABLE runs (id TEXT PRIMARY KEY, revision TEXT NOT NULL, journal_hash TEXT NOT NULL,
   journal_prefix TEXT NOT NULL, sequence INTEGER NOT NULL, projection TEXT, prior_active TEXT, manifest TEXT NOT NULL,
@@ -210,7 +210,7 @@ export class TimelineIndex {
     const configBefore = await safeReadBytes(this.store.root, `runs/${runId}/config/frozen.json`);
     const metadataBefore = await optionalBytes(this.store, `runs/${runId}/metadata.json`);
     const contents = new Map<string, Buffer>();
-    const run = await loadRun(this.store, runId, async publication => {
+    const run = await loadCurrentRun(this.store, runId, async publication => {
       const content = await readSessionBytes(this.store, `runs/${runId}`, publication);
       this.metrics.sourceBytes += content.length;
       contents.set(publication.sessionId, content);
@@ -220,7 +220,7 @@ export class TimelineIndex {
     const request = JSON.parse(requestBytes.toString("utf8")) as RequestRecord;
     validateRequest(request);
     if (request.id !== run.state.requestId || (run.state.goal && request.prompt !== run.state.goal.objective) ||
-        (run.state.schemaVersion === 3 && run.state.agents[0]?.agent !== request.rootAgent)) throw new Error("Invalid request linkage");
+        run.state.agents[0]?.agent !== request.rootAgent) throw new Error("Invalid request linkage");
     const paths: Manifest = [`runs/${runId}/workflow.jsonl`, `runs/${runId}/config/frozen.json`, requestPath,
       `runs/${runId}/metadata.json`].map(path => ({ path, hash: null }));
     const watch = await this.watch(paths, run.sessions);
@@ -344,9 +344,8 @@ export class TimelineIndex {
           while (next < added.length && added[next].line <= p.entries + 1) {
             const line = added[next++];
             const entry = line.entry;
-            const number = agent.sessions.findIndex(session => session.sessionId === p.sessionId) + 1;
             const item = append({ ...(line.line === 1 ? {
-              kind: number > 1 ? "rollover" : "session", title: number > 1 ? `Conversation ${number} · Same Agent Continues` : "Conversation Started",
+              kind: "session", title: "Conversation Started",
               blocks: [{ kind: "session", title: "Session Header", text: `Session ${entry.id}\nWorking directory: ${entry.cwd}` }], at: entry.timestamp, payload: entry,
             } : nativeItem(entry)), agentId: agent.id, sessionId: p.sessionId,
               source: { sequence: event.sequence, path: p.path, line: line.line,
@@ -379,7 +378,7 @@ export class TimelineIndex {
         } else if (event.type === "checkpoint") {
           const previous = projection;
           projection = applyChanges(projection, (event.data as any).changes);
-          const active = projection.schemaVersion === 3 ? projection.activeAgentId : null;
+          const active = projection.activeAgentId;
           const source = { sequence: event.sequence, path: "workflow.jsonl", line: event.sequence * 2 - 1, annotation: true };
           const location = journalLines[source.line - 1];
           if (active && priorActive && active !== priorActive) {
@@ -426,7 +425,7 @@ export class TimelineIndex {
       const metadata = { schemaVersion: 3, runId, request: { ...request, prompt: prompt.text, truncated: prompt.truncated },
         status: run.state.status, phase: run.state.phase, startedAt: run.state.startedAt, endedAt: run.state.endedAt,
         savedAt: run.state.savedAt, publishedAt: run.journalEntries.at(-1)!.at,
-        archived: run.metadata.isArchived, incomplete: run.journal.incomplete, legacy: run.state.schemaVersion === 2,
+        archived: run.metadata.isArchived, incomplete: run.journal.incomplete,
         agents: agents.map(({ instructions: _, ...agent }, index) => ({ ...agent, number: index + 1 })), totalItems: ordinal,
         accounting: { calls: run.inferences.length, completed: run.inferences.filter(r => r.revision === 2).length,
           attributed, reportedCost: costs.reduce((a, b) => a + b, 0), costCoverage: costs.length },

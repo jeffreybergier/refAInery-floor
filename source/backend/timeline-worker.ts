@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "./storage.ts";
+import { UnsupportedRunError } from "./workflow.ts";
 import { TimelineIndex, TimelineQueryError } from "./timeline-index.ts";
 
 const temporary = !workerData.cacheDirectory;
@@ -26,7 +27,7 @@ parentPort!.on("message", ({ id, action, args }) => {
         : (() => { throw new Error("Unknown viewer operation"); })();
       parentPort!.postMessage({ id, result });
     } catch (error) {
-      parentPort!.postMessage({ id, error: error instanceof TimelineQueryError
+      parentPort!.postMessage({ id, error: error instanceof TimelineQueryError || error instanceof UnsupportedRunError
         ? { status: error.status, message: error.message }
         : { status: 503, message: "Job records are unavailable or invalid. Nothing was resumed or repaired." } });
     }

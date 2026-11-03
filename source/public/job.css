@@ -168,7 +168,6 @@
 .workflow-group .timeline-item { margin: 0; }
 .item-handoff .item-title::before { content: '↳ '; }
 .item-return .item-title::before { content: '↩ '; }
-.item-rollover .item-title::before { content: '↻ '; }
 .item-error { border: 1px solid #8c5d55; border-left: 3px solid #e49b8f; background: #342321; }
 .item-error .item-title { color: #ffc0b6; font-weight: 600; }
 /* A call and a result share the exact same surface and summary component,

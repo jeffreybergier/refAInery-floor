@@ -186,7 +186,8 @@ The UI highlights submitted reports, and the same text reaches the parent.
 
 There is no `update_task`, latest-response cache, `update_plan`, or separate plan
 bookkeeping. These scoped-goal semantics are **tool protocol v14**, a breaking
-change from v13's request-wide goal authority. Historical runs remain readable.
+change from v13's request-wide goal authority. The chat viewer accepts only v14
+runs; pre-production history is not migrated.
 
 Definitions, skill contents, runtime settings, model selection and extension
 sources are frozen for each run. Invalid catalogs, missing references, invalid
@@ -349,9 +350,9 @@ Search includes full readable
 text even when a match is outside the preview, but excludes opaque signatures,
 image data and redacted reasoning. Search never accepts SQL.
 
-Numbered sticky sections preserve agent ownership, ancestry, resumption and
-historical context rollover in journal causal order. The roster highlights the section being
-read, not worker liveness. Stable group/item links seek directly to the relevant
+Numbered sticky sections preserve agent ownership, ancestry and parent resumption
+in journal causal order. Native compaction stays in the same agent session.
+The roster highlights the section being read, not worker liveness. Stable group/item links seek directly to the relevant
 page without loading intervening history. Tool calls/results retain exact
 session/branch-scoped links and stable T01/T02 references. Applying filters/order
 navigates to a new page; it no longer reverses a full transcript in browser memory.
@@ -378,7 +379,8 @@ completed activity every five seconds on running runs, pauses in hidden tabs,
 and reloads the newest page on change. Open details, filter editing and older
 pages instead receive a Show latest activity link. No token streaming or automatic
 execution is involved. Revision conflicts explicitly request a refresh rather
-than mixing snapshots. Legacy full-snapshot and offset-page APIs remain available.
+than mixing snapshots. Full-snapshot and offset-page APIs remain available with
+the same v14-only chat contract.
 The request list still has no polling or automatic navigation after submission.
 Submission returns success only after initial request/run checkpoints are durable.
 Only one request runs at a time; the existing writer lock and recovery checks also
@@ -390,8 +392,12 @@ workspaces, activation credentials and arbitrary files are not web routes.
 
 New catalog runs use [storage v3](schemas/storage/v3/README.md): one workflow
 journal, one frozen configuration, and native Pi JSONL per conversation. No
-storage migration is required. Historical two-role runs remain readable, but
-v1 personality configuration and two-role execution are retired. Boot and intake
+storage migration is required. The chat read path requires storage v3 **and**
+`refainery-tools-v14`; it rejects older two-role and agent-tree runs with HTTP 422.
+Old pre-production runs may be deleted, including v13 runs whose outer storage
+schema is also v3. Operator configuration should receive best-effort migration
+instead. Separate legacy execution/inspection APIs are outside this viewer
+cleanup; v1 personality configuration and two-role execution are retired. Boot and intake
 require an `agents.json` catalog; missing catalogs never fall back to implicit
 roles. Both v2 and v3 JSON catalogs use the same generic runtime. V2 shared
 guidance lives in `config/catalog-v2.json`; v3 guidance comes solely from its

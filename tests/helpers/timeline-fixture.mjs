@@ -5,20 +5,11 @@ import { AgentWorkflow } from '../../source/backend/agent-workflow.ts';
 import { enqueue, loadRun } from '../../source/backend/workflow.ts';
 import { captureSession } from '../../source/backend/sessions.ts';
 import { assistant } from './jsonl.mjs';
+import { currentConfiguration } from './current-run.mjs';
 
 export const showcasePrompt = 'Structured JSON Showcase — Synthetic Offline Data\nSimple read-only inline HTML tables, ordered message blocks, separate results, bounded previews and complete JSON payloads. No model calls or production data were used.';
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
 const message = (role, content, extra = {}) => ({ role, content, timestamp: Date.now(), ...extra });
-const config = () => ({ schemaVersion: 2, id: identity('config'), rootAgent: 'orchestrator',
-  agents: ['orchestrator', 'implementer', 'tester', 'specialist'].map(id => ({
-    schemaVersion: 2, id, name: id[0].toUpperCase() + id.slice(1),
-    instructions: `Synthetic ${id} instructions. Do not execute tools or contact services; this is a saved UI fixture.`,
-    availableTools: ['get_goal', 'update_goal', 'spawn_agent', 'read', 'write', 'edit', 'bash'],
-    allowedAgents: ['orchestrator', 'implementer', 'tester', 'specialist'], allowedSkills: [],
-    prompts: { firstPrompt: '', firstReply: '', finalAnswer: '', childReview: '' },
-  })), skills: [], extensions: [], runtime: { schemaVersion: 1, maxInferenceCalls: 0, promptTimeoutMs: 0 },
-  sdkVersion: '1.4.0', toolCatalogVersion: 'refainery-tools-v11',
-  models: [{ id: 'default', provider: 'faux', modelId: 'offline-ui-fixture', contextWindow: 250000 }] });
 
 /** Writes real validated workflow journals and native Pi JSONL, not API mocks.
  * Deliberately synthetic: compaction/developer-role/extension examples exercise
@@ -27,7 +18,7 @@ const config = () => ({ schemaVersion: 2, id: identity('config'), rootAgent: 'or
 export async function timelineFixture(root, { interrupted = false, padding = 0 } = {}) {
   const store = new Store(root);
   const request = await enqueue(store, interrupted ? 'Timeline showcase — interrupted synthetic job' : showcasePrompt, 'orchestrator');
-  const flow = new AgentWorkflow(store, request, config());
+  const flow = new AgentWorkflow(store, request, currentConfiguration());
   const sessions = new Map();
   const workspace = store.path('workspaces', request.id);
   await mkdir(workspace, { recursive: true });
@@ -77,7 +68,8 @@ export async function timelineFixture(root, { interrupted = false, padding = 0 }
   }
   async function finish(id, body) {
     current(id).appendMessage(assistant(body)); await flow.flushSessions();
-    await flow.settle(id, body, 'final-response');
+    await action(id, 'update_goal', { status: 'complete', report: body });
+    await flow.settleSubmission(id);
   }
   const rootId = flow.state.rootAgentId;
   const manager = await start(rootId);
@@ -145,7 +137,7 @@ export async function timelineFixture(root, { interrupted = false, padding = 0 }
   manager.appendSessionInfo('Synthetic Pi event gallery');
   manager.appendContextEdit(original, { content: 'Replacement affects model context, not raw history.' });
   manager.appendContextEdit(original, null);
-  manager.appendCompaction('Synthetic imported compaction record. Current agents use native compaction; this fixture also retains legacy rollover history.', original, 50000);
+  manager.appendCompaction('Synthetic native compaction record; the agent continues in the same session.', original, 50000);
   manager.branchWithSummary(original, 'Alternative branch example; original events remain visible as off-branch history.');
   manager.appendMessage(message('system', '', { sections: { tools: null, guidance: 'A later prompt section patch.' }, toolsRemoved: [{ name: 'read' }] }));
   manager.appendMessage(assistant('Continuing on the active branch.'));
@@ -173,14 +165,6 @@ export async function timelineFixture(root, { interrupted = false, padding = 0 }
     await flow.flushSessions();
     if (depth < 5) await delegate(id, depth === 1 ? 'tester' : 'specialist', depth + 1);
     current(id).appendMessage(message('user', 'Controller review prompt after the child returned.'));
-    if (depth === 1) {
-      current(id).appendMessage(assistant('Synthetic context handover; continue this same agent.'));
-      await flow.flushSessions();
-      await flow.settle(id, 'Preserve the task and continue in conversation two.', 'context-limit');
-      const continued = await start(id);
-      continued.appendMessage(assistant('Same instance, new conversation after context rollover.'));
-      await flow.flushSessions();
-    }
     await finish(id, `Depth ${depth} verification complete.`);
   }
   await delegate(rootId, 'implementer', 1);
@@ -190,7 +174,6 @@ export async function timelineFixture(root, { interrupted = false, padding = 0 }
   const sibling = await action(rootId, 'spawn_agent', { agent: 'tester', title: 'Independent final review',
     task: 'Verify the synthetic gallery.' });
   await flow.dispatch(); await start(sibling.agentID); await finish(sibling.agentID, 'Independent review passed.');
-  await action(rootId, 'update_goal', { status: 'complete' });
   await finish(rootId, 'Synthetic gallery complete. No tools, model calls or live services were executed.');
   return { store, flow, request };
 }

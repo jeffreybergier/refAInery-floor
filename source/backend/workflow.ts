@@ -295,16 +295,34 @@ export async function queuedRequests(store: Store): Promise<RequestRecord[]> {
   return data.requests.filter(r => !used.has(r.id)).sort((a, b) => a.receivedAt.localeCompare(b.receivedAt) || a.id.localeCompare(b.id));
 }
 
+export class UnsupportedRunError extends Error {
+  readonly status = 422;
+  constructor() {
+    super("Unsupported run format. The chat viewer requires storage v3 with refainery-tools-v14; pre-production history is not migrated.");
+  }
+}
+
+/** Current chat contract. Legacy execution/inspection APIs are separate from
+ * the viewer and do not opt into this boundary. */
+export async function loadCurrentRun(store: Store, id: string,
+  verifySession?: (publication: SessionPublication) => Promise<void>) {
+  const run = await loadRun(store, id, verifySession, true);
+  if (run.state.schemaVersion !== 3) throw new UnsupportedRunError();
+  return { ...run, state: run.state };
+}
+
 /** Rebuild control state without loading Pi or executing frozen extensions.
  * Internal index readers can supply a prefix verifier to defer native parsing;
  * they must validate the native tree/history before publishing their projection.
  * Ordinary execution/readers always use the complete native validator. */
 export async function loadRun(store: Store, id: string,
-  verifySession?: (publication: SessionPublication) => Promise<void>) {
+  verifySession?: (publication: SessionPublication) => Promise<void>, currentOnly = false) {
   if (!/^run-[a-zA-Z0-9-]+$/.test(id)) throw new Error("Invalid run directory");
   const prefix = `runs/${id}`;
-  const { entries, incomplete } = await readJournal(store, prefix);
   const configuration = JSON.parse(await safeRead(store.root, `${prefix}/config/frozen.json`));
+  if (currentOnly && (configuration.schemaVersion !== 3 ||
+      configuration.toolCatalogVersion !== "refainery-tools-v14")) throw new UnsupportedRunError();
+  const { entries, incomplete } = await readJournal(store, prefix);
   let state: RunCheckpoint | undefined;
   const history: { number: number; savedAt: string; phase: string; status: string; sequence: number }[] = [];
   const documents = new Map<string, string>(), sessions = new Map<string, SessionPublication>(), inferences = new Map<string, Inference>();
@@ -318,6 +336,7 @@ export async function loadRun(store: Store, id: string,
       const projection = applyChanges(state ? withoutConfiguration(state) : null, data.changes) as object;
       if (Object.hasOwn(projection, "configuration")) throw new Error("Configuration in checkpoint delta");
       const next = { ...projection, configuration } as RunCheckpoint;
+      if (currentOnly && next.schemaVersion !== 3) throw new UnsupportedRunError();
       if (state && state.schemaVersion !== next.schemaVersion) throw new Error("Changed checkpoint version");
       if (next.schemaVersion === 3) validateAgentCheckpoint(next, state as AgentCheckpoint | undefined);
       else validateCheckpoint(next, state as Checkpoint | undefined);

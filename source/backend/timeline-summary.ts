@@ -22,7 +22,7 @@ export const searchText = (text: string) => text.normalize("NFC").toLowerCase();
 export function summarize(item: TimelineItem) {
   const report = item.kind === "tool-result" && item.blocks.some(block => block.field === "details.report");
   const handoff = report ? "result" : item.blocks.find(block => block.handoff)?.handoff;
-  const workflow = report || ["handoff", "return", "rollover", "lifecycle"].includes(item.kind);
+  const workflow = report || ["handoff", "return", "lifecycle"].includes(item.kind);
   const conversation = ["agent", "user", "system", "developer", "extension"].includes(item.kind);
   const message = conversation && item.blocks.some(b => b.kind === "image" || (b.kind === "text" && b.text.trim()));
   const calls = item.blocks.flatMap((block, index) => block.kind === "tool-call" ? [index] : []);

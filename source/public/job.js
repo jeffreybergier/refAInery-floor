@@ -122,7 +122,6 @@ function renderHeader(data) {
   document.querySelector('#snapshot-note').textContent = `Published ${date(data.publishedAt)}. Status is a saved checkpoint, not proof that a worker is alive. Details are pinned to this revision.`;
   const warnings = [];
   if (data.incomplete) warnings.push('The journal has an unpublished tail. Only committed events are shown; recovery may be required.');
-  if (data.legacy) warnings.push('Historical two-role run: deeper ancestry was not recorded.');
   if (location.hash) warnings.push('Source links show all levels and clear search so the target can be inspected.');
   if (warnings.length) { const notice = document.querySelector('#job-warning'); notice.hidden = false; notice.textContent = warnings.join(' '); }
   for (const agent of data.agents) agents.set(agent.id, agent);

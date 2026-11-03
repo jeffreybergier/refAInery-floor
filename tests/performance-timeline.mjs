@@ -8,13 +8,14 @@ import { gzipSync } from 'node:zlib';
 import { chromium } from 'playwright-core';
 import { TimelineIndex } from '../source/backend/timeline-index.ts';
 import { createAppServer } from '../source/server.ts';
-import { jsonlFixture, assistant } from './helpers/jsonl.mjs';
+import { assistant } from './helpers/jsonl.mjs';
+import { currentJsonlFixture } from './helpers/current-run.mjs';
 
 const directory = await mkdtemp(join(tmpdir(), 'refainery-timeline-performance-'));
 let index, server, browser;
 try {
   await mkdir(join(directory, 'source'));
-  const f = await jsonlFixture(join(directory, 'source'), 'Large offline timeline performance fixture');
+  const f = await currentJsonlFixture(join(directory, 'source'), 'Large offline timeline performance fixture');
   for (let n = 1; n <= 6000; n++) {
     const message = assistant(`Response ${n}. ` + 'Readable saved text, not a hidden full payload. '.repeat(50));
     const callId = `performance-read-${n}`;

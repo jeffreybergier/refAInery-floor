@@ -9,16 +9,17 @@ import { TimelineReader } from '../source/backend/timeline-reader.ts';
 import { loadTimeline } from '../source/backend/timeline.ts';
 import { digest } from '../source/backend/journal.ts';
 import { timelineFixture } from './helpers/timeline-fixture.mjs';
-import { jsonlFixture, assistant } from './helpers/jsonl.mjs';
+import { assistant } from './helpers/jsonl.mjs';
+import { currentJsonlFixture } from './helpers/current-run.mjs';
 import { createAppServer } from '../source/server.ts';
 
 const query = (values = {}) => ({ level: 4, q: '', order: 'asc', limit: 100, ...values });
 const flat = data => data.groups.flatMap(group => group.items);
-async function setup(t, options = {}, legacy = false) {
+async function setup(t, options = {}, minimal = false) {
   const directory = await mkdtemp(join(tmpdir(), 'refainery-index-test-'));
   const source = join(directory, 'source'), cache = join(directory, 'cache');
   await mkdir(source);
-  const fixture = await (legacy ? jsonlFixture(source) : timelineFixture(source, options));
+  const fixture = await (minimal ? currentJsonlFixture(source) : timelineFixture(source, options));
   let index = await TimelineIndex.open(fixture.store, cache);
   t.after(async () => { index.close(); await rm(directory, { recursive: true, force: true }); });
   return { ...fixture, directory, cache, get index() { return index; }, async reopen() {
@@ -92,7 +93,7 @@ test('tiers are cumulative, mixed messages retain source block indexes, and the 
   const levels = [];
   for (let level = 1; level <= 4; level++) levels.push(await collect(f.index, run, { level }));
   for (let n = 0; n < 3; n++) assert(levels[n].every(i => levels[n + 1].some(j => j.id === i.id)));
-  assert(levels[0].every(i => i.isError || ['handoff', 'return', 'rollover', 'lifecycle'].includes(i.kind)));
+  assert(levels[0].every(i => i.isError || i.handoff === 'result' || ['handoff', 'return', 'lifecycle'].includes(i.kind)));
   assert(levels[1].some(i => i.kind === 'agent')); assert(levels[2].some(i => i.kind === 'tool-result'));
   assert(levels[3].filter(i => i.isError).every(i => levels[0].some(j => i.id === j.id)));
   const mixed = levels[1].find(i => i.blocks.some(b => b.text.includes('interleaved reasoning')));
@@ -292,8 +293,8 @@ test('cache loss/corruption rebuilds without changing IDs; unsafe cache and sess
 test('per-response accounting joins exact provider IDs, labels reported vs estimated cost, and never double-counts tokens', async t => {
   const f = await setup(t, {}, true); const run = f.flow.state.runId;
   const startedAt = new Date().toISOString();
-  const intent = { schemaVersion: 1, id: 'call-accounting', runId: run, sessionId: f.session.sessionId,
-    personalityId: 'orchestrator', revision: 1, startedAt, endedAt: null, status: 'started',
+  const intent = { schemaVersion: 2, id: 'call-accounting', runId: run, sessionId: f.session.sessionId,
+    agentId: 'orchestrator', agentInstanceId: f.flow.state.rootAgentId, revision: 1, startedAt, endedAt: null, status: 'started',
     provider: 'openrouter', requestedModel: 'alias', actualModel: null, actualModelSource: null,
     providerResponseId: null, registrySnapshotId: null, registryFreshness: 'unavailable',
     providerUsage: null, reportedCost: null, normalizedUsage: null };
@@ -387,8 +388,8 @@ test('a writer racing a warm verification is not acknowledged by the next revisi
 
 test('ambiguous provider IDs never guess accounting links or charge synthetic assistant history', async t => {
   const f = await setup(t, {}, true); const run = f.flow.state.runId;
-  const intent = { schemaVersion: 1, id: 'call-ambiguous', runId: run, sessionId: f.session.sessionId,
-    personalityId: 'orchestrator', revision: 1, startedAt: new Date().toISOString(), endedAt: null, status: 'started',
+  const intent = { schemaVersion: 2, id: 'call-ambiguous', runId: run, sessionId: f.session.sessionId,
+    agentId: 'orchestrator', agentInstanceId: f.flow.state.rootAgentId, revision: 1, startedAt: new Date().toISOString(), endedAt: null, status: 'started',
     provider: 'openrouter', requestedModel: 'fixture', actualModel: null, actualModelSource: null, providerResponseId: null,
     registrySnapshotId: null, registryFreshness: 'unavailable', providerUsage: null, reportedCost: null, normalizedUsage: null };
   await f.flow.recordInference(intent);

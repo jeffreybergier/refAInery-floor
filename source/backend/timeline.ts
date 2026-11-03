@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { Store, safeRead } from "./storage.ts";
-import { loadRun, orchestratorSessions, type RunCheckpoint, type RequestRecord } from "./workflow.ts";
+import { loadCurrentRun, type RequestRecord } from "./workflow.ts";
+import type { AgentCheckpoint } from "./agent-workflow.ts";
 import { applyChanges, digest } from "./journal.ts";
 import { readSession, type SessionPublication } from "./sessions.ts";
 import { validateRequest } from "./validation.ts";
@@ -22,33 +23,17 @@ export interface TimelineGroup {
   resumed: boolean; items: TimelineItem[];
 }
 
-/** Explicit legacy adapter: old worker attempts remain separate instances. */
-export function timelineAgents(state: RunCheckpoint): TimelineAgent[] {
+/** The viewer consumes current agent instances directly, without legacy adapters. */
+export function timelineAgents(state: AgentCheckpoint): TimelineAgent[] {
   const agents: TimelineAgent[] = [];
-  if (state.schemaVersion === 3) {
-    for (const agent of state.agents) {
-      const definition = state.configuration.agents.find(item => item.id === agent.agent)!;
-      const parent = agents.find(item => item.id === agent.parentId);
-      agents.push({ id: agent.id, definition: agent.agent, name: definition.name,
-        parentId: agent.parentId, depth: parent ? parent.depth + 1 : 0,
-        ancestry: [...(parent?.ancestry ?? []), `${definition.name} · ${agent.id}`],
-        status: agent.status, title: agent.title, instructions: definition.instructions,
-        sessions: agent.sessions.map(session => ({ sessionId: session.sessionId, sessionPath: session.sessionPath })) });
-    }
-  } else {
-    const root = state.configuration.personalities.find(item => item.role === "orchestrator");
-    agents.push({ id: "orchestrator", definition: root?.id ?? "orchestrator", name: root?.name ?? "Orchestrator",
-      parentId: null, depth: 0, ancestry: [root?.name ?? "Orchestrator"], status: state.status,
-      title: "Request", instructions: root?.instructions ?? "",
-      sessions: orchestratorSessions(state).filter(session => session.sessionId).map(session => ({ sessionId: session.sessionId, sessionPath: session.sessionPath })) });
-    for (const task of state.tasks) for (const attempt of task.attempts) {
-      const definition = state.configuration.personalities.find(item => item.id === attempt.personality);
-      const name = definition?.name ?? attempt.personality ?? "Worker";
-      agents.push({ id: attempt.id, definition: attempt.personality ?? "worker", name,
-        parentId: "orchestrator", depth: 1, ancestry: [agents[0].name, `${name} · ${attempt.id}`],
-        status: attempt.status, title: task.title, instructions: definition?.instructions ?? "",
-        sessions: [{ sessionId: attempt.sessionId, sessionPath: attempt.sessionPath }] });
-    }
+  for (const agent of state.agents) {
+    const definition = state.configuration.agents.find(item => item.id === agent.agent)!;
+    const parent = agents.find(item => item.id === agent.parentId);
+    agents.push({ id: agent.id, definition: agent.agent, name: definition.name,
+      parentId: agent.parentId, depth: parent ? parent.depth + 1 : 0,
+      ancestry: [...(parent?.ancestry ?? []), `${definition.name} · ${agent.id}`],
+      status: agent.status, title: agent.title, instructions: definition.instructions,
+      sessions: agent.sessions.map(session => ({ sessionId: session.sessionId, sessionPath: session.sessionPath })) });
   }
   return agents;
 }
@@ -59,7 +44,7 @@ export function timelineAgents(state: RunCheckpoint): TimelineAgent[] {
  */
 export async function loadTimeline(store: Store, runId: string) {
   const sessions = new Map<string, Awaited<ReturnType<typeof readSession>>>();
-  const run = await loadRun(store, runId, async publication => {
+  const run = await loadCurrentRun(store, runId, async publication => {
     sessions.set(publication.sessionId, await readSession(store, `runs/${runId}`, publication));
   });
   const request = JSON.parse(await safeRead(store.root, `requests/${run.state.requestId}.json`)) as RequestRecord;
@@ -109,9 +94,8 @@ export async function loadTimeline(store: Store, runId: string) {
       const count = counts.get(publication.sessionId) ?? 0;
       if (count > publication.entries) throw new Error("Session publication regressed");
       if (!counts.has(publication.sessionId)) {
-        const number = agent.sessions.findIndex(item => item.sessionId === publication.sessionId) + 1;
-        append({ agentId: agent.id, sessionId: publication.sessionId, kind: number > 1 ? "rollover" : "session",
-          title: number > 1 ? `Conversation ${number} · Same Agent Continues` : "Conversation Started",
+        append({ agentId: agent.id, sessionId: publication.sessionId, kind: "session",
+          title: "Conversation Started",
           blocks: [{ kind: "session", title: "Session Header", text: `Session ${session.header.id}\nWorking directory: ${session.header.cwd}` }],
           at: session.header.timestamp, source: { sequence: journal.sequence, path: publication.path, line: 1 }, payload: session.header });
       }
@@ -140,7 +124,7 @@ export async function loadTimeline(store: Store, runId: string) {
     } else if (journal.type === "checkpoint") {
       const previous = projection;
       projection = applyChanges(projection, (journal.data as { changes: unknown }).changes);
-      const active = projection.schemaVersion === 3 ? projection.activeAgentId : null;
+      const active = projection.activeAgentId;
       const source = { sequence: journal.sequence, path: "workflow.jsonl", line: journal.sequence * 2 - 1, annotation: true };
       if (active && priorActive && active !== priorActive) {
         const from = agents.find(agent => agent.id === priorActive)!;
@@ -176,7 +160,7 @@ export async function loadTimeline(store: Store, runId: string) {
     startedAt: run.state.startedAt, endedAt: run.state.endedAt, savedAt: run.state.savedAt,
     archived: run.metadata.isArchived, incomplete: run.journal.incomplete,
     revision: digest(`timeline-records-v3:${run.journal.hash}`),
-    agents, groups, totalItems: items.length, legacy: run.state.schemaVersion === 2,
+    agents, groups, totalItems: items.length,
     sessions: run.sessions.map(publication => ({ sessionId: publication.sessionId,
       url: `/api/v2/sessions/${runId}/${publication.sessionId}/download?revision=${publication.sha256}` })) };
 }

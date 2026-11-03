@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { Store, requireText } from "./backend/storage.ts";
-import { loadProduction, loadRun } from "./backend/workflow.ts";
+import { loadProduction, loadRun, UnsupportedRunError } from "./backend/workflow.ts";
 import { readSession } from "./backend/sessions.ts";
 import { SCRIPT_FREE_DOCUMENT_POLICY } from "./backend/pi-export.ts";
 import { SubmissionError, type WebDispatch } from "./backend/web-dispatch.ts";
@@ -207,8 +207,9 @@ export function createAppServer(_preview?: undefined, production?: Store,
         // The viewer reads one complete validated snapshot. Keep the existing
         // bounded, revision-pinned page API for other saved-record consumers.
         sendJSON(200, { ...(fullSnapshot ? timeline : timelinePage(timeline, offset, limit)), environment });
-      } catch {
-        sendJSON(503, { error: "Job records are unavailable or invalid. Nothing was resumed or repaired." });
+      } catch (error) {
+        sendJSON(error instanceof UnsupportedRunError ? error.status : 503,
+          { error: error instanceof UnsupportedRunError ? error.message : "Job records are unavailable or invalid. Nothing was resumed or repaired." });
       }
       return;
     }

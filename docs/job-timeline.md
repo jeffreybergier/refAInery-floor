@@ -109,8 +109,8 @@ pages; a page repeats their stable header without renumbering them.
 
 Levels are cumulative:
 
-1. **Workflow:** submitted goal reports, delegation, returns, historical rollover
-   and run lifecycle markers.
+1. **Workflow:** submitted goal reports, delegation, returns and run lifecycle
+   markers.
 2. **Conversation:** harness/input and agent text/image notices, exact assignments,
    goal context, submission attempts/acknowledgments, and delivered child reports.
 3. **Activity:** compact calls, results (including failures) and other technical/session events.
@@ -120,8 +120,8 @@ Levels are cumulative:
 Successful `update_goal` results carrying a submitted report render as readable
 report cards at level 1, not ordinary collapsed tool JSON. The exact report is
 plain text, subject to the same bounded preview/full-detail rules; source links
-retain the complete native acknowledgment and submitted outcome. Legacy status
-updates without reports are labeled submission responses, not accepted reports.
+retain the complete native acknowledgment and submitted outcome. Malformed or
+failed acknowledgments are labeled submission responses, not accepted reports.
 
 Conversation includes the handoff protocol even when it travels through tools:
 
@@ -208,8 +208,16 @@ Only adjacent original standalone pairs get connecting brackets; filtering canno
 create false adjacency. All branches remain visible, with off-branch records
 explicitly marked. Compaction/context edits never replace raw history here.
 
-Historical v2 two-role runs retain the explicit root/attempt adapter. No deeper
-ancestry is invented and no migration is required.
+The chat reader accepts only storage v3 with `refainery-tools-v14`. Storage v3
+alone is not sufficient: v12/v13 agent-tree runs also predate scoped reports and
+native compaction. Unsupported runs receive HTTP 422 from indexed, full-snapshot,
+offset-page, and record-detail reads; they are not adapted or migrated. There is
+no two-role adapter, legacy warning, or multi-session rollover presentation.
+The cache format was bumped so older projections cannot bypass this boundary.
+
+refAInery is pre-production: old runs may be deleted, while operator configuration
+should receive best-effort migration to newer schemas. This viewer restriction
+does not remove the separate legacy execution/inspection APIs.
 
 ## Full details and rendering safety
 
@@ -339,7 +347,7 @@ fonts, frontend framework, database file download, or browser SQL engine is adde
 
 `python3 refinery.py test check` runs all existing checks plus:
 
-- Indexed/canonical timeline parity, v2/v3 history, all tiers and mixed blocks,
+- Indexed/canonical v14 timeline parity, pre-v14 rejection, all tiers and mixed blocks,
   the independent tool-error override (including query scope, diagnostics, counts
   and old-cache rebuilding), branch-safe tool links, keyset forward/back/reverse
   pages and target seeking.

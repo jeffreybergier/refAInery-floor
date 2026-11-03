@@ -16,23 +16,24 @@ async function fixture(t, options) {
 }
 const flat = data => data.groups.flatMap(group => group.items);
 const blocks = data => flat(data).flatMap(item => item.blocks);
-test('timeline preserves each native record, exact payload and causal order across parent returns and rollover', async t => {
+test('timeline preserves each native record, exact payload and causal order across parent returns and native compaction', async t => {
   const { store, flow } = await fixture(t);
   const data = await loadTimeline(store, flow.state.runId), items = flat(data);
   assert.equal(data.schemaVersion, 2);
-  assert.equal(data.legacy, false);
+  assert.equal(Object.hasOwn(data, 'legacy'), false);
   assert.equal(data.agents.length, 7);
   assert.equal(data.agents.at(-2).depth, 5);
   assert.deepEqual(data.groups.filter(g => g.agentId).map(g => g.agentId), [
     'agent-001', 'agent-002', 'agent-003', 'agent-004', 'agent-005', 'agent-006',
-    'agent-005', 'agent-004', 'agent-003', 'agent-002', 'agent-002', 'agent-001', 'agent-007', 'agent-001',
+    'agent-005', 'agent-004', 'agent-003', 'agent-002', 'agent-001', 'agent-007', 'agent-001',
   ]);
   const root = data.groups.filter(g => g.agentId === 'agent-001');
   assert.deepEqual(root.map(g => g.resumed), [false, true, true]);
   assert.equal(new Set(root.map(g => g.sessionId)).size, 1);
   assert.equal(items.filter(i => i.kind === 'handoff').length, 6);
   assert.equal(items.filter(i => i.kind === 'return').length, 6);
-  assert.equal(items.filter(i => i.kind === 'rollover').length, 1);
+  assert.equal(items.filter(i => i.kind === 'rollover').length, 0);
+  assert(data.agents.every(agent => agent.sessions.length === 1));
   assert(items.every((item, i) => !i || item.source.sequence >= items[i - 1].source.sequence));
   assert.equal(new Set(items.map(i => i.id)).size, items.length);
   const seen = new Set();
@@ -56,7 +57,7 @@ test('timeline preserves each native record, exact payload and causal order acro
   assert.equal(seen.size, [...files.entries()].filter(([path]) => path.startsWith('sessions/')).reduce((count, [, lines]) => count + lines.length, 0));
   const kinds = new Set([...items.map(i => i.kind), ...blocks(data).map(b => b.kind)]);
   for (const kind of ['user', 'system', 'developer', 'agent', 'reasoning', 'tool-call', 'tool-result', 'nested-tool',
-    'image', 'shell', 'extension', 'notice', 'unknown', 'usage', 'context', 'session', 'handoff', 'return', 'rollover', 'lifecycle']) assert(kinds.has(kind), kind);
+    'image', 'shell', 'extension', 'notice', 'unknown', 'usage', 'context', 'session', 'handoff', 'return', 'lifecycle']) assert(kinds.has(kind), kind);
   assert(items.some(i => i.source.activeBranch === false));
   assert(!JSON.stringify(blocks(data)).includes('DO NOT DISPLAY REDACTED FIXTURE TEXT'));
   assert(!JSON.stringify(blocks(data)).includes('encrypted-fixture-payload'));
@@ -133,14 +134,13 @@ test('only durable native prefixes and committed journal entries are visible; co
   await writeFile(path, changed);
   await assert.rejects(loadTimeline(store, flow.state.runId), /Changed published session|Invalid/);
 });
-test('legacy native sessions remain readable without inventing a v3 tree', async t => {
+test('legacy two-role runs are rejected instead of adapted to a current tree', async t => {
   const root = await mkdtemp(join(tmpdir(), 'refainery-legacy-timeline-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const fixture = await jsonlFixture(root);
   fixture.manager.appendMessage(assistant('Legacy reply')); await fixture.publish();
-  const data = await loadTimeline(fixture.store, fixture.flow.state.runId);
-  assert.equal(data.legacy, true); assert.equal(data.agents[0].id, 'orchestrator');
-  assert(blocks(data).some(block => block.text === 'Legacy reply'));
+  await assert.rejects(loadTimeline(fixture.store, fixture.flow.state.runId),
+    { status: 422, message: /Unsupported run format/ });
 });
 test('archived interrupted jobs keep errors inside their assistant record and unpaired calls inside content', async t => {
   const { store, flow } = await fixture(t, { interrupted: true });
