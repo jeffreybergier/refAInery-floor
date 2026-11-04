@@ -91,6 +91,14 @@ response ID exists. Custom entries do not participate in model context. The
 original Pi message and its error remain unchanged. No extra model calls or
 retries are introduced. Successful calls need no diagnostic session entry.
 
+Tool-only streak interventions are distinct native `custom_message` entries
+with `customType: refainery-tool-loop-check`, exact prompt text in `content`,
+`display: true`, and `details: {source: "harness-event", agentInstanceId, rounds: 20}`.
+Unlike the diagnostic `custom` entries above, these messages enter model context
+through Pi's user-role conversion. They are published before the next inference
+intent, do not fabricate model output, and do not alter assignment state. Their
+text comes from `toolOnlyLoopPrompt` in the frozen `workflow.ts` extension.
+
 Run-checkpoint Git publication includes request records, journal, frozen
 configuration/extensions, referenced registry snapshots and published sessions.
 Registry refreshes independently commit every new catalog snapshot before making

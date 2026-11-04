@@ -34,7 +34,12 @@ export function nativeItem(entry: any): RecordPreview {
     at: entry.timestamp, blocks, payload: entry };
   const add = (kind: string, title: string, body: unknown, extra: Partial<TimelineBlock> = {}) =>
     blocks.push({ kind, title, text: text(body), ...extra });
-  if (entry.type === "custom" && entry.customType === "refainery.model-failure") {
+  if (entry.type === "custom_message" && entry.customType === "refainery-tool-loop-check") {
+    result.kind = "extension";
+    result.title = "Tool-only Loop Check";
+    add("text", "Harness prompt", entry.content, { field: "content" });
+    add("notice", "Consecutive tool-only rounds", entry.details?.rounds, { field: "details.rounds" });
+  } else if (entry.type === "custom" && entry.customType === "refainery.model-failure") {
     result.kind = "extension";
     result.title = "Model Failure Diagnostics";
     result.isError = true;

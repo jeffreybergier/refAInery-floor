@@ -15,6 +15,7 @@ import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import type { ScriptedResponses } from "./scenario.ts";
 import { workflowMessages } from "./agent-prompts.ts";
 import { resolveModelLimits } from "./model-limits.ts";
+import { ToolOnlyRounds, toolOnlyRoundInterval } from "./tool-only-rounds.ts";
 import { diagnosticFetch, observeRequest, observeFailure, observeStreamFailure,
   type ModelDiagnostics } from "./model-diagnostics.ts";
 import { lifecycleTools, hasMessage, type LifecyclePrompts, type LifecycleMessage, type LifecycleName } from "./lifecycle-tools.ts";
@@ -80,6 +81,7 @@ export class PiAdapter {
   private calls = 0;
   private fatal = false;
   private sessions = new Set<AgentSession>();
+  private toolOnlyRounds = new Map<string, ToolOnlyRounds>();
   readonly store: Store;
   readonly workflow: AgentWorkflow;
   readonly registry: Registry;
@@ -390,6 +392,29 @@ export class PiAdapter {
     if (JSON.stringify(session.getActiveToolNames().sort()) !== JSON.stringify(expected)) {
       session.dispose(); throw new Error("Unexpected active tool set");
     }
+    // Key by instance, not definition/session: siblings are independent, and
+    // compaction, child handoff, or legacy rollover cannot erase the streak.
+    const toolOnlyRounds = this.toolOnlyRounds.get(binding.instanceId) ?? new ToolOnlyRounds();
+    this.toolOnlyRounds.set(binding.instanceId, toolOnlyRounds);
+    const queueToolLoopCheck = () => {
+      if (!toolOnlyRounds.due || this.fatal || contextHandback || injectionAbort.signal.aborted || yielded() ||
+          this.workflow.state.status !== "running" || this.workflow.state.activeAgentId !== binding.instanceId ||
+          this.workflow.instance(binding.instanceId).status !== "running") return;
+      try {
+        if (typeof workflow.toolOnlyLoopPrompt !== "string") throw new Error("Missing frozen tool-loop prompt");
+        // Native custom steering is persisted and sent as user-role context.
+        // System-role steering would be discarded by the v3 forced-system-prompt
+        // projection. Never wake a terminated/delegating agent to deliver this.
+        session.agent.steer({ role: "custom", customType: "refainery-tool-loop-check",
+          content: workflow.toolOnlyLoopPrompt, display: true,
+          details: { source: "harness-event", agentInstanceId: binding.instanceId, rounds: toolOnlyRoundInterval },
+          timestamp: Date.now() });
+        toolOnlyRounds.prompted();
+      } catch {
+        this.fatal = true; session.agent.abort();
+        throw new Error("Cannot queue tool-only loop check");
+      }
+    };
     const oldBefore = session.agent.beforeToolCall;
     session.agent.beforeToolCall = async (context, signal) => {
       if (this.fatal || signal?.aborted) return { block: true, reason: "Run halted" };
@@ -493,8 +518,13 @@ export class PiAdapter {
     // blocks state-changing calls and all subsequent model dispatches.
     session.agent.subscribe(async (event) => {
       if (event.type === "turn_end") {
-        try { await this.persist(session); }
-        catch { this.fatal = true; session.agent.abort(); throw new Error("Cannot persist Pi turn"); }
+        try {
+          if (event.message.role === "assistant") {
+            toolOnlyRounds.observe(event.message);
+            if (!["error", "aborted", "length"].includes(event.message.stopReason)) queueToolLoopCheck();
+          }
+          await this.persist(session);
+        } catch { this.fatal = true; session.agent.abort(); throw new Error("Cannot persist Pi turn"); }
         return;
       }
       if (event.type !== "message_end" || event.message.role !== "assistant") return;
@@ -521,6 +551,9 @@ export class PiAdapter {
             try { await session.prompt(input.message.text); }
             finally { pendingLifecycle = undefined; }
           };
+          // A threshold reached on spawn_agent waits until the parent's next
+          // prompted phase; the child's text/tools must not reset its counter.
+          queueToolLoopCheck();
           await send(prompt);
           const reminder = lifecycle?.finalAnswer;
           if (!this.fatal && (reminder ? hasMessage(reminder) : finalAnswer.trim())) {

@@ -315,6 +315,30 @@ are no new depth, process, output, CPU, memory, or shell caps. Pi's native tool
 cancellation/timeouts and provider limits remain. Unlimited runs can incur
 unbounded costs.
 
+### Tool-only loop checks
+
+Each agent instance counts consecutive completed model rounds with tool calls
+and **no non-whitespace answer text**. One model response plus all its tool
+results is one round, even if it calls multiple tools. Any ordinary model text
+resets the count, including text alongside tools. Thinking, tool-result text,
+and harness messages do not reset it. Empty/thinking-only replies without tools
+and failed/truncated attempts do not advance it or create retries.
+
+After 20 qualifying rounds, Pi receives a labeled harness steering prompt after
+all tools finish and before the next model request. The counter then resets;
+another 20 qualifying rounds can prompt again. This does not cancel execution,
+start a new session, or add a hard round limit. Compaction and child delegation
+preserve the per-instance count. A threshold reached on `spawn_agent` waits for
+the parent's resumption; successful goal submission never triggers another turn.
+
+Edit **`toolOnlyLoopPrompt` in `source/extensions/workflow.ts`** to author the
+message. Its initial value is exactly `"TODO:"`; it is intentionally not a useful
+instruction until you replace it. Like other workflow extension source, the text
+is frozen for each new run, so editing it does not change an existing run. The
+injected prompt is retained as a native `refainery-tool-loop-check` custom message
+and displayed as a **Tool-only Loop Check** card. It reaches the provider as
+user-role context, not as model output or a replacement system prompt.
+
 ### Model-failure diagnostics
 
 New inference results include content-free diagnostics: configured context and

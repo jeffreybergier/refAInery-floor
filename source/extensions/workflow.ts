@@ -13,6 +13,9 @@ export const workflowText = {
   spawn_agent: "Spawn an agent of the kind that best matches the goal you are assigning it. When the agent is finished, it will provide a repo of its work. Spawned subagents have not context outside of the goal your provide it. Ensure that you provide enough context so that the agent can complete the goal you request.",
 };
 
+// ── Harness prompts: user-authored, frozen with each run ──────────
+export const toolOnlyLoopPrompt = "TODO:";
+
 // ── Tool schemas and implementation ──────────────────────────────
 export const workflowToolNames = ["get_goal", "agent_type_list", "update_goal", "spawn_agent"] as const;
 type Action = typeof workflowToolNames[number];
