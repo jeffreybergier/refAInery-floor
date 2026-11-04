@@ -15,6 +15,8 @@ import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import type { ScriptedResponses } from "./scenario.ts";
 import { workflowMessages } from "./agent-prompts.ts";
 import { resolveModelLimits } from "./model-limits.ts";
+import { diagnosticFetch, observeRequest, observeFailure, observeStreamFailure,
+  type ModelDiagnostics } from "./model-diagnostics.ts";
 import { lifecycleTools, hasMessage, type LifecyclePrompts, type LifecycleMessage, type LifecycleName } from "./lifecycle-tools.ts";
 
 export interface LifecycleInput { event: LifecycleName; message: LifecycleMessage; data?: unknown }
@@ -42,6 +44,7 @@ export interface Inference {
   registrySnapshotId: string | null; registryFreshness: string;
   providerUsage: unknown; reportedCost: unknown; normalizedUsage: unknown;
   purpose?: "agent" | "compaction";
+  diagnostics?: ModelDiagnostics;
 }
 export function observeProvider(record: Inference, event: unknown) {
   if (!event || typeof event !== "object") return;
@@ -405,8 +408,18 @@ export class PiAdapter {
       record.normalizedUsage = { input: message.usage.input, output: message.usage.output,
         cacheRead: message.usage.cacheRead, cacheWrite: message.usage.cacheWrite,
         source: this.scripted ? "faux-estimate" : "pi-normalized", completeness: "not-independently-verified" };
-      try { await this.persist(session); await this.workflow.recordInference(record); }
-      catch { this.fatal = true; void session.abort(); throw new Error("Cannot persist inference result"); }
+      try {
+        if (record.diagnostics && ["error", "aborted"].includes(message.stopReason)) {
+          observeFailure(record.diagnostics, message.errorMessage ?? "", "pi");
+          // This custom entry stays outside model context and makes failures
+          // inspectable even without a provider response ID for correlation.
+          // The original Pi message is not rewritten.
+          session.sessionManager.appendCustomEntry("refainery.model-failure", {
+            inferenceId: record.id, ...record.diagnostics,
+          });
+        }
+        await this.persist(session); await this.workflow.recordInference(record);
+      } catch { this.fatal = true; void session.abort(); throw new Error("Cannot persist inference result"); }
     };
     const oldRaw = session.agent.onProviderStreamEvent;
     session.agent.onProviderStreamEvent = async (event, metadata) => {
@@ -426,12 +439,20 @@ export class PiAdapter {
         revision: 1, startedAt: now(), endedAt: null,
         status: "started", provider: requested.provider, requestedModel: requested.id,
         actualModel: null, actualModelSource: null, providerResponseId: null,
-        ...this.registry.reference(), providerUsage: null, reportedCost: null, normalizedUsage: null };
+        ...this.registry.reference(), providerUsage: null, reportedCost: null, normalizedUsage: null,
+        diagnostics: { schemaVersion: 1, contextWindow: limits.contextWindow,
+          compactionReserveTokens: limits.compactionReserveTokens } };
+      const diagnostics = record.diagnostics!;
       current = record;
       try { await this.persist(session); await this.workflow.recordInference(record); }
       catch { current = null; this.fatal = true; throw new Error("Cannot persist inference intent"); }
       const stream = await original(requested, context, {
         ...options,
+        fetch: diagnosticFetch(diagnostics, options?.fetch ?? globalThis.fetch),
+        onProviderStreamEvent: async (event, model) => {
+          observeStreamFailure(diagnostics, event);
+          await options?.onProviderStreamEvent?.(event, model);
+        },
         // Pi's simple streaming API derives a token budget from model metadata.
         // Remove it at the final wire boundary, after existing payload hooks,
         // rather than substituting a larger arbitrary cap. The provider owns
@@ -440,12 +461,14 @@ export class PiAdapter {
           const transformed = await options?.onPayload?.(payload, model);
           // Native summarization may budget against real output metadata. If
           // the catalog has none, retain the existing provider-managed policy.
-          if (record.purpose === "compaction" && outputCapacity !== undefined) return transformed ?? payload;
-          const uncapped = { ...(transformed ?? payload) as Raw };
-          delete uncapped.max_tokens;
-          delete uncapped.max_completion_tokens;
-          delete uncapped.max_output_tokens;
-          return uncapped;
+          const outgoing = { ...(transformed ?? payload) as Raw };
+          if (record.purpose !== "compaction" || outputCapacity === undefined) {
+            delete outgoing.max_tokens;
+            delete outgoing.max_completion_tokens;
+            delete outgoing.max_output_tokens;
+          }
+          observeRequest(diagnostics, outgoing);
+          return outgoing;
         },
       });
       if (record.purpose === "compaction") {

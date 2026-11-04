@@ -60,7 +60,9 @@ class LauncherTests(unittest.TestCase):
 
     def test_prod_view_does_not_require_1password(self):
         command, env = self.launch("prod", "serve", "--port", "8090")
-        self.assertEqual(command[-4:], ["up", "--no-build", "--renew-anon-volumes", "app"])
+        self.assertEqual(command[-3:], ["logs", "--follow", "app"])
+        self.assertEqual(self.call.call_args_list[0].args[0][-7:],
+                         ["up", "--no-build", "--renew-anon-volumes", "--wait", "--wait-timeout", "600", "app"])
         self.assertEqual(env["REFAINERY_ENV"], "prod")
         self.assertEqual(env["REFAINERY_PORT"], "8090")
         self.assertEqual(env["GITHUB_TOKEN"], "")
@@ -71,7 +73,7 @@ class LauncherTests(unittest.TestCase):
             activate.return_value.returncode = 0
             self.assertEqual(refinery.main(["prod", "serve", "--enable-submit", "--detach", "--port", "8090"]), 0)
         start = self.call.call_args
-        self.assertEqual(start.args[0][-5:], ["up", "--no-build", "--renew-anon-volumes", "--detach", "app"])
+        self.assertEqual(start.args[0][-7:], ["up", "--no-build", "--renew-anon-volumes", "--wait", "--wait-timeout", "600", "app"])
         self.assertEqual(start.kwargs["env"]["GITHUB_TOKEN"], "")
         self.key.assert_called_once()
         invocation = activate.call_args
@@ -99,7 +101,7 @@ class LauncherTests(unittest.TestCase):
             prompt.write_text("Test")
             command, env = self.launch("prod", "run", "--prompt-file", str(prompt))
         start, startup_env, _ = seen[0]
-        self.assertEqual(start[-5:], ["up", "--no-build", "--renew-anon-volumes", "--detach", "app"])
+        self.assertEqual(start[-7:], ["up", "--no-build", "--renew-anon-volumes", "--wait", "--wait-timeout", "600", "app"])
         self.assertEqual(startup_env["OPENROUTER_API_KEY"], "")
         self.assertEqual(startup_env["GITHUB_TOKEN"], "")
         self.assertEqual(seen[1][2], b"Test")
@@ -165,6 +167,26 @@ class LauncherTests(unittest.TestCase):
             prompt = Path(directory) / "request.md"
             prompt.write_text("Test")
             self.assertEqual(refinery.main(["prod", "run", "--prompt-file", str(prompt)]), 17)
+        self.assertEqual(self.call.call_count, 2)
+        self.assertEqual(self.call.call_args.args[0][-4:], ["logs", "--tail", "80", "app"])
+        self.key.assert_not_called()
+
+    def test_unhealthy_sdk_boot_prevents_web_authorization_and_all_exec_actions(self):
+        self.call.return_value = 23
+        for args in [["prod", "serve", "--enable-submit", "--detach"],
+                     ["test", "serve"], ["test", "check"],
+                     ["prod", "archive", "--run-id", "run-example"]]:
+            with self.subTest(args=args):
+                self.call.reset_mock()
+                self.assertEqual(refinery.main(args), 23)
+                self.assertEqual(self.call.call_count, 2)
+                self.assertIn("--wait", self.call.call_args_list[0].args[0])
+                self.assertTrue(all("exec" not in call.args[0] for call in self.call.call_args_list))
+        self.key.assert_not_called()
+
+    def test_detached_view_waits_for_health_without_attaching_logs(self):
+        command, _ = self.launch("test", "serve", "--detach")
+        self.assertIn("--wait", command)
         self.assertEqual(self.call.call_count, 1)
         self.key.assert_not_called()
 

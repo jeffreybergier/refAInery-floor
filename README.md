@@ -41,8 +41,24 @@ when dependencies change.
 | Docker `viewer-cache` volume | `/cache` | Rebuildable viewer index |
 
 The SDK archive mount falls back to `~/.altivec/.altivec-sdk` if the preferred
-directory is absent. It never mounts the enclosing home directory. No Docker
-socket, SSH directory, privileged mode, or host browser tooling is used.
+directory is absent. It never mounts the enclosing home directory.
+
+Every container boot runs `scripts/start-app.sh`: it validates **all three**
+required archives in `/sdk-archives`, then runs `altivec-sdk install` before
+starting the server. Missing, invalid, or corrupt archives and extraction errors
+fail startup; no server, credential activation, or request execution follows.
+Validation runs even when SDKs are already extracted. Agent-created copies in
+home/project directories cannot substitute for the mounted archives.
+The required filenames are `MacOSX10.5.sdk.tar.xz`, `MacOSX11.3.sdk.tar.xz`, and
+`iPhoneOS8.4.sdk.tar.gz`. No SDKs are downloaded, baked into the image, or kept in
+persistent SDK volumes. Extracted SDKs live only in the container's writable
+layer; replacement discards them and the next boot installs them again.
+
+The Python launcher waits for HTTP health after installation (up to ten minutes)
+before attaching logs, fetching credentials, or running an exec action. On
+startup failure it prints the service's recent logs and exits nonzero. These
+requirements apply to test/viewer startup too; building the image needs no SDKs.
+No Docker socket, SSH directory, privileged mode, or host browser tooling is used.
 The UI binds to localhost. External prompt files arrive over stdin.
 
 The writable container and storage are a **trusted-agent boundary**, not
@@ -298,6 +314,27 @@ next phase. There
 are no new depth, process, output, CPU, memory, or shell caps. Pi's native tool
 cancellation/timeouts and provider limits remain. Unlimited runs can incur
 unbounded costs.
+
+### Model-failure diagnostics
+
+New inference results include content-free diagnostics: configured context and
+reserve sizes, final serialized request bytes, message-role/tool/call/result
+counts, explicit output limits (empty means omitted), and observed HTTP status
+and recognized request IDs. Failed calls also save a **Model Failure Diagnostics**
+card in the native session, visible even without a provider response ID. It is
+supplemental metadata, not model context, and leaves the original Pi error intact.
+
+Diagnostics classify known failure reasons (for example context limit, rate limit,
+unsupported parameter, or unavailable provider), retain allowlisted error codes
+and parameter names, and extract recognized numeric token-limit details. These
+categories are inferred, not a verbatim provider explanation. Unknown failures
+stay unknown; they are not treated as proof of overload. Arbitrary error prose,
+raw provider bodies, prompt/tool content, schemas, URLs, and authorization headers
+are **not copied into diagnostics**, because even error messages can echo secrets.
+HTTP error-body inspection is limited to 32 KiB and 250 ms; unavailable/oversized
+bodies are labeled. It does not consume or cancel the SDK's original response,
+change request parameters, or add retries/network calls. Existing native Pi
+records remain authoritative and are not rewritten by this supplemental feature.
 
 Every goal update requires its report in the tool call, not a subsequent reply.
 Root blocked/paused and interrupted runs block new intake until explicit recovery or

@@ -38,9 +38,12 @@ def compose(args):
             "--file", str(ROOT / "compose.yaml")]
 
 
-def start_command(args, detached=False):
+def start_command(args):
+    # Container boot validates/installs SDKs before opening the HTTP server.
+    # Wait for health, not merely a running container, before granting keys or
+    # executing any action. --wait implies detached mode.
     return compose(args) + ["up", "--no-build", "--renew-anon-volumes",
-                            *(["--detach"] if detached else []), "app"]
+                            "--wait", "--wait-timeout", "600", "app"]
 
 
 def command(args):
@@ -49,7 +52,7 @@ def command(args):
     if args.action == "build":
         return base + ["build", "app"]
     if args.action == "serve":
-        return start_command(args, detached=getattr(args, "detach", False))
+        return base + ["logs", "--follow", "app"]
     if args.action == "stop":
         return base + ["down", "--volumes"]
     execution = base + ["exec", "-T"]
@@ -106,10 +109,15 @@ def main(argv=None):
                REFAINERY_PORT=str(getattr(args, "port", 8080)),
                OPENROUTER_API_KEY="", GITHUB_TOKEN="", GH_TOKEN="")
     try:
-        if args.action == "serve" and args.enable_submit:
-            result = subprocess.call(start_command(args, detached=True), cwd=ROOT, env=env)
+        if args.action not in ("build", "stop"):
+            result = subprocess.call(start_command(args), cwd=ROOT, env=env)
             if result:
+                # Surface SDK validation/extraction errors without requesting
+                # credentials or continuing into execution.
+                subprocess.call(compose(args) + ["logs", "--tail", "80", "app"],
+                                cwd=ROOT, env=env)
                 return result
+        if args.action == "serve" and args.enable_submit:
             credentials = production_credentials()
             result = subprocess.run(compose(args) + ["exec", "-T", "app", "node",
                                     "source/enable-submission.ts"], cwd=ROOT, env=env,
@@ -118,12 +126,8 @@ def main(argv=None):
             if result.returncode or args.detach:
                 return result.returncode
             return subprocess.call(compose(args) + ["logs", "--follow", "app"], cwd=ROOT, env=env)
-        if args.action not in ("build", "serve", "stop"):
-            # Start the server if needed. Pi execution uses exec in this same
-            # service; no nested worker containers or host Docker socket.
-            result = subprocess.call(start_command(args, detached=True), cwd=ROOT, env=env)
-            if result:
-                return result
+        if args.action == "serve" and args.detach:
+            return 0
         if args.environment == "prod" and args.action == "run":
             env.update(production_credentials())
         if args.action == "run" and args.prompt_file:

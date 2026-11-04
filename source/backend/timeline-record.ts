@@ -34,7 +34,12 @@ export function nativeItem(entry: any): RecordPreview {
     at: entry.timestamp, blocks, payload: entry };
   const add = (kind: string, title: string, body: unknown, extra: Partial<TimelineBlock> = {}) =>
     blocks.push({ kind, title, text: text(body), ...extra });
-  if (entry.type === "message" || entry.type === "custom_message") {
+  if (entry.type === "custom" && entry.customType === "refainery.model-failure") {
+    result.kind = "extension";
+    result.title = "Model Failure Diagnostics";
+    result.isError = true;
+    add("notice", "Content-free request and provider diagnostics", entry.data, { field: "data" });
+  } else if (entry.type === "message" || entry.type === "custom_message") {
     const message = entry.type === "custom_message" ? { ...entry, role: "custom" } : entry.message;
     const role = message.role;
     const names: Record<string, string> = { user: "User-Role Input", system: "System Message",

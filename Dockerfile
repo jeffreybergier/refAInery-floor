@@ -17,4 +17,5 @@ COPY *.py tsconfig.json ./
 # The source bind mount is read-only; dependencies are supplied by a separate
 # Docker-managed volume populated from this image's /app/node_modules.
 ENTRYPOINT []
-CMD ["node", "source/main.ts"]
+# SDK archives are verified/extracted only at runtime, never in image layers.
+CMD ["bash", "scripts/start-app.sh"]

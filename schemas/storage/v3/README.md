@@ -77,6 +77,20 @@ Summary text is never an assignment result. Pi's own compaction entries retain
 summary usage and the context boundary. The reader does not load Pi or execute
 extensions.
 
+Inference records may include `diagnostics` (schema v1): context/reserve sizes,
+final wire request byte/message/tool counts and numeric output limits, observed
+HTTP status/recognized request ID, and content-free failure classification.
+Error codes and parameter names are allowlisted; token-limit details are numeric.
+No arbitrary provider prose, request content, credentials or raw response bodies
+are copied into this field. HTTP body inspection is bounded and labeled as JSON,
+non-JSON, truncated or unavailable. Classifications are inferred, not verbatim
+provider assertions. On error/abort, a native `custom` entry with
+`customType: refainery.model-failure` saves the same diagnostics plus `inferenceId`.
+It is published with the session and shown as a failure card, even if no provider
+response ID exists. Custom entries do not participate in model context. The
+original Pi message and its error remain unchanged. No extra model calls or
+retries are introduced. Successful calls need no diagnostic session entry.
+
 Run-checkpoint Git publication includes request records, journal, frozen
 configuration/extensions, referenced registry snapshots and published sessions.
 Registry refreshes independently commit every new catalog snapshot before making
