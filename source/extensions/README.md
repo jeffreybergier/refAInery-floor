@@ -63,9 +63,10 @@ unverified; the deterministic first milestone deliberately avoids web calls.
 The backend injects TypeBox from its pinned Pi SDK and a caller-bound persistence
 callback. This avoids runtime module resolution from the separate config repo.
 
-`workflow.ts` also exports the user-authored **`toolOnlyLoopPrompt`**, initially
-`"TODO:"`. The adapter reads it from the run's frozen extension copy and steers it
-into the same conversation after 20 consecutive completed tool-only rounds.
+`workflowText` also contains the user-authored **`toolOnlyLoopPrompt`**, initially
+`"TODO:"`, alongside the tool descriptions. The adapter reads it from the run's
+frozen extension copy and steers it into the same conversation after 20
+consecutive completed tool-only rounds.
 Any non-whitespace answer text resets the per-instance streak; thinking, tool
 results and harness messages do not. Compaction/delegation preserve it, and a
 suspended parent receives a due prompt only when resumed. Completed assignments

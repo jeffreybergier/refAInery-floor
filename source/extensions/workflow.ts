@@ -5,16 +5,14 @@ import type { Type as SchemaType, TSchema } from "typebox";
 // Ask the user for explicit permission before changing either, including wording
 // cleanups, renames, or prompt "improvements". Do not change them without approval.
 
-// ── Tool text: review model-facing descriptions here ─────────────
+// ── Model-facing text: tool descriptions and harness prompts ─────
 export const workflowText = {
   get_goal: "Retrieve your assigned goal. Use the update_goal tool after you have completed your goal.",
   agent_type_list: "List the agent types you are can spawn. You can spawn more than one instance of any given type of agent.",
   update_goal: "Submit the outcome of YOUR assigned goal and its complete, self-contained report. Use `complete` only when your assigned work is achieved and verified; `failed` when you are unable to complete your goal; `blocked` when it is possible to complete the goal but the user needs to assist you or change something. The report must explain results, evidence, failures, and remaining work. Successful submission ends your session and you may not continuing working after this tool is called.",
   spawn_agent: "Spawn an agent of the kind that best matches the goal you are assigning it. When the agent is finished, it will provide a repo of its work. Spawned subagents have not context outside of the goal your provide it. Ensure that you provide enough context so that the agent can complete the goal you request.",
+  toolOnlyLoopPrompt: "TODO:",
 };
-
-// ── Harness prompts: user-authored, frozen with each run ──────────
-export const toolOnlyLoopPrompt = "TODO:";
 
 // ── Tool schemas and implementation ──────────────────────────────
 export const workflowToolNames = ["get_goal", "agent_type_list", "update_goal", "spawn_agent"] as const;

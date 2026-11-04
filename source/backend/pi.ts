@@ -401,12 +401,12 @@ export class PiAdapter {
           this.workflow.state.status !== "running" || this.workflow.state.activeAgentId !== binding.instanceId ||
           this.workflow.instance(binding.instanceId).status !== "running") return;
       try {
-        if (typeof workflow.toolOnlyLoopPrompt !== "string") throw new Error("Missing frozen tool-loop prompt");
+        if (typeof workflow.workflowText.toolOnlyLoopPrompt !== "string") throw new Error("Missing frozen tool-loop prompt");
         // Native custom steering is persisted and sent as user-role context.
         // System-role steering would be discarded by the v3 forced-system-prompt
         // projection. Never wake a terminated/delegating agent to deliver this.
         session.agent.steer({ role: "custom", customType: "refainery-tool-loop-check",
-          content: workflow.toolOnlyLoopPrompt, display: true,
+          content: workflow.workflowText.toolOnlyLoopPrompt, display: true,
           details: { source: "harness-event", agentInstanceId: binding.instanceId, rounds: toolOnlyRoundInterval },
           timestamp: Date.now() });
         toolOnlyRounds.prompted();

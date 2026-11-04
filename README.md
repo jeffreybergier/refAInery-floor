@@ -331,7 +331,7 @@ start a new session, or add a hard round limit. Compaction and child delegation
 preserve the per-instance count. A threshold reached on `spawn_agent` waits for
 the parent's resumption; successful goal submission never triggers another turn.
 
-Edit **`toolOnlyLoopPrompt` in `source/extensions/workflow.ts`** to author the
+Edit **`workflowText.toolOnlyLoopPrompt` in `source/extensions/workflow.ts`** to author the
 message. Its initial value is exactly `"TODO:"`; it is intentionally not a useful
 instruction until you replace it. Like other workflow extension source, the text
 is frozen for each new run, so editing it does not change an existing run. The

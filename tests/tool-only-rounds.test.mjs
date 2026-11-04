@@ -9,7 +9,7 @@ import { ToolOnlyRounds, toolOnlyRoundInterval } from '../source/backend/tool-on
 import { PiAdapter } from '../source/backend/pi.ts';
 import { digest } from '../source/backend/journal.ts';
 import { testConfiguration, testWorkflow, boundAgent } from './helpers/catalog.mjs';
-import { toolOnlyLoopPrompt } from '../source/extensions/workflow.ts';
+import { workflowText } from '../source/extensions/workflow.ts';
 import { ScriptedResponses } from '../source/backend/scenario.ts';
 import { runOnce } from '../source/backend/runner.ts';
 import { Store } from '../source/backend/storage.ts';
@@ -18,6 +18,7 @@ import { readSession } from '../source/backend/sessions.ts';
 import { nativeItem } from '../source/backend/timeline-record.ts';
 import { summarize } from '../source/backend/timeline-summary.ts';
 
+const { toolOnlyLoopPrompt } = workflowText;
 const round = (extra = [], options = {}) => fauxAssistantMessage([
   ...extra, fauxToolCall('get_goal', {}, { id: 'call-a' }), fauxToolCall('get_goal', {}, { id: 'call-b' }),
 ], { stopReason: 'toolUse', ...options });
@@ -197,8 +198,8 @@ test('the prompt comes from the frozen workflow extension, not a hardcoded adapt
   const config = await testConfiguration(root), store = new Store(root);
   const extension = config.extensions.find(e => e.name === 'workflow');
   const frozenPrompt = 'A separately authored frozen loop-check prompt.';
-  extension.code = extension.code.replace('export const toolOnlyLoopPrompt = "TODO:";',
-    `export const toolOnlyLoopPrompt = ${JSON.stringify(frozenPrompt)};`);
+  extension.code = extension.code.replace('toolOnlyLoopPrompt: "TODO:",',
+    `toolOnlyLoopPrompt: ${JSON.stringify(frozenPrompt)},`);
   extension.sha256 = digest(extension.code);
   const flow = await testWorkflow(store, config, 'Frozen prompt fixture', 'probe');
   const workspace = store.path('workspaces', flow.state.requestId); await mkdir(workspace, { recursive: true });

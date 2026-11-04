@@ -97,7 +97,7 @@ with `customType: refainery-tool-loop-check`, exact prompt text in `content`,
 Unlike the diagnostic `custom` entries above, these messages enter model context
 through Pi's user-role conversion. They are published before the next inference
 intent, do not fabricate model output, and do not alter assignment state. Their
-text comes from `toolOnlyLoopPrompt` in the frozen `workflow.ts` extension.
+text comes from `workflowText.toolOnlyLoopPrompt` in the frozen `workflow.ts` extension.
 
 Run-checkpoint Git publication includes request records, journal, frozen
 configuration/extensions, referenced registry snapshots and published sessions.
