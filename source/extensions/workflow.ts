@@ -11,7 +11,7 @@ export const workflowText = {
   agent_type_list: "List the agent types you are can spawn. You can spawn more than one instance of any given type of agent.",
   update_goal: "Submit the outcome of YOUR assigned goal and its complete, self-contained report. Use `complete` only when your assigned work is achieved and verified; `failed` when you are unable to complete your goal; `blocked` when it is possible to complete the goal but the user needs to assist you or change something. The report must explain results, evidence, failures, and remaining work. Successful submission ends your session and you may not continuing working after this tool is called.",
   spawn_agent: "Spawn an agent of the kind that best matches the goal you are assigning it. When the agent is finished, it will provide a repo of its work. Spawned subagents have not context outside of the goal your provide it. Ensure that you provide enough context so that the agent can complete the goal you request.",
-  toolOnlyLoopPrompt: "TODO:",
+  toolOnlyLoopPrompt: "It looks like you might be in a tool call loop. Are you sure you are making progress against your goal? Call the get_goal tool to refresh your memory on what you should be accomplishing.",
 };
 
 // ── Tool schemas and implementation ──────────────────────────────
