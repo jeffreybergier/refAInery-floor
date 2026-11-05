@@ -1,5 +1,6 @@
 import type { TimelineItem } from "./timeline.ts";
 import type { Inference } from "./pi.ts";
+import type { FrozenModel } from "./providers.ts";
 
 export const previewCharacters = 1600;
 export const previewBlocks = 16;
@@ -62,8 +63,12 @@ export function summarize(item: TimelineItem) {
 }
 
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
-export function responseStats(message: any) {
+export function responseStats(message: any,
+  models: readonly Pick<FrozenModel, "provider" | "modelId" | "connection">[] = []) {
   if (message?.role !== "assistant" || message.provider === "refainery") return null;
+  // Without an unambiguous inference link, provider-bound sessions cannot turn
+  // Pi's required numeric pricing placeholders into an asserted free response.
+  const providerBound = models.some(m => m.connection && m.provider === message.provider && m.modelId === message.model);
   const usage: Record<string, number> = {};
   for (const key of ["input", "output", "cacheRead", "cacheWrite", "reasoning", "totalTokens"]) {
     if (finite(message.usage?.[key])) usage[key] = message.usage[key];
@@ -73,7 +78,7 @@ export function responseStats(message: any) {
     stopReason: message.stopReason, usage,
     durationMs: finite(message.durationMs) ? message.durationMs : null,
     timingSource: finite(message.durationMs) ? "pi-elapsed" : null,
-    cost: finite(message.usage?.cost?.total) ? { amount: message.usage.cost.total,
+    cost: !providerBound && finite(message.usage?.cost?.total) ? { amount: message.usage.cost.total,
       source: message.provider === "faux" ? "faux-estimate" : "pi-estimate" } : null,
     round: null as number | null, inferenceId: null as string | null,
     startedAt: null as string | null, endedAt: null as string | null };
@@ -90,5 +95,7 @@ export function attachInference(stats: NonNullable<ReturnType<typeof responseSta
   return { ...stats, round, inferenceId: record.id, startedAt: record.startedAt, endedAt: record.endedAt,
     ...(stats.durationMs === null && finite(elapsed) ? { durationMs: elapsed, timingSource: "harness-elapsed" } : {}),
     model: record.actualModel ? short(record.actualModel) : stats.model,
+    ...(Object.hasOwn(record, "estimatedCost") ? { cost: record.estimatedCost
+      ? { amount: record.estimatedCost.amount, source: "frozen-pricing" } : null } : {}),
     ...(amount === null ? {} : { cost: { amount, source: "provider-reported" } }) };
 }

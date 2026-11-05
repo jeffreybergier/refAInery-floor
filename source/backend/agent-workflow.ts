@@ -5,6 +5,7 @@ import { readSession, validatePublication, type SessionPublication } from "./ses
 import { validateAgentCheckpoint } from "./agent-validation.ts";
 import type { AgentConfiguration } from "./agent-config.ts";
 import type { Inference } from "./pi.ts";
+import type { FrozenModel } from "./providers.ts";
 import { notDue, type Goal, type RequestRecord, type OrchestratorSession } from "./workflow.ts";
 
 export interface AgentConversation extends Omit<OrchestratorSession, "stopReason"> {
@@ -26,7 +27,7 @@ export interface AgentCheckpoint {
   startedAt: string; endedAt: string | null;
   status: "running" | "completed" | "failed" | "blocked" | "interrupted";
   phase: "created" | "executing" | "dispatching" | "awaiting-review" | "rotating-agent" | "finalizing" | "ended" | "waiting-for-user" | "recovery-required";
-  configuration: AgentConfiguration & { id: string; models: { id: string; provider: string; modelId: string; contextWindow: number; compactionReserveTokens?: number; maxOutputTokens?: number }[] };
+  configuration: AgentConfiguration & { id: string; models: FrozenModel[] };
   goal: Goal; rootAgentId: string; activeAgentId: string | null; agents: AgentInstance[];
   receipts: Record<string, { action: string; argsHash: string; result: unknown }>;
   pendingAction: { kind: "assign"; parentId: string; childId: string } | { kind: "finish"; outcome: string; report?: string } | null;

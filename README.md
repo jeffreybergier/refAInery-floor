@@ -1,8 +1,9 @@
 # refAInery
 
-A personal AI workshop with config-defined agents, sequential nested delegation,
-durable workflow checkpoints, and native Pi conversations. Submit requests from
-the web form or CLI, and review saved request history below the form.
+A personal AI workshop with config-defined agents, a durable priority queue,
+provider-aware scheduling, sequential delegation within each request, and native
+Pi conversations. Submit from the web form or existing CLI while other requests
+run, and inspect queue state, provider utilization, and saved history.
 
 ## One development container and shared data
 
@@ -10,8 +11,8 @@ The outer directory is an organizational folder, not another Git repository:
 
 ```text
 Vibing/refAInery/
-  config/            # Configuration Git repo: agents, skills, model, runtime
-  storage/           # Storage Git repo: requests, runs, registry
+  config/            # Configuration Git repo: agents, skills, providers, runtime
+  storage/           # Storage Git repo: requests, queue, runs, registry
   workspace/         # Per-request workspaces; may contain project Git repos
   refAInery/         # Application Git repo, Docker setup, tests, launcher
 ```
@@ -29,7 +30,10 @@ involved. See [architecture policy](AGENTS.md).
 The host needs Python 3 and Docker Compose. Production execution additionally
 needs the 1Password CLI. Node/npm/Pi/browser dependencies are image-installed;
 a Docker-managed dependency volume masks host `node_modules`. Rebuild the image
-when dependencies change.
+when dependencies change. Ordinary commands reuse the running service. The
+launcher renews the image-installed dependency volume only when its image ID
+changes; rebuilding/changing images or modes is a deliberate restart, so stop
+active work first.
 
 | Host directory | Container path | Access |
 | --- | --- | --- |
@@ -82,7 +86,8 @@ Open `http://127.0.0.1:8080`. `serve` attaches without dispatching anything;
 `--detach` leaves it running in the background. Test mode cannot submit, execute,
 or archive requests. It reads saved registry data without refreshing or writing
 it. Live execution requires explicit authorization below. Use the same `--port`
-for all commands. Ctrl-C stops the service and active work; `test stop` removes
+for all commands. Ctrl-C on an attached viewer stops the service and active work;
+interrupting a CLI intake client does not stop unrelated requests. `test stop` removes
 the service and dependency volume, never saved data or workspaces.
 
 Switching between test/prod recreates the same service and clears in-memory
@@ -244,24 +249,29 @@ extra runtime gate.
 
 ## Production and credentials
 
-Review `../config/model.json`, `../config/agents.json`, and its agent files
-before running. Production execution makes **paid model calls**:
+Review `../config/providers.json` (or the supported legacy `model.json`),
+`../config/agents.json`, and its agent files before running. Production execution
+may make **paid model calls**. See [provider scheduling and credentials](docs/provider-scheduling.md)
+for the configuration schema, migration behavior, priority policy, and recovery:
 
 ```sh
 python3 refinery.py prod serve                  # Viewer only on a fresh server
-python3 refinery.py prod serve --enable-submit  # Authorize web execution, boot idle
-python3 refinery.py prod run --prompt-file examples/milestone/request.md
+python3 refinery.py prod serve --enable-submit  # Authorize intake and queued work
+python3 refinery.py prod run --prompt-file examples/milestone/request.md --priority user-initiated
 ```
 
 `prod run` and explicit `prod serve --enable-submit` read 1Password item
-**Dev Key - refAInery**, requiring `OPENROUTER_API_KEY` and `GITHUB_TOKEN`.
-For web execution, the launcher sends secrets over Compose exec stdin to a
-container-local Unix socket. The server holds them only in memory and passes
-them to the runner child when Submit is clicked. No credentials are stored in
-files, HTTP responses, arguments, or persistent service configuration. Restarting
-the server clears authorization; attaching a viewer to an already-authorized
-server does not revoke it. Stop/restart the service to return to viewer-only mode.
-Booting or authorizing the server never creates or resumes requests. Native tools intentionally inherit
+**Dev Key - refAInery**, requiring `GITHUB_TOKEN` plus every configured provider's
+`credentialRef` label. Legacy configuration still uses `OPENROUTER_API_KEY`.
+Unauthenticated providers need no model key. Both launch paths send secrets over
+Compose exec stdin to the same private Unix socket; there is no execution child
+or independent CLI runner. The coordinator retains values in memory and supplies
+provider-scoped Pi runtimes, without changing process-wide model credentials.
+No values belong in config, HTTP responses, arguments, snapshots, or persistent
+service configuration. Restart clears authorization; attaching a viewer does not.
+Boot never executes work. **Explicit authorization may drain previously queued
+requests**, but never replays interrupted work or already-started tools.
+Native tools intentionally inherit
 GitHub credentials via `GH_TOKEN` and `GITHUB_TOKEN`. The harness does not print
 tokens or put them in arguments, prompts, snapshots, or remote URLs. This is not
 secret isolation from trusted agents sharing the container.
@@ -272,21 +282,23 @@ staged/unstaged work, and never pushes. Interactive test-mode runs are disabled;
 Git tests use disposable repositories. No normal check invokes paid services.
 
 Production registry refreshes also commit each catalog snapshot immediately,
-including refreshes while no run is active. A snapshot becomes current only after
-its scoped local commit succeeds. Consequently, `prod serve` requires a usable
-storage Git repository even without execution credentials; `test serve` remains
-read-only. Failed publication retains the snapshot for recovery and records an
+including refreshes while no run is active **after authorization**. A snapshot
+becomes current only after its scoped local commit succeeds. An unauthorized
+`prod serve`, like `test serve`, does not refresh catalogs or acquire storage
+ownership. Authorization requires a usable storage Git repository. Failed publication retains the snapshot for recovery and records an
 explicit registry error, rather than silently accumulating more untracked files.
 See [registry snapshot publication](docs/registry-snapshots.md).
 
 ## Runtime, context and interruptions
 
-`model.json` selects the default model and optionally sets `contextWindow`
-and `compactionReserveTokens`. An agent definition may set `model` to an explicit
-model ID; omission inherits the default. `spawn_agent` cannot override models:
+`providers.json` selects `defaultModel: {provider, model}`, numeric provider
+capacities, and optional `contextWindow`/`compactionReserveTokens`. An agent may
+set `model: {provider, model}`; omission inherits the binding together. Legacy
+model strings inherit the default provider, and supported OpenRouter `model.json`
+is adapted read-only when `providers.json` is absent. `spawn_agent` cannot override models:
 use `allowedAgents` to control which model-backed agents a caller can delegate to.
-All configured models must support tools and are validated and frozen before
-intake. Context overrides apply to every model and cannot exceed any selected
+All configured models must support tools and pass authorization preflight. Resolved
+bindings, capabilities, limits, pricing, and provider metadata are frozen per run. Context overrides apply to every model and cannot exceed any selected
 model's catalog capacity; the reserve must be positive and smaller than each
 context. Without a context override, each model uses its own catalog capacity.
 
@@ -309,8 +321,8 @@ Optional `runtime.json`:
 
 Zero disables the respective limit. A positive inference budget covers the
 entire tree, including native summary calls. A positive prompt deadline covers a
-prompted phase and compaction; waiting for a child does not consume the parent's
-next phase. There
+prompted phase and compaction, excluding scheduler admission waits; waiting for a
+child does not consume the parent's next phase. There
 are no new depth, process, output, CPU, memory, or shell caps. Pi's native tool
 cancellation/timeouts and provider limits remain. Unlimited runs can incur
 unbounded costs.
@@ -332,8 +344,8 @@ preserve the per-instance count. A threshold reached on `spawn_agent` waits for
 the parent's resumption; successful goal submission never triggers another turn.
 
 Edit **`workflowText.toolOnlyLoopPrompt` in `source/extensions/workflow.ts`** to author the
-message. Its initial value is exactly `"TODO:"`; it is intentionally not a useful
-instruction until you replace it. Like other workflow extension source, the text
+message. The checked-in authored text is the source of truth; tests do not require
+a placeholder or replace it. Like other workflow extension source, the text
 is frozen for each new run, so editing it does not change an existing run. The
 injected prompt is retained as a native `refainery-tool-loop-check` custom message
 and displayed as a **Tool-only Loop Check** card. It reaches the provider as
@@ -361,15 +373,18 @@ change request parameters, or add retries/network calls. Existing native Pi
 records remain authoritative and are not rewritten by this supplemental feature.
 
 Every goal update requires its report in the tool call, not a subsequent reply.
-Root blocked/paused and interrupted runs block new intake until explicit recovery or
-archiving. There is no automatic replay, queue draining, or resume API.
+A failed, blocked, or interrupted request does not block unrelated work. Authorized
+queued work drains according to provider capacity and priority. Interrupted work
+is never replayed automatically; inspect it and submit deliberate follow-up work.
+Shared-storage integrity failures halt admission and retain the writer lock.
 
 ```sh
 python3 refinery.py prod archive --run-id run-<existing-id>
 ```
 
-Archiving a stopped, inspectable run writes metadata without deleting history,
-resuming work, or declaring success. Active/corrupt records and existing recovery
+Stop/restart an authorized service as a viewer before standalone archival: the
+coordinator owns the writer lock even when idle. Archiving a stopped, inspectable
+run writes metadata without deleting history, resuming work, or declaring success. Active/corrupt records and existing recovery
 locks are rejected. A failed publication retains the lock for operator review.
 
 ## Validation and saved records
@@ -381,17 +396,22 @@ python3 refinery.py test check
 Docker checks include TypeScript, Node and Python contracts, native Pi tools,
 nested delegation, scoped report submission, root selection, historical plan
 readability, native compaction, legacy context rollover, cancellation, run-wide
-budgets, persistence failures, frozen config, and independently
-reconstructed Git checkpoints. Chromium checks cover submission, snapshot request history, error states,
+budgets, persistence failures, frozen config, provider limits 0/1/N, priorities,
+tool-wait yielding/reservations, gated tool batches and compaction, credential
+isolation, durable deduplication/restart behavior, and independently reconstructed
+Git checkpoints. Chromium checks cover submission, snapshot request history, error states,
 keyboard/mobile behavior, bounded indexed timelines, explicit optional refresh,
 source-integrity checks, a 6,000-response/3,000-tool-result performance fixture, and sandboxed Pi
 exports. Manual views never poll. Checks use disposable storage under `/tmp`, with
 scripted configuration in `tests/fixtures/config/`. See the
+[scheduling validation report](docs/validation-provider-scheduling.md) and
 [scoped-goal validation record](docs/scoped-goals-validation.md) for tested
 invariants and the remaining live-provider/model-quality checks.
 
 `/` contains the branded request form and newest-first saved request history:
-original prompt, status, timestamps, model/root agent, phase and result summary.
+original prompt, priority/source, status, timestamps, provider/model/current
+agent, execution phase and result summary. Authorized snapshots include provider
+capacity, waiting/reserved slots, and explicit cancellation controls.
 Running requests are highlighted in orange; completed requests use green, and
 blocked/paused/failed requests use an attention state. Archived records remain
 visible. Status describes the last saved checkpoint, not proof of a live worker.
@@ -454,10 +474,13 @@ execution is involved. Revision conflicts explicitly request a refresh rather
 than mixing snapshots. Full-snapshot and offset-page APIs remain available with
 the same v14-only chat contract.
 The request list still has no polling or automatic navigation after submission.
-Submission returns success only after initial request/run checkpoints are durable.
-Only one request runs at a time; the existing writer lock and recovery checks also
-prevent concurrent CLI execution. Requests are not queued or retried automatically.
-If a submission response is lost, reload and inspect records before trying again.
+Submission acknowledges a durably accepted request, not an already-started run;
+`runId` can be null while queued. The coordinator owns the existing writer lock,
+all provider pools, and serialized publication. The form remains usable while
+busy. Lost acknowledgments retain a source-specific retry key in this tab's
+session storage; retrying unchanged reuses that identity, including after reload.
+The CLI prints its intake key and accepts `--request-key` for deliberate retries.
+No retry, refresh, or page load automatically resubmits work.
 The local HTTP submission route requires same-origin JSON and a custom header.
 Saved-record, accepted-document and native-session read/download APIs remain;
 workspaces, activation credentials and arbitrary files are not web routes.

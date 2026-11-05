@@ -8,12 +8,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { webConfig } from './helpers/web-config.mjs';
 
-const submitted = [];
+const submitted = [], cancelled = [];
 const config = await mkdtemp(join(tmpdir(), 'refainery-browser-config-'));
 await webConfig(config);
 const server = createAppServer(undefined, undefined, 'test', {
-  enabled: () => true, busy: () => false,
-  submit: async (prompt, rootAgent) => { submitted.push({ prompt, rootAgent }); return { requestId: 'request-new', runId: 'run-new' }; },
+  enabled: () => true, busy: () => true,
+  cancel: async id => { cancelled.push(id); },
+  submit: async (prompt, rootAgent, options) => { submitted.push({ prompt, rootAgent, ...options }); return { requestId: 'request-new', runId: null, status: 'queued' }; },
 }, config);
 let browser;
 try {
@@ -36,14 +37,20 @@ try {
   await page.route('**/api/requests', async route => {
     if (route.request().method() !== 'GET') return route.continue();
     snapshots++;
-    await route.fulfill({ json: { enabled: true, busy: false, environment: 'test',
+    await route.fulfill({ json: { enabled: true, busy: true, environment: 'test',
+      providers: [{ provider: 'provider-one', allowedSimultaneousSessions: 1, occupiedSlots: 1, modelCalls: 1, waiting: 3, reservedSlots: 0 }],
       asOf: '2026-10-30T10:03:00Z', requests: records } });
   });
   await page.goto(origin);
   const prompt = page.getByRole('textbox', { name: 'Goal', exact: true });
   const chooser = page.getByRole('combobox', { name: 'Root agent', exact: true });
+  const priority = page.getByRole('combobox', { name: 'Priority', exact: true });
   await page.waitForFunction(() => !document.querySelector('#root-agent').disabled);
   assert.equal(await chooser.inputValue(), 'orchestrator');
+  assert.equal(await priority.inputValue(), 'user-initiated');
+  assert.match(await page.locator('#provider-list').textContent(), /provider-one: 1 \/ 1 slots/);
+  assert(await priority.isEnabled()); // Busy providers never disable durable intake.
+  await priority.selectOption('user-interactive');
   assert.deepEqual(await chooser.locator('option').evaluateAll(options => options.map(o => o.value)), ['orchestrator', 'alternate']);
   assert.equal(await chooser.locator('script').count(), 0);
   await chooser.selectOption('alternate');
@@ -55,7 +62,10 @@ try {
   assert.notEqual(await page.locator('.request-running').evaluate(e => getComputedStyle(e).backgroundColor),
     await page.locator('.request-completed').evaluate(e => getComputedStyle(e).backgroundColor));
   assert.equal(await page.evaluate(() => window.pwned), undefined);
-  assert.equal(await page.locator('#request-list details, #request-list summary, #request-list button').count(), 0);
+  assert.equal(await page.locator('#request-list details, #request-list summary').count(), 0);
+  await page.getByRole('button', { name: 'Cancel request', exact: true }).click();
+  await page.getByRole('button', { name: 'Cancellation recorded; reload for details' }).waitFor();
+  assert.deepEqual(cancelled, ['request-0']);
   assert.equal(await page.locator('#request-list .request-job-link').count(), 5);
   assert.equal(await page.locator('.request-running .request-job-link').getAttribute('href'), '/jobs/run-0');
   assert.equal(await page.getByText('Request details', { exact: true }).count(), 0);
@@ -71,36 +81,55 @@ try {
   await prompt.focus(); await page.keyboard.press('Tab');
   assert.equal(await chooser.evaluate(e => e === document.activeElement), true);
   await page.keyboard.press('Tab');
+  assert.equal(await priority.evaluate(e => e === document.activeElement), true);
+  await page.keyboard.press('Tab');
   assert.equal(await submit.evaluate(e => e === document.activeElement), true);
   await page.keyboard.press('Enter');
-  await page.waitForFunction(() => document.querySelector('#submit-status').textContent.startsWith('Started'));
-  assert.deepEqual(submitted, [{ prompt: text, rootAgent: 'alternate' }]);
-  assert(await chooser.isDisabled());
-  assert.equal(await prompt.inputValue(), text);
-  assert(await submit.isDisabled());
+  await page.waitForFunction(() => document.querySelector('#submit-status').textContent.startsWith('Accepted'));
+  assert.equal(submitted.length, 1);
+  assert.deepEqual({ ...submitted[0], sourceRequestId: undefined }, {
+    prompt: text, rootAgent: 'alternate', priority: 'user-interactive', sourceRequestId: undefined });
+  assert.match(submitted[0].sourceRequestId, /^[a-z0-9-]+$/);
+  assert(await chooser.isEnabled());
+  assert.equal(await prompt.inputValue(), '');
+  assert(await submit.isEnabled());
   assert.equal(snapshots, 1);
   const count = requests.length;
   await page.waitForTimeout(2200);
   assert.equal(requests.length, count);
   assert.equal(await page.locator('.request-card').count(), 5);
   records[0].status = 'completed';
+  records.push({ ...records[0], id: 'request-queued', runId: null, status: 'queued', prompt: 'Waiting goal', priority: 'background' });
   await page.reload();
   await page.waitForFunction(() => document.querySelectorAll('.request-completed').length === 2);
   assert.equal(snapshots, 2);
+  assert.equal(await page.getByText('Queued', { exact: true }).count(), 1);
+  assert.equal(await page.getByText('Waiting goal', { exact: true }).getAttribute('href'), null);
   assert.equal(submitted.length, 1); // Reload never resubmits.
   for (const width of [1280, 375]) {
     await page.setViewportSize({ width, height: 900 });
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     assert(await prompt.isVisible()); assert(await submit.isVisible()); assert(await chooser.isVisible());
   }
-  // Lost response: never claim failure or automatically retry an uncertain POST.
+  // Lost acknowledgment retains the same idempotency key, including a reload.
+  const retries = [];
   await page.route('**/api/requests', async route => {
-    if (route.request().method() === 'POST') return route.abort();
-    return route.fallback();
+    if (route.request().method() !== 'POST') return route.fallback();
+    retries.push(route.request().postDataJSON());
+    return retries.length === 1 ? route.abort() : route.continue();
   });
   await prompt.fill('Uncertain submission'); await submit.click();
-  await page.waitForFunction(() => document.querySelector('#submit-status').textContent.includes('may have started'));
-  assert(await submit.isDisabled());
+  await page.waitForFunction(() => document.querySelector('#submit-status').textContent.includes('Could not confirm'));
+  assert(await submit.isEnabled());
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector('#submit-status').textContent.includes('earlier submission'));
+  assert.equal(await prompt.inputValue(), 'Uncertain submission');
+  assert.equal(retries.length, 1); // Reload is still read-only.
+  await submit.click();
+  await page.waitForFunction(() => document.querySelector('#submit-status').textContent.startsWith('Accepted'));
+  assert.equal(retries.length, 2);
+  assert.equal(retries[0].sourceRequestId, retries[1].sourceRequestId);
+  assert.equal(submitted.length, 2);
   await page.unroute('**/api/requests');
   await page.route('**/api/requests', route => route.fulfill({ status: 503,
     json: { error: 'Saved requests are unavailable or invalid.' } }));
@@ -150,7 +179,7 @@ try {
   assert.match(await reference.locator('#test-notice').textContent(), /STATIC DESIGN REFERENCE/);
   assert.equal(await reference.locator('button:enabled').count(), 0);
   assert.deepEqual(external, []); assert.deepEqual(errors, []);
-  console.log('Request UI passed: explicit submission, snapshot history, states, no polling/replay, failure feedback, escaping, mobile and keyboard.');
+  console.log('Request UI passed: durable busy intake, priority, provider capacity, cancellation, reload-safe retry identity, snapshot history, no polling/replay, escaping, mobile and keyboard.');
 } finally {
   await browser?.close();
   await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });

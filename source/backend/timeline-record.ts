@@ -39,6 +39,10 @@ export function nativeItem(entry: any): RecordPreview {
     result.title = "Tool-only Loop Check";
     add("text", "Harness prompt", entry.content, { field: "content" });
     add("notice", "Consecutive tool-only rounds", entry.details?.rounds, { field: "details.rounds" });
+  } else if (entry.type === "custom" && entry.customType === "refainery-scheduling") {
+    result.kind = "extension";
+    result.title = "Request Scheduling";
+    add("notice", "Provider capacity and execution state", entry.data, { field: "data" });
   } else if (entry.type === "custom" && entry.customType === "refainery.model-failure") {
     result.kind = "extension";
     result.title = "Model Failure Diagnostics";

@@ -14,6 +14,7 @@ import { GitPublisher } from "./git-publisher.ts";
 import { readJournal } from "./journal.ts";
 import { names } from "./storage.ts";
 import type { RunOptions } from "./runner.ts";
+import type { FrozenModel } from "./providers.ts";
 
 type Conversation = Awaited<ReturnType<PiAdapter["create"]>>;
 /** Iterative depth-first scheduling: one active conversation, no depth cap. */
@@ -26,29 +27,31 @@ export async function runAgentTree(options: RunOptions) {
     : new Registry(store, options.registryURL, fetch, "openrouter", publisher);
   const conversations = new Map<string, Conversation>();
   let flow: AgentWorkflow | undefined;
+  let adapter: PiAdapter | undefined;
   const abort = () => { for (const conversation of conversations.values()) void conversation.session.abort(); };
   const stage = (name: string) => {
     if (options.signal?.aborted) throw new Error("Cancelled");
     options.onProgress?.(name);
     if (options.signal?.aborted) throw new Error("Cancelled");
   };
-  await store.acquire();
+  if (!options.managed) await store.acquire();
   options.signal?.addEventListener("abort", abort);
   try {
     stage("preflight");
     await publisher?.preflight();
-    if ((await queuedRequests(store)).length) throw new Error("Queued intake requires explicit operator selection; no automatic dispatch");
-    const config = await loadAgentConfiguration(options.config);
+    if (!options.managed && (await queuedRequests(store)).length) throw new Error("Queued intake requires the authorized coordinator");
+    const config = options.managed ? structuredClone(options.managed.configuration) : await loadAgentConfiguration(options.config);
     const rootAgent = options.rootAgent ?? options.scenario?.rootAgent ?? config.rootAgent;
     const rootDefinition = config.agents.find(agent => agent.id === rootAgent);
     if (!rootDefinition || (rootDefinition.schemaVersion === 2 && !rootDefinition.availableTools.includes("update_goal"))) {
       throw new ModelConfigurationError(config.schemaVersion === 3
         ? "Selected root agent must exist" : "Selected root agent must exist and have update_goal");
     }
-    await registry.start();
-    if (!registry.current || registry.reference().registryFreshness !== "fresh") throw new Error("Fresh registry required");
-    const modelIds = [...new Set([options.selectedModel, ...config.agents.map(agent => agent.model ?? options.selectedModel)])];
-    const models = modelIds.map((modelId, index) => {
+    if (!options.managed) await registry.start();
+    if (!options.managed && (!registry.current || registry.reference().registryFreshness !== "fresh")) throw new Error("Fresh registry required");
+    const modelIds = [...new Set([options.selectedModel, ...config.agents.map(agent =>
+      typeof agent.model === "string" ? agent.model : agent.model?.model ?? options.selectedModel)])];
+    const models: FrozenModel[] = options.managed?.models ?? modelIds.map((modelId, index) => {
       const selected = registry.current!.models.find(model => model.id === modelId);
       if (!selected?.supported_parameters?.includes("tools")) {
         throw new ModelConfigurationError(`Configured model unavailable or lacks tool support: ${modelId}`);
@@ -60,7 +63,7 @@ export async function runAgentTree(options: RunOptions) {
         provider: scripted ? "faux" : "openrouter", modelId, ...limits,
         ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}) };
     });
-    const request = await enqueue(store, options.prompt, rootAgent);
+    const request = options.managed?.request ?? await enqueue(store, options.prompt, rootAgent);
     const workspace = join(options.workspaceRoot ?? store.path("workspaces"), request.id);
     await createWorkspace(workspace);
     for (const definition of config.agents) definition.instructions = resolveWorkspaceInstructions(definition.instructions, workspace);
@@ -77,6 +80,8 @@ export async function runAgentTree(options: RunOptions) {
         const referenced = new Set((await readJournal(store, workflow.prefix)).entries.filter(entry => entry.type === "inference")
           .map(entry => (entry.data as { registrySnapshotId: string | null }).registrySnapshotId).filter(Boolean));
         for (const id of referenced) {
+          const frozenPath = models.find(model => model.registrySnapshotId === id)?.registryPath;
+          if (frozenPath) { paths.push(frozenPath); continue; }
           const file = (await names(store.path("registry/snapshots"))).find(path => path.endsWith(`-${id}.json`));
           if (!file) throw new Error("Missing referenced registry snapshot");
           paths.push(`registry/snapshots/${file}`);
@@ -87,9 +92,9 @@ export async function runAgentTree(options: RunOptions) {
       await workflow.publishCheckpoint();
     }
     await flow.journal.append("execution", { mode: "shared-container", tools: "pi-built-in", workspace });
-    options.onAccepted?.({ requestId: request.id, runId: flow.state.runId });
-    const adapter = new PiAdapter(store, flow, registry, options.selectedModel, options.apiKey, workspace,
-      config.runtime.maxInferenceCalls, scripted, config.runtime.promptTimeoutMs);
+    await options.onAccepted?.({ requestId: request.id, runId: flow.state.runId });
+    adapter = new PiAdapter(store, flow, registry, options.selectedModel, options.apiKey, workspace,
+      config.runtime.maxInferenceCalls, scripted, config.runtime.promptTimeoutMs, options.managed?.execution);
     await adapter.initialize(); options.apiKey = "";
     const workflow = flow;
     const prompts = new Map<string, string | LifecycleInput>();
@@ -126,7 +131,11 @@ export async function runAgentTree(options: RunOptions) {
         : agentMessage(definition.prompts.firstPrompt, workflow.context(id)));
       prompts.delete(id);
       stage("agent-executing");
+      const waitedBefore = conversation.schedulingWaitMs;
       const reply = await conversation.prompt(prompt, deadlines.get(id));
+      // Legacy rollover keeps a phase deadline, but queued time remains excluded
+      // even when the next prompt belongs to a replacement conversation.
+      if (deadlines.has(id)) deadlines.set(id, deadlines.get(id)! + conversation.schedulingWaitMs - waitedBefore);
       if (workflow.state.pendingAction?.kind === "assign") {
         stage("saving-agent-delegation");
         if (!await adapter.persist(conversation.session)) throw new Error("Parent session missing");
@@ -178,12 +187,13 @@ export async function runAgentTree(options: RunOptions) {
       try { await flow.interrupt(error instanceof ContextCapacityError ? error.message : "Execution stopped; inspect records before explicit recovery. No automatic replay."); }
       catch { /* The last committed checkpoint remains authoritative. */ }
     }
+    if (flow?.requiresRecovery) options.managed?.onStorageFailure();
     if (error instanceof AgentConfigurationError || error instanceof ModelConfigurationError || error instanceof ContextCapacityError) throw error;
     throw new Error("Agent run interrupted; inspect saved state. No automatic retry.", { cause: error });
   } finally {
     options.signal?.removeEventListener("abort", abort);
-    for (const conversation of conversations.values()) conversation.session.dispose();
-    try { await registry.stop(); }
-    finally { if (!flow?.requiresRecovery) await store.release(); }
+    for (const conversation of conversations.values()) adapter?.dispose(conversation.session);
+    try { if (!options.managed) await registry.stop(); }
+    finally { if (!options.managed && !flow?.requiresRecovery) await store.release(); }
   }
 }

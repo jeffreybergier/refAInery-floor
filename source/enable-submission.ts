@@ -20,7 +20,7 @@ async function activate() {
 for (let attempt = 0; ; attempt++) {
   try {
     await activate();
-    console.log("Production web submission enabled; no request dispatched.");
+    console.log("Production intake and scheduling authorized. Queued work may now execute; interrupted work is not replayed.");
     break;
   } catch (error) {
     if (attempt < 59 && ["ENOENT", "ECONNREFUSED"].includes((error as NodeJS.ErrnoException).code ?? "")) {

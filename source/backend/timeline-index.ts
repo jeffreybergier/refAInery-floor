@@ -14,7 +14,7 @@ type Row = Record<string, any>;
 type Manifest = { path: string; hash: string | null }[];
 type NativeLine = { entry: any; offset: number; length: number; line: number };
 // Bump for schema OR projection/classification changes; caches are disposable.
-const version = 6;
+const version = 7;
 const schema = `
 CREATE TABLE runs (id TEXT PRIMARY KEY, revision TEXT NOT NULL, journal_hash TEXT NOT NULL,
   journal_prefix TEXT NOT NULL, sequence INTEGER NOT NULL, projection TEXT, prior_active TEXT, manifest TEXT NOT NULL,
@@ -322,7 +322,7 @@ export class TimelineIndex {
           group.session = item.sessionId;
           writer.prepare("UPDATE groups SET session=? WHERE run=? AND number=?").run(group.session, runId, group.number);
         }
-        const preview = summarize(full), stats = responseStats((item.payload as any)?.message);
+        const preview = summarize(full), stats = responseStats((item.payload as any)?.message, run.state.configuration.models);
         const agent = agents.find(agent => agent.id === item.agentId);
         const searchable = searchText([item.title, item.kind, item.source.path, item.callId ?? "", agent?.name ?? "",
           ...item.blocks.flatMap(block => [block.title, block.text, block.callId ?? ""])].join("\n"));

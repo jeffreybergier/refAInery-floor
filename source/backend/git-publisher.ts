@@ -47,7 +47,18 @@ export class GitPublisher {
     await this.git(["rev-parse", "--verify", "HEAD"]);
     if (!await this.git(["symbolic-ref", "-q", "HEAD"])) throw new Error("Storage Git needs an attached branch");
   }
-  async publish(files: PublishedFile[], message: string) {
+  private static pending = new Map<string, Promise<void>>();
+  publish(files: PublishedFile[], message: string): Promise<void> {
+    // Serialize in-process callers before acquiring the cross-process lock.
+    // Registry and concurrent requests must not spin or exhaust the lock wait.
+    const previous = GitPublisher.pending.get(this.root) ?? Promise.resolve();
+    const operation = previous.then(() => this.publishLocked(files, message));
+    const settled = operation.catch(() => {});
+    GitPublisher.pending.set(this.root, settled);
+    void settled.then(() => { if (GitPublisher.pending.get(this.root) === settled) GitPublisher.pending.delete(this.root); });
+    return operation;
+  }
+  private async publishLocked(files: PublishedFile[], message: string) {
     const gitDirectory = await this.git(["rev-parse", "--absolute-git-dir"]);
     const lock = join(gitDirectory, "refainery-publisher-lock");
     await this.acquire(lock); // Failure must not remove another publisher's lock.
@@ -55,7 +66,7 @@ export class GitPublisher {
     try {
       const paths: string[] = [];
       for (const file of files) {
-        if (!/^(requests\/[\w-]+\.json|runs\/run-[\w-]+\/(workflow\.jsonl|metadata\.json|config\/frozen\.json|config\/extensions\/[\w-]+\.ts|sessions\/[\w-]+\.jsonl)|registry\/snapshots\/[\w.-]+\.json)$/.test(file.path)) throw new Error("Forbidden Git publication path");
+        if (!/^(requests\/[\w-]+\.json|runs\/run-[\w-]+\/(workflow\.jsonl|metadata\.json|config\/frozen\.json|config\/extensions\/[\w-]+\.ts|sessions\/[\w-]+\.jsonl)|registry\/(?:providers\/[\w-]+\/)?snapshots\/[\w.-]+\.json|queue\/workflow\.jsonl)$/.test(file.path)) throw new Error("Forbidden Git publication path");
         const path = file.path, target = join(this.root, path);
         if (await realpath(target) !== target || digest(await readFile(target)) !== digest(await readFile(file.source))) throw new Error("Git publication source mismatch");
         paths.push(path);

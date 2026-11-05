@@ -89,13 +89,15 @@ async function openDisclosure(element) {
 function statsView(stats) {
   const text = [];
   if (stats.round !== null) text.push(`Round ${stats.round}`);
+  if (stats.provider) text.push(stats.provider);
   if (stats.model) text.push(stats.model);
   if (stats.durationMs !== null) text.push(`${(stats.durationMs / 1000).toFixed(2)}s · ${stats.timingSource === 'pi-elapsed' ? 'Pi elapsed' : 'harness elapsed'}`);
   for (const [key, name] of [['input', 'input'], ['output', 'output'], ['cacheRead', 'cache read'], ['cacheWrite', 'cache write']]) {
     if (stats.usage[key] !== undefined) text.push(`${stats.usage[key].toLocaleString()} ${name}`);
   }
   if (stats.usage.reasoning !== undefined) text.push(`${stats.usage.reasoning.toLocaleString()} reasoning (included in output)`);
-  if (stats.cost) text.push(`${money.format(stats.cost.amount)} · ${stats.cost.source}`);
+  if (stats.cost) text.push(`${money.format(stats.cost.amount)} · ${stats.cost.source === 'frozen-pricing' ? 'estimated from frozen prices' : stats.cost.source}`);
+  else text.push('Cost unknown');
   const result = node('p', 'response-stats', text.join(' · '));
   result.title = 'Saved response accounting, not an independently verified invoice. Tool execution time is separate.';
   return result;

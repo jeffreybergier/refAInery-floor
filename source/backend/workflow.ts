@@ -56,7 +56,8 @@ export interface Checkpoint {
   pendingAction: { kind: "assign" | "finish"; outcome?: string; summary?: string } | null;
   failure: string | null; resultSummary: string | null;
 }
-export interface RequestRecord { schemaVersion: 1; id: string; prompt: string; receivedAt: string; source: "manual"; rootAgent?: string }
+export interface RequestRecord { schemaVersion: 1 | 2; id: string; prompt: string; receivedAt: string; source: string;
+  rootAgent?: string; priority?: import("./scheduler.ts").Priority; sourceRequestId?: string }
 /** Historical single-session records remain valid without synthesizing history. */
 export const orchestratorSessions = (state: Checkpoint) => state.orchestrator.sessions ?? [state.orchestrator];
 const withoutConfiguration = ({ configuration: _, ...state }: RunCheckpoint) => state;
@@ -356,6 +357,12 @@ export async function loadRun(store: Store, id: string,
       const record = data as Inference, previous = inferences.get(record.id);
       const identities = runSessions(state);
       const agent = state.schemaVersion === 3 ? state.agents.find(agent => agent.id === record.agentInstanceId) : null;
+      if (Object.hasOwn(record, "estimatedCost") && record.estimatedCost !== null) {
+        const estimate = record.estimatedCost;
+        if (!estimate || typeof estimate !== "object" || Object.keys(estimate).sort().join() !== "amount,currency,source" ||
+            estimate.currency !== "USD" || estimate.source !== "frozen-pricing" || record.revision !== 2 ||
+            typeof estimate.amount !== "number" || !Number.isFinite(estimate.amount) || estimate.amount < 0) throw new Error("Invalid inference estimate");
+      }
       if ((state.schemaVersion === 3 ? record.schemaVersion !== 2 || !agent || agent.agent !== record.agentId ||
             !agent.sessions.some(session => session.sessionId === record.sessionId) || record.personalityId !== undefined
           : record.schemaVersion !== 1 || typeof record.personalityId !== "string" || !record.personalityId) ||
@@ -364,7 +371,7 @@ export async function loadRun(store: Store, id: string,
           [record.provider, record.requestedModel].some(value => typeof value !== "string" || !value) ||
           [record.actualModel, record.actualModelSource, record.providerResponseId, record.registrySnapshotId].some(value => value !== null && typeof value !== "string") ||
           (record.purpose !== undefined && !["agent", "compaction"].includes(record.purpose)) ||
-          !["fresh", "stale", "unavailable"].includes(record.registryFreshness) ||
+          !["fresh", "stale", "unavailable", "frozen"].includes(record.registryFreshness) ||
           (record.revision === 2 && !["stop", "length", "toolUse", "error", "aborted", "deferred"].includes(record.status)) ||
           ![1, 2].includes(record.revision) || record.revision !== (previous ? 2 : 1) || previous?.revision === 2 ||
           typeof record.sessionId !== "string" || typeof record.startedAt !== "string" || !Number.isFinite(Date.parse(record.startedAt)) ||

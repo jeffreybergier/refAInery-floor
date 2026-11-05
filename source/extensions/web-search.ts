@@ -4,7 +4,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
  * This does not register local Pi tools. The host must validate capabilities
  * before creating a session and explicitly install a session-scoped factory.
  */
-type ModelTransport = { provider: string; api: string };
+type ModelTransport = { provider: string; api: string; nativeProvider?: string };
 type ServerTool = { type: string };
 
 const nativeTypes = new Set([
@@ -18,10 +18,10 @@ function resolveTools(
     (name) => name === "web_search" || name === "web_fetch",
   );
   return requested.map((name) => {
-    if (model.provider === "openrouter") {
+    if ((model.nativeProvider ?? model.provider) === "openrouter") {
       return { type: `openrouter:${name}` };
     }
-    if (model.provider === "openai" && model.api === "openai-responses" &&
+    if ((model.nativeProvider ?? model.provider) === "openai" && model.api === "openai-responses" &&
         name === "web_search") {
       return { type: "web_search" };
     }

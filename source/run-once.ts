@@ -1,42 +1,42 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
-import { runOnce } from "./backend/runner.ts";
-import { configRoot, storageRoot, storageRepositoryRoot, workspaceRoot, environment, modelConfiguration } from "./environment.ts";
-import { configureGitHubEnvironment } from "./backend/credentials.ts";
+import { randomUUID } from "node:crypto";
+import { controlRequest } from "./backend/web-dispatch.ts";
+import { environment } from "./environment.ts";
+import { priorities } from "./backend/scheduler.ts";
 
-const controller = new AbortController();
-for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => controller.abort());
-const apiKey = process.env.OPENROUTER_API_KEY ?? "";
-delete process.env.OPENROUTER_API_KEY;
+// The CLI is an intake client of the same coordinator, never another runner.
+// Authorization, if requested by the host launcher, precedes this invocation.
 try {
   const { values } = parseArgs({ options: {
     "prompt-file": { type: "string" }, "prompt-stdin": { type: "boolean" },
-    "root-agent": { type: "string" },
+    "root-agent": { type: "string" }, "priority": { type: "string", default: "user-initiated" },
+    "request-key": { type: "string" },
   } });
-  const mode = environment();
-  if (mode !== "prod") throw new Error("Test mode is viewer-only; use disposable checks for offline execution");
-  if (!apiKey.trim()) throw new Error("Live runs require OPENROUTER_API_KEY");
-  configureGitHubEnvironment(mode);
+  if (environment() !== "prod") throw new Error("Test mode is viewer-only; use disposable checks for offline execution");
+  if (!priorities.includes(values.priority as typeof priorities[number])) throw new Error("Invalid priority");
   if (values["prompt-file"] && values["prompt-stdin"]) throw new Error("Choose one prompt source");
-  const model = await modelConfiguration();
   let prompt = values["prompt-file"] ? await readFile(values["prompt-file"], "utf8") : undefined;
   if (values["prompt-stdin"]) {
-    process.stdin.setEncoding("utf8");
-    prompt = "";
+    process.stdin.setEncoding("utf8"); prompt = "";
     for await (const chunk of process.stdin) prompt += chunk;
   }
-  if (!prompt) throw new Error("A production request needs --prompt-file or --prompt-stdin");
-  const result = await runOnce({ storage: storageRoot, workspaceRoot, config: configRoot, prompt,
-    selectedModel: model.model, contextWindow: model.contextWindow,
-    compactionReserveTokens: model.compactionReserveTokens, registryURL: model.registry,
-    apiKey, rootAgent: values["root-agent"], signal: controller.signal,
-    git: { root: storageRepositoryRoot },
-    onAccepted: (record) => process.send?.({ type: "accepted", ...record }),
-    onProgress: (stage) => console.log(`refAInery ${mode}: ${stage}`) });
-  console.log(JSON.stringify(result));
+  if (!prompt) throw new Error("A request needs --prompt-file or --prompt-stdin");
+  const sourceRequestId = values["request-key"] ?? randomUUID();
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(sourceRequestId)) throw new Error("Invalid non-secret intake key");
+  // This non-secret key makes a lost acknowledgment safe to retry explicitly.
+  console.log(`refAInery intake key: ${sourceRequestId}`);
+  const reply = await controlRequest({ type: "submit", prompt, rootAgent: values["root-agent"],
+    priority: values.priority, sourceRequestId });
+  if (reply === "rejected") throw new Error("Submission rejected. Verify authorization/configuration or retry with the same key after inspecting storage.");
+  let accepted;
+  try { accepted = JSON.parse(reply); } catch { /* Lost acknowledgment is not success. */ }
+  if (!accepted || !/^request-[A-Za-z0-9-]+$/.test(accepted.requestId ?? "") ||
+      !(accepted.runId === null || /^run-[A-Za-z0-9-]+$/.test(accepted.runId ?? ""))) {
+    throw new Error("Could not confirm durable acceptance. Retry explicitly with the same intake key.");
+  }
+  console.log(JSON.stringify(accepted));
 } catch (error) {
-  console.error(error instanceof Error ? error.message : "Run failed");
+  console.error(error instanceof Error ? error.message : "Submission failed");
   process.exitCode = 1;
-} finally {
-  if (process.connected) process.disconnect();
 }

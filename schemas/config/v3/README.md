@@ -85,7 +85,11 @@ and offline fixtures using the same YAML parser as production.
 - `id` and `name` never inherit. Concrete agents need their own name.
 - Unknown parents, cycles, invalid fields, missing skills and invalid delegation
   fail boot before the server starts and fail intake before accepting a request.
-- `model` inherits; if absent throughout the chain it uses `model.json`.
+- `model` inherits as one binding. If absent throughout the chain it uses
+  `providers.json`'s `defaultModel` (or the read-only legacy OpenRouter fallback).
+  Prefer `model: {provider: provider-id, model: model-id}`; a legacy string uses
+  the default provider. An explicit pair replaces the entire inherited pair.
+  See [provider scheduling](../../../docs/provider-scheduling.md).
 
 `{{ SUPER }}` means the immediate parent's **already resolved value of the same
 field**. Whitespace inside the braces is optional. It is supported in:

@@ -22,6 +22,24 @@ class CredentialTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, missing):
                     refinery.production_credentials()
 
+    def test_provider_credential_references_allow_multiple_keys_and_no_auth(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.assertEqual(refinery.credential_references(root), ["OPENROUTER_API_KEY", "GITHUB_TOKEN"])
+            (root / "providers.json").write_text(json.dumps({"providers": [
+                {"auth": {"type": "none"}},
+                {"auth": {"type": "api-key", "credentialRef": "ANTHROPIC_KEY"}},
+                {"auth": {"type": "header", "credentialRef": "OTHER_KEY"}},
+                {"auth": {"type": "api-key", "credentialRef": "ANTHROPIC_KEY"}},
+            ]}))
+            refs = refinery.credential_references(root)
+            self.assertEqual(refs, ["GITHUB_TOKEN", "ANTHROPIC_KEY", "OTHER_KEY"])
+            with patch.object(refinery, "credential_references", return_value=refs), \
+                    patch.object(refinery.subprocess, "run") as run:
+                run.return_value.stdout = json.dumps({"fields": [
+                    {"label": name, "value": "value-" + name} for name in refs + ["UNUSED_KEY"]]})
+                self.assertEqual(set(refinery.production_credentials()), set(refs))
+
     def test_sdk_mount_is_only_the_archive_directory_with_legacy_fallback(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
@@ -34,9 +52,33 @@ class CredentialTests(unittest.TestCase):
             self.assertEqual(refinery.sdk_archives(home), preferred)
 
 
+class DependencyRefreshTests(unittest.TestCase):
+    def test_startup_or_same_image_reuses_service_but_a_new_image_renews_dependencies(self):
+        from types import SimpleNamespace
+        for responses, expected in [([""], False), (["container", "sha256:same", "sha256:same"], False),
+                                    (["container", "sha256:old", "sha256:new"], True)]:
+            with self.subTest(responses=responses), patch.object(refinery.subprocess, "run") as run:
+                run.side_effect = [SimpleNamespace(stdout=value) for value in responses]
+                renew = refinery.dependency_refresh_required(SimpleNamespace(), {"REFAINERY_ENV": "test"})
+                self.assertEqual(renew, expected)
+                command = refinery.start_command(SimpleNamespace(), renew)
+                self.assertEqual("--renew-anon-volumes" in command, expected)
+                self.assertNotIn("--force-recreate", command)
+                self.assertTrue(all(call.kwargs["check"] for call in run.call_args_list))
+
+    def test_multiple_service_instances_are_not_silently_selected(self):
+        with patch.object(refinery.subprocess, "run") as run:
+            run.return_value.stdout = "one\ntwo\n"
+            with self.assertRaisesRegex(RuntimeError, "exactly one"):
+                refinery.dependency_refresh_required(None, {})
+
+
 class LauncherTests(unittest.TestCase):
     def setUp(self):
         self.call = self.enterContext(patch.object(refinery.subprocess, "call", return_value=0))
+        self.run = self.enterContext(patch.object(refinery.subprocess, "run"))
+        self.run.return_value.returncode = 0
+        self.refresh = self.enterContext(patch.object(refinery, "dependency_refresh_required", return_value=False))
         self.key = self.enterContext(patch.object(refinery, "production_credentials", return_value={
             "OPENROUTER_API_KEY": "test-secret", "GITHUB_TOKEN": "test-github-secret"}))
 
@@ -61,8 +103,8 @@ class LauncherTests(unittest.TestCase):
     def test_prod_view_does_not_require_1password(self):
         command, env = self.launch("prod", "serve", "--port", "8090")
         self.assertEqual(command[-3:], ["logs", "--follow", "app"])
-        self.assertEqual(self.call.call_args_list[0].args[0][-7:],
-                         ["up", "--no-build", "--renew-anon-volumes", "--wait", "--wait-timeout", "600", "app"])
+        self.assertEqual(self.call.call_args_list[0].args[0][-6:],
+                         ["up", "--no-build", "--wait", "--wait-timeout", "600", "app"])
         self.assertEqual(env["REFAINERY_ENV"], "prod")
         self.assertEqual(env["REFAINERY_PORT"], "8090")
         self.assertEqual(env["GITHUB_TOKEN"], "")
@@ -73,7 +115,7 @@ class LauncherTests(unittest.TestCase):
             activate.return_value.returncode = 0
             self.assertEqual(refinery.main(["prod", "serve", "--enable-submit", "--detach", "--port", "8090"]), 0)
         start = self.call.call_args
-        self.assertEqual(start.args[0][-7:], ["up", "--no-build", "--renew-anon-volumes", "--wait", "--wait-timeout", "600", "app"])
+        self.assertEqual(start.args[0][-6:], ["up", "--no-build", "--wait", "--wait-timeout", "600", "app"])
         self.assertEqual(start.kwargs["env"]["GITHUB_TOKEN"], "")
         self.key.assert_called_once()
         invocation = activate.call_args
@@ -101,20 +143,36 @@ class LauncherTests(unittest.TestCase):
             prompt.write_text("Test")
             command, env = self.launch("prod", "run", "--prompt-file", str(prompt))
         start, startup_env, _ = seen[0]
-        self.assertEqual(start[-7:], ["up", "--no-build", "--renew-anon-volumes", "--wait", "--wait-timeout", "600", "app"])
+        self.assertEqual(start[-6:], ["up", "--no-build", "--wait", "--wait-timeout", "600", "app"])
         self.assertEqual(startup_env["OPENROUTER_API_KEY"], "")
         self.assertEqual(startup_env["GITHUB_TOKEN"], "")
         self.assertEqual(seen[1][2], b"Test")
         self.assertIn("exec", command)
         self.assertNotIn("--volume", command)
-        self.assertIn("GITHUB_TOKEN", command)
-        self.assertIn("OPENROUTER_API_KEY", command)
-        self.assertEqual(env["OPENROUTER_API_KEY"], "test-secret")
-        self.assertEqual(env["GITHUB_TOKEN"], "test-github-secret")
+        self.assertNotIn("--env", command)
+        self.assertNotIn("GITHUB_TOKEN", command)
+        self.assertNotIn("OPENROUTER_API_KEY", command)
+        self.assertEqual(env["OPENROUTER_API_KEY"], "")
+        self.assertEqual(env["GITHUB_TOKEN"], "")
+        self.assertEqual(self.run.call_args.args[0][-3:], ["app", "node", "source/enable-submission.ts"])
+        self.assertEqual(json.loads(self.run.call_args.kwargs["input"]), {
+            "OPENROUTER_API_KEY": "test-secret", "GITHUB_TOKEN": "test-github-secret"})
         self.assertNotIn("test-secret", " ".join(command))
         self.assertNotIn("test-github-secret", " ".join(command))
         self.assertEqual(command[-4:], ["app", "node", "source/run-once.ts", "--prompt-stdin"])
         self.key.assert_called_once()
+
+    def test_priority_retry_identity_and_interrupt_never_stop_other_requests(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prompt = Path(directory) / "request.md"
+            prompt.write_text("Test")
+            command, _ = self.launch("prod", "run", "--prompt-file", str(prompt),
+                                     "--priority", "background", "--request-key", "repeatable-key")
+            self.assertEqual(command[-4:], ["--priority", "background", "--request-key", "repeatable-key"])
+            self.call.side_effect = KeyboardInterrupt
+            self.run.reset_mock()
+            self.assertEqual(refinery.main(["prod", "run", "--prompt-file", str(prompt)]), 130)
+            self.run.assert_not_called()
 
     def test_archive_runs_in_service_without_requesting_credentials(self):
         for mode in ["prod"]:
@@ -188,6 +246,12 @@ class LauncherTests(unittest.TestCase):
         command, _ = self.launch("test", "serve", "--detach")
         self.assertIn("--wait", command)
         self.assertEqual(self.call.call_count, 1)
+        self.key.assert_not_called()
+
+    def test_image_change_explicitly_renews_the_image_installed_dependency_volume(self):
+        self.refresh.return_value = True
+        self.launch("test", "serve", "--detach")
+        self.assertIn("--renew-anon-volumes", self.call.call_args.args[0])
         self.key.assert_not_called()
 
     def test_interrupt_stops_the_shared_service(self):

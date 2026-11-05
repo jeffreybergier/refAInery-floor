@@ -7,8 +7,10 @@ snapshots are not migrated under the pre-production compatibility policy.
 Physical layout remains:
 
 ```text
-requests/<request-id>.json             # Immutable prompt and resolved rootAgent
-workspaces/<request-id>/               # Shared deliverables; not web-served
+requests/<request-id>.json             # Immutable prompt/root/priority/source
+queue/workflow.jsonl                  # Durable intake/state journal (request v2)
+registry/providers/<id>/snapshots/     # Discovery-backed provider observations
+# /workspace/<request-id>/ is a separate mount, not inside production storage.
 runs/<run-id>/
   config/frozen.json                   # Catalog, prompts, skills, model, limits
   config/extensions/*.ts               # Frozen extension sources
@@ -61,8 +63,12 @@ grants remain configured, but goal ownership determines whether submission retur
 to a parent or closes the request. There is no latest-response cache. Mandatory
 `refainery-child-result` custom messages preserve exact child identity/outcome/report
 independently of configured `spawnFinished` text and tools. Historical config v2/v3
-and tool protocols v8–v13 remain readable without resolving current files. Definitions may select model IDs; `models` contains the frozen
-default plus any distinct definition-selected models and their resolved limits.
+and tool protocols v8–v13 remain readable through their legacy inspection paths
+without resolving current files. Definitions may select provider/model pairs;
+`models` contains the default plus each distinct pair, with frozen limits,
+capabilities, nullable pricing, endpoint/auth references (never credential values),
+and optional registry snapshot identity/path. Legacy string selections remain
+readable. Provider concurrency limits are central, not per-run frozen settings.
 Optional `maxOutputTokens` freezes a valid provider-advertised output capacity
 for native summarization; omission means unknown, not a configured output cap.
 The tool's `task` input remains stored as `assignment`. Every checkpoint
@@ -76,6 +82,15 @@ an inference intent and result, consumes the run-wide budget, and records usage.
 Summary text is never an assignment result. Pi's own compaction entries retain
 summary usage and the context boundary. The reader does not load Pi or execute
 extensions.
+
+New provider-bound inference records also include nullable `estimatedCost` from
+frozen USD/per-million-token prices. Unknown pricing stays unknown even when
+Pi's numeric cost metadata uses zero placeholders; separately recorded provider
+charges take precedence in the accounting projection. Scheduling is observable
+through native `custom` entries named `refainery-scheduling`, outside model
+context. They record request priority, agent/provider/model, phase, slot and
+reservation state. See [provider scheduling](../../../docs/provider-scheduling.md)
+for queue transitions, deduplication, restart authorization and ownership.
 
 Inference records may include `diagnostics` (schema v1): context/reserve sizes,
 final wire request byte/message/tool counts and numeric output limits, observed
@@ -101,8 +116,9 @@ text comes from `workflowText.toolOnlyLoopPrompt` in the frozen `workflow.ts` ex
 
 Run-checkpoint Git publication includes request records, journal, frozen
 configuration/extensions, referenced registry snapshots and published sessions.
-Registry refreshes independently commit every new catalog snapshot before making
-it current, even without a run. Both use the same repository publication lock.
+After coordinator authorization, registry refreshes independently commit every
+new catalog snapshot before making it current, even without a run. Queue/run/
+registry publication is serialized and uses the same repository publication lock.
 Workspace/private files and mutable registry status are excluded. Failed run
 publication retains the writer lock even if a terminal checkpoint reached the
 journal; failed registry publication retains its snapshot for recovery and

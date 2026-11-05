@@ -2,14 +2,17 @@
 
 ## Durable observations, not an untracked cache
 
-Production startup and the hourly registry service fetch the public model catalog.
+Explicit production authorization and its hourly registry service fetch the
+public model catalog. Merely starting a viewer never fetches or publishes it.
 Each successful observation retains model capabilities, context sizes and pricing,
 with a snapshot ID and timestamp. Unchanged catalogs still produce distinct
 observations; this change does not add deduplication or automatic deletion.
 
-The server and live runner both supply the registry with a `GitPublisher` for the
-storage repository. Offline fixtures may omit it or use disposable repositories.
-Test/view startup never constructs the registry refresher or publisher.
+The coordinator supplies each discovery-backed provider with a `GitPublisher`
+for the storage repository. The managed runner does not start another refresher.
+New snapshots/status live under `registry/providers/<provider-id>/`; static model
+metadata requires no discovery. Offline fixtures may omit publication or use
+disposable repositories. Test/view startup never starts refreshes or publication.
 
 Under the registry refresh lock:
 
@@ -19,11 +22,11 @@ Under the registry refresh lock:
    interrupted. Already committed, unchanged files produce no extra commit.
 3. Fetch and validate the catalog, then save a new immutable snapshot.
 4. Publish only that snapshot in a local `chore(registry): save <catalog-id>` commit.
-5. Make it current and update the ignored `registry/status.json`.
+5. Make it current and update its mutable `<registry-prefix>/status.json`.
 
-A fresh production viewer therefore performs local Git maintenance even without
-model/GitHub execution credentials. No GitHub credentials or remote push is needed
-for publication. Use test/view mode for no refreshes or writes.
+A fresh production viewer is read-only and unauthorized. Publication starts only
+after explicit authorization. Git publication itself requires no remote push;
+mutable status is never included in checkpoint commits.
 
 ## Failures and concurrency
 
@@ -38,8 +41,9 @@ successfully. Repeated publication failures therefore do not keep creating new
 snapshots. A failure writing mutable status is surfaced to the caller; a snapshot
 already committed remains durable and can be recovered on restart.
 
-Registry refreshes, run checkpoints, and archive publication all use the same
-`.git/refainery-publisher-lock`. Publishers wait up to 60 seconds for ordinary
+Queue mutations, registry refreshes, run checkpoints, and archive publication
+all use the same `.git/refainery-publisher-lock`. In-process publication is also
+serialized, so concurrent requests do not spin against each other's Git locks. Publishers wait up to 60 seconds for ordinary
 cross-process contention; expiration fails explicitly without removing another
 publisher's lock. Unknown/stale locks are never reclaimed automatically. Publication
 uses a private index, preserves unrelated operator staging, bypasses hooks/signing,

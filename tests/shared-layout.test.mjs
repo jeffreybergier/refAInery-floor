@@ -59,10 +59,10 @@ test('test boot never constructs the registry refresher or activation listener',
   assert.match(result.stdout, /no automatic dispatch/);
 });
 
-test('production server wires registry publication without starting agent execution', () => {
+test('production viewer does not discover models or authorize execution at boot', () => {
   const result = invoke('main', 'prod', `
     if (url.endsWith('/source/backend/registry.ts')) return { format: 'module', shortCircuit: true,
-      source: 'export class Registry { constructor(store, source, fetcher, provider, publisher) { if (provider !== "openrouter" || publisher?.root !== "/storage-repo" || typeof publisher.publish !== "function") throw Error("MISSING_REGISTRY_PUBLISHER"); } async start() {} async stop() {} }' };
+      source: 'export class Registry { constructor() { throw Error("REGISTRY_DISCOVERY_BEFORE_AUTHORIZATION"); } }' };
     if (url.endsWith('/source/backend/web-dispatch.ts')) return { format: 'module', shortCircuit: true,
       source: 'export class RequestDispatcher { stop() {} } export const listenForActivation = async () => ({ close() {} });' };
     if (url.endsWith('/source/server.ts')) return { format: 'module', shortCircuit: true,

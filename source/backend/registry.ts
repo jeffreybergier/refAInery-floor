@@ -10,7 +10,7 @@ export interface RegistryModel {
   [key: string]: unknown;
 }
 export interface Catalog {
-  schemaVersion: 1; id: string; provider: "openrouter" | "faux"; source: string;
+  schemaVersion: 1; id: string; provider: string; source: string;
   fetchedAt: string; currency: "USD"; tokenPriceUnit: "per-token";
   models: RegistryModel[];
 }
@@ -49,16 +49,19 @@ export class Registry {
   readonly store: Store;
   readonly source: string;
   readonly fetcher: typeof fetch;
-  readonly provider: "openrouter" | "faux";
+  readonly provider: string;
+  readonly prefix: string;
   readonly publisher?: Pick<GitPublisher, "preflight" | "publish">;
   constructor(store: Store, source: string, fetcher: typeof fetch = fetch,
-    provider: "openrouter" | "faux" = "openrouter",
-    publisher?: Pick<GitPublisher, "preflight" | "publish">) {
+    provider: string = "openrouter",
+    publisher?: Pick<GitPublisher, "preflight" | "publish">, prefix = "registry") {
     this.publisher = publisher;
+    if (!/^registry(?:\/providers\/[A-Za-z0-9][A-Za-z0-9_-]*)?$/.test(prefix)) throw new Error("Invalid registry namespace");
+    this.prefix = prefix;
     this.provider = provider;
     this.store = store; this.source = source; this.fetcher = fetcher;
     // V1 has exactly one reviewed public source, not an arbitrary credential URL.
-    if (provider === "openrouter" && source !== "https://openrouter.ai/api/v1/models") throw new Error("Unsupported registry source");
+    if (provider !== "faux" && source !== "https://openrouter.ai/api/v1/models") throw new Error("Unsupported registry source");
   }
   async start() {
     await this.refresh();
@@ -78,8 +81,8 @@ export class Registry {
     return this.flight;
   }
   private async lockedRefresh() {
-    await mkdir(this.store.path("registry"), { recursive: true, mode: 0o700 });
-    const lock = this.store.path("registry/.refresh-lock");
+    await mkdir(this.store.path(this.prefix), { recursive: true, mode: 0o700 });
+    const lock = this.store.path(this.prefix, ".refresh-lock");
     try { await mkdir(lock, { mode: 0o700 }); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") {
@@ -102,9 +105,9 @@ export class Registry {
       // A failed commit leaves at most one pending latest snapshot; recover it
       // before creating more files. Previously committed snapshots are a no-op.
       stage = "registry-refresh-failed";
-      const files = (await names(this.store.path("registry/snapshots"))).filter(p => p.endsWith(".json"));
+      const files = (await names(this.store.path(this.prefix, "snapshots"))).filter(p => p.endsWith(".json"));
       if (files.length) {
-        const path = `registry/snapshots/${files.at(-1)!}`;
+        const path = `${this.prefix}/snapshots/${files.at(-1)!}`;
         const cached = await readJSON<Catalog>(this.store.path(path));
         validateCatalog({ data: cached.models });
         if (!Number.isFinite(Date.parse(cached.fetchedAt))) throw new Error("Invalid registry date");
@@ -123,7 +126,7 @@ export class Registry {
       const snapshot: Catalog = { schemaVersion: 1, id: identity("catalog"), provider: this.provider,
         source: this.source, fetchedAt: now(), currency: "USD", tokenPriceUnit: "per-token",
         models: validateCatalog(body) };
-      const path = `registry/snapshots/${snapshot.fetchedAt.replace(/[:.]/g, "-")}-${snapshot.id}.json`;
+      const path = `${this.prefix}/snapshots/${snapshot.fetchedAt.replace(/[:.]/g, "-")}-${snapshot.id}.json`;
       await this.store.save(path, snapshot);
       stage = "registry-publication-failed";
       await this.publish(path, snapshot);
@@ -134,7 +137,7 @@ export class Registry {
       this.failures++;
     }
     const at = this.current?.fetchedAt ?? null;
-    await this.store.replaceIndex("registry/status.json", {
+    await this.store.replaceIndex(`${this.prefix}/status.json`, {
       schemaVersion: 1, attemptedAt, lastSuccessAt: at, snapshotId: this.current?.id ?? null,
       nextAttemptAt: this.provider === "faux" ? null : new Date(Date.now() + (this.failures ? Math.min(60000 * 2 ** Math.min(this.failures - 1, 5), 3600000) : 3600000)).toISOString(),
       provider: this.provider,

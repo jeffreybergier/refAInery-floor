@@ -44,9 +44,14 @@ normal execution always supplies the independent `/workspace` root.
 `prod run --prompt-file request.md` and `prod serve --enable-submit` explicitly
 request 1Password credentials. No secrets are placed in persistent Compose
 configuration. A fresh prod viewer is also unauthorized until explicitly enabled.
-The CLI rejects absent model/GitHub keys before calling the runner. Live runs keep
-the existing shared writer lock, immutable configuration, sequential execution,
-and scoped local Git publication. Checkpoints publish root-relative storage
+The launcher resolves provider credential references plus the GitHub key before
+authorizing the common coordinator. Web and CLI both durably queue requests;
+there is no independent execution child or CLI writer. The coordinator owns the
+existing writer lock, immutable per-run configuration, independent numeric
+provider pools, and serialized scoped local Git publication. Execution remains
+sequential within each request, not across all requests. See
+[provider scheduling](provider-scheduling.md) for priority, yielding, and restart
+semantics. Fresh prod viewers do not refresh registries or perform Git writes. Checkpoints publish root-relative storage
 paths, without a `prod/` prefix. `prod archive --run-id ...` remains an explicit
 local metadata operation without paid/GitHub credentials.
 

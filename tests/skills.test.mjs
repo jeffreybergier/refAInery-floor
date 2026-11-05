@@ -118,6 +118,7 @@ test('actual server boot rejects invalid catalogs before model setup', async t =
   const root = await setup(t);
   const environment = `export const configRoot = ${JSON.stringify(root)};
     export const storageRoot = ${JSON.stringify(join(root, 'storage'))};
+    export const workspaceRoot = ${JSON.stringify(join(root, 'workspace'))};
     export const environment = () => 'test';
     export const modelConfiguration = () => { throw Error('MODEL_SETUP_REACHED'); };`;
   const script = `import { registerHooks } from 'node:module';

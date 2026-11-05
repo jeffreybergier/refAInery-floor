@@ -29,10 +29,21 @@
           <option value="">Loading agents…</option>
         </select>
         <p id="root-agent-help" class="form-text mb-3">Choose the agent that will receive this goal. Only agents with get_goal and update_goal access are listed.</p>
+        <label for="priority" class="form-label">Priority</label>
+        <select id="priority" class="form-select mb-3" aria-describedby="priority-help" disabled>
+          <option value="user-interactive">User interactive</option>
+          <option value="user-initiated" selected>User initiated</option>
+          <option value="background">Background</option>
+        </select>
+        <p id="priority-help" class="form-text">Interactive work takes the next available model slot. Background work uses remaining capacity.</p>
         <button id="submit-request" class="btn btn-submit" type="submit" disabled>Submit Goal</button>
         <p id="submit-status" class="text-body-secondary mt-3 mb-0" role="status" hidden></p>
         <noscript><p class="text-body-secondary mt-3">Enable JavaScript to submit goals and read saved history. CLI execution remains available.</p></noscript>
       </form>
+      <section id="provider-capacity" class="mt-4" aria-labelledby="providers-heading" hidden>
+        <h2 id="providers-heading" class="h5">Provider capacity</h2>
+        <div id="provider-list" class="text-body-secondary small"></div>
+      </section>
       <section class="request-history mt-5" aria-labelledby="history-heading">
         <div class="d-flex align-items-baseline justify-content-between gap-3 mb-2">
           <h1 id="history-heading" class="h5 mb-0">Goals</h1>

@@ -110,7 +110,27 @@ test('root chooser exposes only eligible identities and revalidates current perm
   assert.equal((await post({ prompt: 'Invalid config', rootAgent: 'alternate' })).status, 503);
   assert.equal(calls, 0);
 });
-test('viewer mode cannot submit; busy and preflight failures remain explicit', async t => {
+test('busy HTTP intake forwards priority/retry identity and cancellation has the same origin protections', async t => {
+  const submitted = [], cancelled = [];
+  const { origin, headers, post } = await setup(t, { enabled: () => true, busy: () => true,
+    submit: async (prompt, rootAgent, options) => { submitted.push({ prompt, rootAgent, ...options });
+      return { requestId: 'request-queued', runId: null, status: 'queued' }; },
+    cancel: async id => { cancelled.push(id); },
+  });
+  const response = await post({ prompt: 'Urgent', priority: 'user-interactive', sourceRequestId: 'web-retry' });
+  assert.equal(response.status, 202); assert.equal((await response.json()).runId, null);
+  assert.deepEqual(submitted, [{ prompt: 'Urgent', rootAgent: 'orchestrator', priority: 'user-interactive', sourceRequestId: 'web-retry' }]);
+  for (const extra of [{ priority: 'urgent' }, { priority: 1 }, { sourceRequestId: '' }, { sourceRequestId: '../key' }, { source: 'spoofed' }]) {
+    assert.equal((await post({ prompt: 'bad', ...extra })).status, 400);
+  }
+  const cancel = headers => fetch(origin + '/api/requests/request-queued/cancel', { method: 'POST', headers, body: '{}' });
+  assert.equal((await cancel({ ...headers, Origin: 'http://evil.example' })).status, 403);
+  assert.equal((await cancel(headers)).status, 200); assert.deepEqual(cancelled, ['request-queued']);
+  assert.equal((await fetch(origin + '/api/requests/request-queued/cancel')).status, 404);
+  assert.equal(submitted.length, 1);
+});
+
+test('viewer mode cannot submit; adapter conflicts and preflight failures remain explicit', async t => {
   const viewer = await setup(t);
   assert.equal((await viewer.post({ prompt: 'No execution' })).status, 503);
   assert.equal((await (await fetch(viewer.origin + '/api/requests')).json()).enabled, false);

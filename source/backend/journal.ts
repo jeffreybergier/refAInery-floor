@@ -8,7 +8,7 @@ export interface JournalEntry {
   schemaVersion: 2; sequence: number; at: string; type: string;
   data: unknown; previous: string | null; hash: string;
 }
-const types = new Set(["checkpoint", "document", "inference", "session", "sandbox", "execution"]);
+const types = new Set(["checkpoint", "document", "inference", "session", "sandbox", "execution", "intake", "request-state"]);
 
 /** Each event is followed by a commit marker written ONLY after event fsync.
  * Readers cannot mistake a complete but not-yet-synced event for publication.
@@ -47,6 +47,18 @@ export class Journal {
   readonly path: string;
   constructor(store: Store, prefix: string) {
     this.store = store; this.path = `${prefix}/workflow.jsonl`;
+  }
+  /** Only the coordinator reopens its queue journal after acquiring ownership.
+   * Uncommitted tails require operator inspection, never automatic truncation.
+   */
+  static async resume(store: Store, prefix: string) {
+    const journal = new Journal(store, prefix);
+    try {
+      const parsed = await readJournal(store, prefix);
+      if (parsed.incomplete) throw new Error("Incomplete queue journal requires explicit recovery");
+      journal.last = parsed.entries.at(-1);
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    return journal;
   }
   get degraded() { return this.failed; }
   append(type: string, data: unknown): Promise<void> {

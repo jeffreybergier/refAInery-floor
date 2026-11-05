@@ -7,6 +7,7 @@ const ajv = new Ajv2020({ strict: true });
 (addFormatsModule as unknown as (instance: Ajv2020) => void)(ajv);
 const schema = (path: string) => JSON.parse(readFileSync(new URL(`../../schemas/${path}`, import.meta.url), "utf8"));
 ajv.addSchema(schema("storage/v2/state.schema.json"), "legacy");
+ajv.addSchema(schema("config/v1/providers.schema.json"), "providers");
 // Historical frozen definitions may contain the retired tool. New config loading
 // uses the current schema, and current checkpoints reject it below.
 const historicalDefinition = schema("config/v2/agent.schema.json");
@@ -47,9 +48,10 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
   const state = value, definitions = state.configuration.agents;
   const definitionIds = new Set(definitions.map(agent => agent.id));
   const models = state.configuration.models;
-  if (models[0]?.id !== "default" || new Set(models.map(model => model.modelId)).size !== models.length ||
+  if (models[0]?.id !== "default" || new Set(models.map(model => JSON.stringify([model.provider, model.modelId]))).size !== models.length ||
       new Set(models.map(model => model.id)).size !== models.length ||
-      definitions.some(agent => agent.model !== undefined && !models.some(model => model.modelId === agent.model))) {
+      definitions.some(agent => agent.model !== undefined && !models.some(model => typeof agent.model === "string"
+        ? model.modelId === agent.model : model.provider === agent.model?.provider && model.modelId === agent.model?.model))) {
     throw new Error("Invalid frozen agent models");
   }
   if (definitionIds.size !== definitions.length || !definitionIds.has(state.configuration.rootAgent) ||

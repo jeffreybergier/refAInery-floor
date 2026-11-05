@@ -24,7 +24,8 @@ services:
         target: /app
         read_only: true
       # Image-installed dependencies, never the host's node_modules. Replaced
-      # on image recreation by the launcher's --renew-anon-volumes option.
+      # when the launcher detects an image change. Ordinary client/attach
+      # commands must not renew this volume or recreate a running coordinator.
       - type: volume
         target: /app/node_modules
       # Rebuildable viewer indexes never enter the storage Git repository.

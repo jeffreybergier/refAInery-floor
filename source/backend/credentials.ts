@@ -1,5 +1,5 @@
 /** Configure native child tools without persisting GitHub credentials to disk.
- * Call once at CLI startup, before creating Pi sessions. Tests/viewers receive
+ * Call once on coordinator authorization, before creating Pi sessions. Tests/viewers receive
  * no credentials. This is convenience wiring, not an agent security boundary.
  */
 export function configureGitHubEnvironment(mode: "test" | "prod",

@@ -10,6 +10,25 @@ import sys
 ROOT = Path(__file__).resolve().parent
 
 
+def credential_references(config_root=None):
+    """Only references are read on the host; values remain in 1Password."""
+    path = (config_root or ROOT.parent / "config") / "providers.json"
+    if not path.exists():
+        return ["OPENROUTER_API_KEY", "GITHUB_TOKEN"]
+    config = json.loads(path.read_text())
+    refs = ["GITHUB_TOKEN"]
+    for provider in config["providers"]:
+        auth = provider["auth"]
+        if auth["type"] != "none":
+            name = auth["credentialRef"]
+            if not isinstance(name, str) or not name or not all(
+                    c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_" for c in name):
+                raise ValueError("Invalid credential reference")
+            if name not in refs:
+                refs.append(name)
+    return refs
+
+
 def production_credentials():
     result = subprocess.run(
         ["op", "item", "get", "Dev Key - refAInery", "--format", "json"],
@@ -18,7 +37,7 @@ def production_credentials():
     fields = {field.get("label"): field.get("value")
               for field in json.loads(result.stdout).get("fields", [])}
     credentials = {}
-    for name in ("OPENROUTER_API_KEY", "GITHUB_TOKEN"):
+    for name in credential_references():
         if not fields.get(name):
             raise RuntimeError(f"1Password item has no {name}")
         credentials[name] = fields[name]
@@ -38,11 +57,31 @@ def compose(args):
             "--file", str(ROOT / "compose.yaml")]
 
 
-def start_command(args):
+def dependency_refresh_required(args, env):
+    """Renew image-owned dependencies only when the service image changes.
+
+    Unconditional --renew-anon-volumes recreates even an otherwise unchanged
+    service, interrupting active requests and discarding live authorization.
+    """
+    def inspect(command):
+        return subprocess.run(command, cwd=ROOT, env=env, capture_output=True,
+                              text=True, check=True).stdout.strip()
+    containers = inspect(compose(args) + ["ps", "--all", "--quiet", "app"]).splitlines()
+    if not containers:
+        return False
+    if len(containers) != 1:
+        raise RuntimeError("Expected exactly one app service container")
+    current = inspect(["docker", "inspect", "--format", "{{.Image}}", containers[0]])
+    desired = inspect(["docker", "image", "inspect", "--format", "{{.Id}}", "refainery-app:local"])
+    return current != desired
+
+
+def start_command(args, renew_dependencies=False):
     # Container boot validates/installs SDKs before opening the HTTP server.
     # Wait for health, not merely a running container, before granting keys or
     # executing any action. --wait implies detached mode.
-    return compose(args) + ["up", "--no-build", "--renew-anon-volumes",
+    return compose(args) + ["up", "--no-build",
+                            *(["--renew-anon-volumes"] if renew_dependencies else []),
                             "--wait", "--wait-timeout", "600", "app"]
 
 
@@ -56,15 +95,13 @@ def command(args):
     if args.action == "stop":
         return base + ["down", "--volumes"]
     execution = base + ["exec", "-T"]
-    if args.action == "run" and args.environment == "prod":
-        # Compose resolves the values from the client environment; values never
-        # appear in argv or the persistent service/container configuration.
-        execution += ["--env", "OPENROUTER_API_KEY", "--env", "GITHUB_TOKEN"]
     if args.action == "archive":
         return execution + ["app", "node", "source/archive-run.ts", "--run-id", args.run_id]
     if args.action == "run":
         return execution + ["app", "node", "source/run-once.ts",
                             *(["--prompt-stdin"] if args.prompt_file else []),
+                            *(["--priority", args.priority] if args.priority != "user-initiated" else []),
+                            *(["--request-key", args.request_key] if args.request_key else []),
                             *(["--root-agent", args.root_agent] if args.root_agent else [])]
     if args.action == "check":
         return execution + ["--env", "REFAINERY_MODE=test", "app", "bash", "tests/check.sh"]
@@ -79,11 +116,13 @@ def main(argv=None):
     sub.add_parser("build", help="Build/update the Docker image, including test tools")
     serve = sub.add_parser("serve", help="Start/view the app service; does not dispatch work")
     serve.add_argument("--enable-submit", action="store_true",
-                       help="Authorize production web execution using 1Password; no work starts on boot")
+                       help="Authorize production scheduling using 1Password; queued work may then execute")
     serve.add_argument("--detach", action="store_true", help="Leave the server running in the background")
-    run = sub.add_parser("run", help="Execute a request inside the app service")
+    run = sub.add_parser("run", help="Authorize the coordinator and durably queue a request")
     run.add_argument("--prompt-file", type=Path)
     run.add_argument("--root-agent", help="Agent catalog ID to use as this request's root")
+    run.add_argument("--priority", choices=["user-interactive", "user-initiated", "background"], default="user-initiated")
+    run.add_argument("--request-key", help="Reuse this non-secret intake key to retry a submission safely")
     archive = sub.add_parser("archive", help="Archive a stopped run without replaying or deleting history")
     archive.add_argument("--run-id", required=True)
     check = sub.add_parser("check", help="Run type, unit, integration and browser checks in Docker")
@@ -108,36 +147,39 @@ def main(argv=None):
                REFAINERY_SDK_ARCHIVES=str(sdk_archives()),
                REFAINERY_PORT=str(getattr(args, "port", 8080)),
                OPENROUTER_API_KEY="", GITHUB_TOKEN="", GH_TOKEN="")
+    for reference in credential_references():
+        env[reference] = ""
     try:
         if args.action not in ("build", "stop"):
-            result = subprocess.call(start_command(args), cwd=ROOT, env=env)
+            renew = dependency_refresh_required(args, env)
+            result = subprocess.call(start_command(args, renew), cwd=ROOT, env=env)
             if result:
                 # Surface SDK validation/extraction errors without requesting
                 # credentials or continuing into execution.
                 subprocess.call(compose(args) + ["logs", "--tail", "80", "app"],
                                 cwd=ROOT, env=env)
                 return result
-        if args.action == "serve" and args.enable_submit:
+        if args.environment == "prod" and (args.action == "run" or
+                args.action == "serve" and args.enable_submit):
             credentials = production_credentials()
             result = subprocess.run(compose(args) + ["exec", "-T", "app", "node",
                                     "source/enable-submission.ts"], cwd=ROOT, env=env,
                                     input=json.dumps(credentials), text=True)
             credentials.clear()
-            if result.returncode or args.detach:
+            if result.returncode or getattr(args, "detach", False):
                 return result.returncode
-            return subprocess.call(compose(args) + ["logs", "--follow", "app"], cwd=ROOT, env=env)
+            if args.action == "serve":
+                return subprocess.call(compose(args) + ["logs", "--follow", "app"], cwd=ROOT, env=env)
         if args.action == "serve" and args.detach:
             return 0
-        if args.environment == "prod" and args.action == "run":
-            env.update(production_credentials())
         if args.action == "run" and args.prompt_file:
             with args.prompt_file.open("rb") as prompt:
                 return subprocess.call(command(args), cwd=ROOT, env=env, stdin=prompt)
         return subprocess.call(command(args), cwd=ROOT, env=env)
     except KeyboardInterrupt:
-        # Stop the shared service so interrupted execs/background processes do
-        # not continue after the operator has cancelled execution.
-        if args.action != "build":
+        # Stopping a viewer attachment retains the previous explicit shutdown
+        # behavior. Interrupting an intake client must not stop other requests.
+        if args.action not in ("build", "run"):
             subprocess.run(compose(args) + ["stop", "--timeout", "60", "app"],
                            cwd=ROOT, env=env, check=False, stdout=subprocess.DEVNULL)
         return 130

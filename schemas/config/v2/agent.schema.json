@@ -8,7 +8,7 @@
     "id": {"$ref": "#/$defs/id"},
     "name": {"type": "string", "pattern": "\\S"},
     "instructions": {"type": "string", "pattern": "\\S"},
-    "model": {"type": "string", "pattern": "^\\S+$", "description": "Operator-selected model ID. Omission inherits model.json; spawn_agent cannot override it."},
+    "model": {"anyOf": [{"type": "string", "pattern": "^\\S+$"}, {"type": "object", "additionalProperties": false, "required": ["provider", "model"], "properties": {"provider": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"}, "model": {"type": "string", "pattern": "^\\S+$"}}}], "description": "Provider/model binding; a legacy string inherits the default provider."},
     "availableTools": {"type": "array", "uniqueItems": true, "items": {"enum": ["get_goal", "update_goal", "spawn_agent", "read", "write", "edit", "bash", "skill_list", "skill_read", "web_search", "web_fetch"]}},
     "allowedAgents": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
     "allowedSkills": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*\\.md$"}},

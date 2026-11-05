@@ -13,6 +13,7 @@ import { validateAgentCheckpoint } from '../source/backend/agent-validation.ts';
 import { archiveRun } from '../source/backend/archive.ts';
 import { createAppServer } from '../source/server.ts';
 import { PiAdapter } from '../source/backend/pi.ts';
+import { ProviderScheduler } from '../source/backend/scheduler.ts';
 
 const json = (path, value) => writeFile(path, JSON.stringify(value));
 const goal = agent => ({ agent, tool: 'get_goal', arguments: {} });
@@ -364,6 +365,33 @@ test('catalog edits during a run cannot grant tools or delegation choices', asyn
   } });
   assert.equal(data.run.state.status, 'completed');
   assert.deepEqual(data.run.state.configuration.agents[1].allowedAgents, ['tester', 'implementer']);
+});
+
+test('managed legacy root rollover acquires a new slot instead of reusing its retired initial lease', async t => {
+  const { options, config, storage } = await setup(t);
+  const store = new Store(storage); await store.acquire();
+  const request = await enqueue(store, options.prompt, 'coordinator');
+  const scheduler = new ProviderScheduler({ faux: 1 });
+  const initialSlot = scheduler.session({ requestId: request.id, agentId: 'agent-001', provider: 'faux',
+    model: options.selectedModel, priority: 'user-initiated' });
+  await initialSlot.beforeWork();
+  const responses = [
+    { agent: 'coordinator', text: 'Preserved implementation progress. '.repeat(5000), tool: 'skill_list', arguments: {} },
+    { agent: 'coordinator', text: 'Continuation handover.' }, ...done('coordinator'),
+  ];
+  try {
+    const result = await runOnce({ ...options, scenario: { prompt: options.prompt, responses }, managed: {
+      request, configuration: await loadAgentConfiguration(config), models: [{ id: 'default', provider: 'faux',
+        modelId: options.selectedModel, contextWindow: 60000, compactionReserveTokens: 20000, pricing: null,
+        connection: { adapter: 'openai-completions', baseUrl: 'http://127.0.0.1:1', auth: { type: 'none' } } }],
+      execution: { scheduler, initialSlot, priority: 'user-initiated', credentials: {} },
+      onStorageFailure() { assert.fail('Unexpected storage failure'); },
+    } });
+    const run = await loadRun(store, result.runId);
+    assert.equal(run.state.status, 'completed');
+    assert.deepEqual(run.state.agents[0].sessions.map(s => s.stopReason), ['context-limit', 'final-response']);
+    assert.equal(run.inferences.length, responses.length); assert.equal(scheduler.snapshot()[0].occupiedSlots, 0);
+  } finally { await store.release(); }
 });
 
 test('child context rollover keeps its instance and definition model before returning to its parent', async t => {

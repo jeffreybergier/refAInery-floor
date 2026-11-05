@@ -8,8 +8,10 @@ import { loadSkills } from "./skills.ts";
 import { parseAgentYAML } from "./agent-yaml.ts";
 import { emptyPrompts, lifecycleNames, validateLifecycleTools, type LifecyclePrompts } from "./lifecycle-tools.ts";
 
+import type { ModelBinding } from "./providers.ts";
+
 interface AgentFields {
-  id: string; name: string; instructions: string; model?: string;
+  id: string; name: string; instructions: string; model?: string | ModelBinding;
   availableTools: string[]; allowedAgents: string[]; allowedSkills: string[];
 }
 export interface LegacyAgentDefinition extends AgentFields {

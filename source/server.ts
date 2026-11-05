@@ -11,6 +11,8 @@ import { configRoot } from "./environment.ts";
 import { TimelineReader } from "./backend/timeline-reader.ts";
 import { parseTimelineQuery, TimelineQueryError } from "./backend/timeline-index.ts";
 import { AssetResponses, sendBytes } from "./assets.ts";
+import { readQueue } from "./backend/request-queue.ts";
+import { priorities, type Priority } from "./backend/scheduler.ts";
 
 // Explicit routes keep source, configuration, and credentials out of the web root.
 const assets = new Map([
@@ -55,7 +57,8 @@ export function createAppServer(_preview?: undefined, production?: Store,
     const sendJSON = (status: number, data: unknown) => {
       void sendBytes(request, response, status, Buffer.from(JSON.stringify(data)), "application/json; charset=utf-8");
     };
-    if (pathname === "/api/requests" && request.method === "POST") {
+    const cancellation = /^\/api\/requests\/(request-[A-Za-z0-9-]+)\/cancel$/.exec(pathname);
+    if ((pathname === "/api/requests" || cancellation) && request.method === "POST") {
       // Exact same-origin JSON + custom header prevents cross-site form/fetch
       // dispatch. Validate Host too: localhost binding alone does not stop DNS rebinding.
       const host = request.headers.host ?? "";
@@ -72,6 +75,10 @@ export function createAppServer(_preview?: undefined, production?: Store,
         sendJSON(503, { error: "Submission is disabled. Start with serve --enable-submit." }); return;
       }
       try {
+        if (cancellation) {
+          if (!dispatch.cancel) throw new SubmissionError(503, "Cancellation is unavailable.");
+          await dispatch.cancel(cancellation[1]); sendJSON(200, { cancelled: true }); return;
+        }
         const chunks: Buffer[] = [];
         let size = 0;
         for await (const chunk of request) {
@@ -83,21 +90,28 @@ export function createAppServer(_preview?: undefined, production?: Store,
         }
         let prompt: string;
         let rootAgent: string | undefined;
+        let priority: Priority = "user-initiated";
+        let sourceRequestId: string | undefined;
         try {
           const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
           if (!body || Array.isArray(body) ||
-              Object.keys(body).some(key => !["prompt", "rootAgent"].includes(key))) throw new Error("Invalid body");
+              Object.keys(body).some(key => !["prompt", "rootAgent", "priority", "sourceRequestId"].includes(key))) throw new Error("Invalid body");
           prompt = requireText(body.prompt);
           if (body.rootAgent !== undefined && (typeof body.rootAgent !== "string" ||
               !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(body.rootAgent))) throw new Error("Invalid agent");
           rootAgent = body.rootAgent;
+          if (body.priority !== undefined && !priorities.includes(body.priority)) throw new Error("Invalid priority");
+          priority = body.priority ?? "user-initiated";
+          if (body.sourceRequestId !== undefined && (typeof body.sourceRequestId !== "string" ||
+              !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(body.sourceRequestId))) throw new Error("Invalid source request ID");
+          sourceRequestId = body.sourceRequestId;
         } catch { sendJSON(400, { error: "Enter a goal of 1–65,536 characters and a valid root agent." }); return; }
-        const catalog = await rootAgentCatalog(configurationRoot);
+        const catalog = dispatch?.catalog?.() ?? await rootAgentCatalog(configurationRoot);
         rootAgent ??= catalog.rootAgent ?? undefined;
         if (!rootAgent || !catalog.agents.some(agent => agent.id === rootAgent)) {
           sendJSON(400, { error: "Choose a root agent with get_goal and update_goal access from the current catalog." }); return;
         }
-        sendJSON(202, await dispatch.submit(prompt, rootAgent));
+        sendJSON(202, await dispatch.submit(prompt, rootAgent, { priority, sourceRequestId }));
       } catch (error) {
         sendJSON(error instanceof SubmissionError ? error.status : 503,
           { error: error instanceof SubmissionError ? error.message : "Submission failed. Reload to inspect saved records before retrying." });
@@ -113,7 +127,7 @@ export function createAppServer(_preview?: undefined, production?: Store,
     // Expose only chooser metadata, not instructions, skills or configuration sources.
     if (pathname === "/api/agents") {
       try {
-        sendJSON(200, await rootAgentCatalog(configurationRoot));
+        sendJSON(200, dispatch?.catalog?.() ?? await rootAgentCatalog(configurationRoot));
       } catch {
         sendJSON(503, { error: "Agent configuration is unavailable or invalid. Submission is unavailable." });
       }
@@ -123,22 +137,31 @@ export function createAppServer(_preview?: undefined, production?: Store,
     if (pathname === "/api/requests") {
       try {
         const data = production ? await loadProduction(production) : { requests: [], runs: [], asOf: new Date().toISOString() };
+        const runtime = dispatch?.snapshot?.();
+        const queued = runtime && (runtime.requests.length || dispatch?.enabled()) ? runtime.requests : production ? await readQueue(production) : [];
+        const queueById = new Map(queued.map(item => [item.request.id, item]));
+        const activity = new Map(runtime?.activity.map(item => [item.requestId, item]) ?? []);
         const requests = data.requests.map(request => {
+          const queuedItem = queueById.get(request.id);
+          const scheduled = activity.get(request.id);
           const run = data.runs.find(run => run.requestId === request.id);
           const state = run?.checkpoints.at(-1);
+          const binding = state?.schemaVersion === 3 ? state.configuration.agents.find(agent => agent.id === request.rootAgent)?.model : undefined;
           return { id: request.id, prompt: request.prompt, receivedAt: request.receivedAt,
-            runId: run?.id ?? null, status: state?.status ?? "not-started",
+            runId: run?.id ?? queuedItem?.runId ?? null, status: queuedItem?.status ?? state?.status ?? "not-started",
+            priority: request.priority ?? "user-initiated", source: request.source,
+            scheduling: scheduled ?? null,
             archived: run?.metadata.isArchived ?? false,
             incomplete: run?.journal.incomplete ?? false,
-            phase: state?.phase ?? null, savedAt: state?.savedAt ?? request.receivedAt,
+            phase: scheduled?.phase ?? (queuedItem?.status === "queued" ? "waiting-for-capacity" : state?.phase ?? queuedItem?.status ?? null),
+            savedAt: queuedItem?.updatedAt ?? state?.savedAt ?? request.receivedAt,
             endedAt: state?.endedAt ?? null, rootAgent: request.rootAgent ?? null,
-            model: (state?.schemaVersion === 3
-              ? state.configuration.agents.find(agent => agent.id === request.rootAgent)?.model : undefined)
-              ?? state?.configuration.models[0]?.modelId ?? null,
-            summary: state?.resultSummary ?? null };
+            model: scheduled?.model ?? (typeof binding === "string" ? binding : binding?.model) ?? state?.configuration.models[0]?.modelId ?? null,
+            provider: scheduled?.provider ?? (typeof binding === "object" ? binding.provider : undefined) ?? state?.configuration.models[0]?.provider ?? null,
+            summary: state?.resultSummary ?? queuedItem?.error ?? null };
         }).sort((a, b) => b.receivedAt.localeCompare(a.receivedAt) || b.id.localeCompare(a.id));
         sendJSON(200, { environment, asOf: data.asOf, enabled: dispatch?.enabled() ?? false,
-          busy: dispatch?.busy() ?? false, requests });
+          busy: dispatch?.busy() ?? false, providers: runtime?.providers ?? [], halted: runtime?.halted ?? false, requests });
       } catch { sendJSON(503, { error: "Saved requests are unavailable or invalid. No work was resumed. Inspect storage before submitting." }); }
       return;
     }

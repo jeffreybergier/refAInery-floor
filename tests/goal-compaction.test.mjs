@@ -8,7 +8,10 @@ import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { runOnce } from '../source/backend/runner.ts';
 import { AgentWorkflow } from '../source/backend/agent-workflow.ts';
 import { ScriptedResponses } from '../source/backend/scenario.ts';
-import { Store } from '../source/backend/storage.ts';
+import { Store, requestIdentity, now } from '../source/backend/storage.ts';
+import { ProviderScheduler } from '../source/backend/scheduler.ts';
+import { loadAgentConfiguration } from '../source/backend/agent-config.ts';
+import { until } from './helpers/scheduled-workshop.mjs';
 import { loadRun, loadProduction } from '../source/backend/workflow.ts';
 
 const report = 'Submitted report, not the compaction summary.';
@@ -71,6 +74,47 @@ test('native compaction continues the same session; summary calls are accounted 
   const goal = run.messages.filter(m => m.role === 'toolResult' && m.toolName === 'get_goal').at(-1);
   assert.equal(JSON.parse(goal.content[0].text).objective, 'Immutable original goal');
   assert.equal(JSON.parse(goal.content[0].text).status, 'active');
+});
+
+for (const recovery of [false, true]) test(`scheduled native ${recovery ? 'overflow recovery' : 'threshold compaction'} cannot bypass occupied provider capacity`, async t => {
+  const { options, contexts, saved } = await setup(t);
+  if (recovery) options.scenario.responses = [{ ...progress(), text: 'Working detail. '.repeat(6000) },
+    { agent: 'root', error: 'maximum context length exceeded' }, { agent: 'root', text: summary },
+    { agent: 'root', tool: 'get_goal', arguments: {} }, { agent: 'root', tool: 'update_goal', arguments: { status: 'complete', report } }];
+  const store = new Store(options.storage); await store.acquire();
+  const request = { schemaVersion: 2, id: requestIdentity(), receivedAt: now(), prompt: options.prompt,
+    rootAgent: 'root', source: 'offline-test', priority: 'user-initiated' };
+  await store.save(`requests/${request.id}.json`, request);
+  let rounds = 0, competitor, taken = false, waiting = false;
+  const scheduler = new ProviderScheduler({ faux: 1 }, undefined, event => {
+    if (event.requestId !== request.id) return;
+    if (event.reason === 'model-finished') rounds++;
+    if (rounds === 2 && event.reason === 'model-boundary' && !taken) {
+      taken = true; void competitor.beforeModel();
+    }
+    if (taken && event.reason === 'waiting-for-capacity') waiting = true;
+  });
+  competitor = scheduler.session({ requestId: 'request-interactive', agentId: 'agent-interactive',
+    provider: 'faux', model: options.selectedModel, priority: 'user-interactive' });
+  options.managed = { request, configuration: await loadAgentConfiguration(options.config), models: [{ id: 'default',
+    provider: 'faux', modelId: options.selectedModel, contextWindow: options.contextWindow,
+    compactionReserveTokens: options.compactionReserveTokens, pricing: null,
+    connection: { adapter: 'openai-completions', baseUrl: 'http://127.0.0.1:1', auth: { type: 'none' } } }],
+    execution: { scheduler, priority: request.priority, credentials: {} },
+    onStorageFailure() { assert.fail('Unexpected offline storage failure'); },
+  };
+  const running = runOnce(options);
+  try {
+    await until(() => waiting);
+    assert.equal(contexts.length, 2); assert.equal(scheduler.snapshot()[0].modelCalls, 1);
+    competitor.afterModel(); competitor.close();
+    await running;
+    const run = await saved();
+    assert.equal(run.inferences.length, 5); assert.equal(run.inferences[2].purpose, 'compaction');
+    assert.equal(run.inferences.filter(i => i.status === 'error').length, recovery ? 1 : 0);
+    assert.equal(run.state.agents[0].sessions.length, 1); assert.equal(run.state.resultSummary, report);
+    assert.equal(scheduler.snapshot()[0].occupiedSlots, 0);
+  } finally { competitor.close(); await running.catch(() => {}); await store.release(); }
 });
 
 test('advertised provider output capacity is frozen and available to native summarization', async t => {

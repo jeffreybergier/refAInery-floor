@@ -5,10 +5,13 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "id", "prompt", "receivedAt", "source"],
+  "allOf": [{"if": {"properties": {"schemaVersion": {"const": 1}}}, "then": {"properties": {"source": {"const": "manual"}}}, "else": {"properties": {"priority": {}, "rootAgent": {}}, "required": ["priority", "rootAgent"]}}],
   "properties": {
+    "priority": {"enum": ["user-interactive", "user-initiated", "background"]},
+    "sourceRequestId": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},
     "schemaVersion": {
       "type": "integer",
-      "const": 1
+      "enum": [1, 2]
     },
     "id": {
       "type": "string",
@@ -36,8 +39,8 @@
     },
     "source": {
       "type": "string",
-      "enum": ["manual"],
-      "description": "Intake source. V1 initially supports manual requests only; additional sources require an explicit contract update."
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$",
+      "description": "Registered intake adapter identity; v1 records retain manual."
     }
   }
 }

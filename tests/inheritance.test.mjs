@@ -326,6 +326,7 @@ test('boot rejects invalid injected tool before opening a listener', async t => 
   definitions.child.prompts = { firstReply: { tools: ['read'] } }; await save('child');
   const environment = `export const configRoot = ${JSON.stringify(config)};
     export const storageRoot = ${JSON.stringify(storage)};
+    export const workspaceRoot = ${JSON.stringify(join(storage, 'workspace'))};
     export const environment = () => 'test';
     export const modelConfiguration = () => { throw Error('MODEL_SETUP_REACHED'); };`;
   const script = `import { registerHooks } from 'node:module';

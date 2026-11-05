@@ -16,6 +16,8 @@ import type { ScriptedResponses } from "./scenario.ts";
 import { workflowMessages } from "./agent-prompts.ts";
 import { resolveModelLimits } from "./model-limits.ts";
 import { ToolOnlyRounds, toolOnlyRoundInterval } from "./tool-only-rounds.ts";
+import { apiFor, bindingKey, modelBinding, type FrozenModel } from "./providers.ts";
+import type { ProviderScheduler, ExecutionSlot, Priority, SchedulingEvent } from "./scheduler.ts";
 import { diagnosticFetch, observeRequest, observeFailure, observeStreamFailure,
   type ModelDiagnostics } from "./model-diagnostics.ts";
 import { lifecycleTools, hasMessage, type LifecyclePrompts, type LifecycleMessage, type LifecycleName } from "./lifecycle-tools.ts";
@@ -46,27 +48,60 @@ export interface Inference {
   providerUsage: unknown; reportedCost: unknown; normalizedUsage: unknown;
   purpose?: "agent" | "compaction";
   diagnostics?: ModelDiagnostics;
+  estimatedCost?: { amount: number; currency: "USD"; source: "frozen-pricing" } | null;
 }
 export function observeProvider(record: Inference, event: unknown) {
   if (!event || typeof event !== "object") return;
   const raw = event as Raw;
-  const data = raw.response && typeof raw.response === "object" ? raw.response as Raw : raw;
+  const data = raw.response && typeof raw.response === "object" ? raw.response as Raw
+    : raw.type === "message_start" && raw.message && typeof raw.message === "object" ? raw.message as Raw : raw;
   if (typeof data.model === "string" && data.model) {
-    record.actualModel = data.model; record.actualModelSource = "provider-stream.model";
+    record.actualModel = data.model;
+    record.actualModelSource = raw.type === "message_start" ? "provider-stream.message.model" : "provider-stream.model";
+  } else if (typeof data.modelVersion === "string" && data.modelVersion) {
+    record.actualModel = data.modelVersion; record.actualModelSource = "provider-stream.modelVersion";
   }
   if (typeof data.id === "string") record.providerResponseId = data.id;
-  if (data.usage && typeof data.usage === "object") {
-    const u = data.usage as Raw;
+  else if (typeof data.responseId === "string") record.providerResponseId = data.responseId;
+  const usage = data.usage ?? data.usageMetadata;
+  if (usage && typeof usage === "object") {
+    const u = usage as Raw;
     const allowed: Raw = {};
-    for (const key of ["prompt_tokens", "completion_tokens", "total_tokens", "input_tokens", "output_tokens", "cost"]) {
+    for (const key of ["prompt_tokens", "completion_tokens", "total_tokens", "input_tokens", "output_tokens", "cost",
+      "cache_read_input_tokens", "cache_creation_input_tokens", "promptTokenCount", "candidatesTokenCount",
+      "cachedContentTokenCount", "thoughtsTokenCount", "totalTokenCount"]) {
       if (typeof u[key] === "number" && Number.isFinite(u[key]) && (u[key] as number) >= 0) allowed[key] = u[key];
     }
-    record.providerUsage = allowed;
+    record.providerUsage = { ...(record.providerUsage as Raw ?? {}), ...allowed };
     if (typeof allowed.cost === "number") record.reportedCost = { amount: String(allowed.cost), currency: "USD", source: "provider-stream.usage.cost" };
   }
 }
 
 export class ContextCapacityError extends Error {}
+
+/** Final transport boundary: SDK availability placeholders are never sent as
+ * credentials. Secrets remain scoped to this provider runtime, not process.env.
+ */
+export function providerFetch(model: FrozenModel, credentials: Record<string, string>, transport: typeof fetch): typeof fetch {
+  const auth = model.connection?.auth;
+  if (!auth) return transport;
+  if (auth.type === "api-key") return (input, init) => transport(input, { ...init, redirect: "error" });
+  return (async (input, init) => {
+    const request = new Request(input, init);
+    const headers = new Headers(request.headers);
+    for (const key of ["authorization", "x-api-key", "x-goog-api-key"]) headers.delete(key);
+    if (auth.type === "header") {
+      const value = credentials[auth.credentialRef];
+      if (!value) throw new Error("Provider credential unavailable");
+      headers.set(auth.headerName, (auth.prefix ?? "") + value);
+    }
+    const url = new URL(request.url);
+    for (const key of ["key", "api_key"]) url.searchParams.delete(key);
+    return transport(new Request(url, { method: request.method, headers,
+      body: request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer(),
+      signal: request.signal, redirect: "error" }));
+  }) as typeof fetch;
+}
 
 /** A clean text response is conversation, not a v14 goal submission. */
 function finalText(message: AgentMessage | undefined): string | null {
@@ -75,12 +110,19 @@ function finalText(message: AgentMessage | undefined): string | null {
   return message.content.filter(part => part.type === "text").map(part => part.text).join("\n");
 }
 
+export interface ScheduledExecution {
+  scheduler: ProviderScheduler; priority: Priority; credentials: Record<string, string>;
+  initialSlot?: ExecutionSlot;
+}
+
 export class PiAdapter {
   private runtime!: ModelRuntime;
   private modelLimits = new Map<string, ReturnType<typeof resolveModelLimits>>();
   private calls = 0;
   private fatal = false;
   private sessions = new Set<AgentSession>();
+  private slots = new Map<AgentSession, ExecutionSlot>();
+  private schedulingEntries = new Map<AgentSession, SchedulingEvent[]>();
   private toolOnlyRounds = new Map<string, ToolOnlyRounds>();
   readonly store: Store;
   readonly workflow: AgentWorkflow;
@@ -91,10 +133,12 @@ export class PiAdapter {
   readonly maxCalls: number;
   readonly promptTimeoutMs: number;
   readonly scripted?: ScriptedResponses;
+  private execution?: ScheduledExecution;
   constructor(store: Store, workflow: AgentWorkflow, registry: Registry,
     selected: string, apiKey: string, workspace: string,
     maxCalls = 0,
-    scripted?: ScriptedResponses, promptTimeoutMs = 0) {
+    scripted?: ScriptedResponses, promptTimeoutMs = 0, execution?: ScheduledExecution) {
+    this.execution = execution;
     this.scripted = scripted;
     this.promptTimeoutMs = promptTimeoutMs;
     this.store = store; this.workflow = workflow; this.registry = registry;
@@ -105,6 +149,10 @@ export class PiAdapter {
     };
   }
   async persist(session: AgentSession) {
+    // Timer callbacks must not mutate a native file while a checkpoint is being
+    // captured/Git-published. Drain scheduling diagnostics at awaited boundaries.
+    const scheduled = this.schedulingEntries.get(session);
+    for (const event of scheduled?.splice(0) ?? []) session.sessionManager.appendCustomEntry("refainery-scheduling", event);
     const publication = await captureSession(this.store, this.workflow.prefix, session);
     if (publication) await this.workflow.recordSession(publication);
     return publication;
@@ -112,27 +160,32 @@ export class PiAdapter {
   /** Release retired conversation memory after its final durable publication. */
   dispose(session: AgentSession) {
     session.dispose();
-    this.sessions.delete(session);
+    this.slots.get(session)?.onEvent(undefined);
+    this.slots.get(session)?.close(); this.slots.delete(session);
+    this.schedulingEntries.delete(session); this.sessions.delete(session);
   }
   async initialize() {
     const catalog = this.registry.current;
-    const models = this.workflow.state.configuration.models.map(frozenModel => {
+    const frozen = this.workflow.state.configuration.models;
+    const models = frozen.map(frozenModel => {
       const entry = catalog?.models.find(m => m.id === frozenModel.modelId);
-      if (!entry?.supported_parameters?.includes("tools")) {
+      if (!frozenModel.connection && !entry?.supported_parameters?.includes("tools")) {
         throw new Error("Selected model lacks verified catalog capacity/tools");
       }
-      const limits = resolveModelLimits(frozenModel, entry.context_length);
-      this.modelLimits.set(entry.id, limits);
-      const price = (key: string) => {
-        const n = Number(entry.pricing?.[key]);
+      const limits = resolveModelLimits(frozenModel, frozenModel.connection ? frozenModel.contextWindow : entry!.context_length);
+      this.modelLimits.set(bindingKey({ provider: frozenModel.provider, model: frozenModel.modelId }), limits);
+      const price = (key: string, normalized: "input" | "output" | "cacheRead" | "cacheWrite") => {
+        if (frozenModel.connection) return frozenModel.pricing?.[normalized] ?? 0;
+        const n = Number(entry?.pricing?.[key]);
         return Number.isFinite(n) && n >= 0 ? n * 1000000 : 0;
       };
-      return { id: entry.id, name: entry.id, api: "openai-completions" as const, reasoning: true,
-        input: ["text" as const], contextWindow: limits.contextWindow,
-        // Ordinary agent calls remain provider-managed/uncapped. Native
-        // compaction may use a real advertised output limit, never a fabricated one.
+      return { id: frozenModel.modelId, name: frozenModel.modelId,
+        api: frozenModel.connection ? apiFor(frozenModel.connection.adapter) : "openai-completions" as const,
+        reasoning: frozenModel.reasoning ?? true,
+        input: frozenModel.input ?? ["text" as const], contextWindow: limits.contextWindow,
         maxTokens: frozenModel.maxOutputTokens ?? limits.contextWindow,
-        cost: { input: price("prompt"), output: price("completion"), cacheRead: price("input_cache_read"), cacheWrite: price("input_cache_write") } };
+        cost: { input: price("prompt", "input"), output: price("completion", "output"),
+          cacheRead: price("input_cache_read", "cacheRead"), cacheWrite: price("input_cache_write", "cacheWrite") } };
     });
     this.runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(),
       modelsStore: new InMemoryModelsStore(), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
@@ -146,10 +199,20 @@ export class PiAdapter {
       this.runtime.registerNativeProvider(faux.provider);
       return;
     }
-    this.runtime.registerProvider("openrouter", {
-      api: "openai-completions", baseUrl: "https://openrouter.ai/api/v1", models,
-    });
-    await this.runtime.setRuntimeApiKey("openrouter", this.apiKey);
+    for (const provider of new Set(frozen.map(m => m.provider))) {
+      const connection = frozen.find(m => m.provider === provider)?.connection;
+      this.runtime.registerProvider(provider, {
+        api: connection ? apiFor(connection.adapter) : "openai-completions",
+        baseUrl: connection?.baseUrl ?? "https://openrouter.ai/api/v1",
+        models: models.filter((_, index) => frozen[index].provider === provider),
+      });
+      const auth = connection?.auth;
+      const key = auth && auth.type !== "none" ? this.execution?.credentials[auth.credentialRef] : undefined;
+      if (auth && auth.type !== "none" && !key) throw new Error("Provider credential unavailable");
+      // Pi requires an available credential. None/header transports remove this
+      // non-secret placeholder at the final HTTP boundary below.
+      await this.runtime.setRuntimeApiKey(provider, connection ? key ?? "refainery-no-auth" : this.apiKey);
+    }
     this.apiKey = "";
   }
   async create(personality: Pick<AgentDefinition, "id" | "instructions" | "availableTools" | "allowedSkills">,
@@ -185,11 +248,15 @@ export class PiAdapter {
     const workflow = await import(pathToFileURL(this.store.path(this.workflow.prefix, "config/extensions/workflow.ts")).href);
     const skills = await import(pathToFileURL(this.store.path(this.workflow.prefix, "config/extensions/skills.ts")).href);
     const configuration = this.workflow.state.configuration;
-    const selected = configuration.agents.find(agent => agent.id === personality.id)?.model ?? this.selected;
-    const model = this.runtime.getModel(this.scripted ? "faux" : "openrouter", selected);
-    const limits = this.modelLimits.get(selected);
+    const fallback = configuration.models[0];
+    const selected = modelBinding(configuration.agents.find(agent => agent.id === personality.id)?.model,
+      { provider: fallback.provider, model: this.selected });
+    const model = this.runtime.getModel(selected.provider, selected.model);
+    const limits = this.modelLimits.get(bindingKey(selected));
     if (!model || !limits) throw new Error("Configured model unavailable");
-    const outputCapacity = configuration.models.find(entry => entry.modelId === selected)?.maxOutputTokens;
+    const frozenModel = configuration.models.find(entry => entry.provider === selected.provider && entry.modelId === selected.model)!;
+    const outputCapacity = frozenModel.maxOutputTokens;
+    let gate: ExecutionSlot | undefined;
     const settingsManager = SettingsManager.inMemory({
       // Current agents use Pi's native compaction and retained tail. Only v2
       // compatibility runs use detection plus conversation rollover.
@@ -205,7 +272,9 @@ export class PiAdapter {
       systemPrompt: personality.instructions,
       extensionFactories: [
         // Faux has no provider-native web transport and must never contact live services.
-        web.createWebSearchExtension(this.scripted ? [] : personality.availableTools, model,
+        web.createWebSearchExtension(this.scripted ? [] : personality.availableTools,
+          { ...model, nativeProvider: frozenModel.connection?.adapter === "openrouter" ? "openrouter"
+            : frozenModel.connection?.adapter === "openai-responses" ? "openai" : model.provider },
           () => !contextHandback && this.workflow.state.pendingAction?.kind !== "finish"),
         skills.createSkillsExtension(Type, this.workflow.state.configuration.skills ?? [], personality.allowedSkills ?? []),
         workflow.createWorkflowExtension(Type, personality.availableTools,
@@ -291,6 +360,15 @@ export class PiAdapter {
       thinkingLevel: "off", tools: expected });
     await session.bindExtensions({});
     this.sessions.add(session);
+    gate = binding.instanceId === "agent-001" && this.execution?.initialSlot && this.execution.initialSlot.phase !== "closed"
+      ? this.execution.initialSlot
+      : this.execution?.scheduler.session({ requestId: this.workflow.state.requestId,
+        agentId: binding.instanceId, provider: selected.provider, model: selected.model, priority: this.execution.priority });
+    if (gate) {
+      this.slots.set(session, gate);
+      const entries: SchedulingEvent[] = []; this.schedulingEntries.set(session, entries);
+      gate.onEvent(event => entries.push({ ...event }));
+    }
     session.agent.toolExecution = "sequential";
     if (lifecycle) session.agent.steeringMode = "all";
     // Operator-configured calls use frozen extension/native Pi executors, not
@@ -324,10 +402,13 @@ export class PiAdapter {
         manager.appendCustomEntry("refainery-tool-injection", { event, name, callId });
         result.push(assistant([{ type: "toolCall", id: callId, name, arguments: {} }], "toolUse"));
         let output;
-        try { output = await tool.execute(callId, {}, injectionAbort.signal); }
-        catch (error) {
+        try {
+          await gate?.beforeTool(injectionAbort.signal);
+          output = await tool.execute(callId, {}, injectionAbort.signal);
+        } catch (error) {
+          if (injectionAbort.signal.aborted || this.execution?.scheduler.halted) throw error;
           output = { content: [{ type: "text", text: error instanceof Error ? error.message : "Tool failed" }], isError: true };
-        }
+        } finally { gate?.afterTool(); }
         result.push({ role: "toolResult", toolCallId: callId, toolName: name,
           content: output.content, isError: output.isError === true, timestamp: Date.now(),
           details: { source: "harness-injection", event, result: output.details } });
@@ -386,11 +467,11 @@ export class PiAdapter {
     // Verify registration first: Pi otherwise silently ignores unknown names.
     const registered = session.getAllTools().map((tool) => tool.name);
     if (expected.some((name) => !registered.includes(name))) {
-      session.dispose(); throw new Error("Expected workflow tool not registered");
+      this.dispose(session); throw new Error("Expected workflow tool not registered");
     }
     session.setActiveToolsByName(expected);
     if (JSON.stringify(session.getActiveToolNames().sort()) !== JSON.stringify(expected)) {
-      session.dispose(); throw new Error("Unexpected active tool set");
+      this.dispose(session); throw new Error("Unexpected active tool set");
     }
     // Key by instance, not definition/session: siblings are independent, and
     // compaction, child handoff, or legacy rollover cannot erase the streak.
@@ -433,6 +514,15 @@ export class PiAdapter {
       record.normalizedUsage = { input: message.usage.input, output: message.usage.output,
         cacheRead: message.usage.cacheRead, cacheWrite: message.usage.cacheWrite,
         source: this.scripted ? "faux-estimate" : "pi-normalized", completeness: "not-independently-verified" };
+      if (frozenModel.connection) {
+        let total = 0, known = true;
+        for (const key of ["input", "output", "cacheRead", "cacheWrite"] as const) {
+          const count = message.usage[key], rate = frozenModel.pricing?.[key];
+          if (count && rate == null) known = false;
+          else if (rate != null) total += count * rate / 1e6;
+        }
+        record.estimatedCost = known && Number.isFinite(total) && frozenModel.pricing ? { amount: total, currency: "USD", source: "frozen-pricing" } : null;
+      }
       try {
         if (record.diagnostics && ["error", "aborted"].includes(message.stopReason)) {
           observeFailure(record.diagnostics, message.errorMessage ?? "", "pi");
@@ -453,6 +543,7 @@ export class PiAdapter {
     };
     const original = session.agent.streamFunction;
     session.agent.streamFunction = async (requested, context, options) => {
+      await gate?.beforeModel(options?.signal);
       if (this.fatal) throw new Error("Run halted");
       if (this.maxCalls > 0 && this.calls >= this.maxCalls) {
         throw new Error(`Inference budget exhausted (${this.calls}/${this.maxCalls} calls)`);
@@ -464,16 +555,23 @@ export class PiAdapter {
         revision: 1, startedAt: now(), endedAt: null,
         status: "started", provider: requested.provider, requestedModel: requested.id,
         actualModel: null, actualModelSource: null, providerResponseId: null,
-        ...this.registry.reference(), providerUsage: null, reportedCost: null, normalizedUsage: null,
+        ...(frozenModel.connection ? { registrySnapshotId: frozenModel.registrySnapshotId ?? null, registryFreshness: "frozen" }
+          : this.registry.reference()), providerUsage: null, reportedCost: null, normalizedUsage: null,
+        ...(frozenModel.connection ? { estimatedCost: null } : {}),
         diagnostics: { schemaVersion: 1, contextWindow: limits.contextWindow,
           compactionReserveTokens: limits.compactionReserveTokens } };
       const diagnostics = record.diagnostics!;
       current = record;
       try { await this.persist(session); await this.workflow.recordInference(record); }
       catch { current = null; this.fatal = true; throw new Error("Cannot persist inference intent"); }
-      const stream = await original(requested, context, {
+      let stream: Awaited<ReturnType<typeof original>>;
+      try { stream = await original(requested, context, {
         ...options,
-        fetch: diagnosticFetch(diagnostics, options?.fetch ?? globalThis.fetch),
+        // Pi 1.5's Google transport rejects custom fetch. Keep its native API-key
+        // client instead of swapping global fetch/credentials or inventing a proxy.
+        // This transport consequently has stream/payload, not HTTP-body diagnostics.
+        fetch: frozenModel.connection?.adapter === "google-generative-ai" ? undefined
+          : diagnosticFetch(diagnostics, providerFetch(frozenModel, this.execution?.credentials ?? {}, options?.fetch ?? globalThis.fetch)),
         onProviderStreamEvent: async (event, model) => {
           observeStreamFailure(diagnostics, event);
           await options?.onProviderStreamEvent?.(event, model);
@@ -487,15 +585,20 @@ export class PiAdapter {
           // Native summarization may budget against real output metadata. If
           // the catalog has none, retain the existing provider-managed policy.
           const outgoing = { ...(transformed ?? payload) as Raw };
-          if (record.purpose !== "compaction" || outputCapacity === undefined) {
+          if ((!frozenModel.connection || ["openai-completions", "openai-responses"].includes(apiFor(frozenModel.connection.adapter))) &&
+              (record.purpose !== "compaction" || outputCapacity === undefined)) {
             delete outgoing.max_tokens;
             delete outgoing.max_completion_tokens;
             delete outgoing.max_output_tokens;
           }
+          if (frozenModel.connection?.adapter === "google-generative-ai" &&
+              (record.purpose !== "compaction" || outputCapacity === undefined)) {
+            const config = { ...outgoing.config as Raw }; delete config.maxOutputTokens; outgoing.config = config;
+          }
           observeRequest(diagnostics, outgoing);
           return outgoing;
         },
-      });
+      }); } catch (error) { gate?.afterModel(); throw error; }
       if (record.purpose === "compaction") {
         // Pi consumes summary streams through result(), not agent message_end.
         // Account for every summary call (including split summaries) in the same
@@ -505,6 +608,7 @@ export class PiAdapter {
         stream.result = () => recorded ??= (async () => {
           const message = await result();
           if (current === record) current = null;
+          gate?.afterModel(); // Streaming ended; persistence is not another model response.
           await recordResult(record, message);
           if (!finalText(message)?.trim()) {
             throw new ContextCapacityError(message.errorMessage || "Compaction did not produce a clean, nonempty summary.");
@@ -517,6 +621,8 @@ export class PiAdapter {
     // Agent listeners are awaited before executing tools; persistence failure
     // blocks state-changing calls and all subsequent model dispatches.
     session.agent.subscribe(async (event) => {
+      if (event.type === "tool_execution_start") { await gate?.beforeTool(injectionAbort.signal); return; }
+      if (event.type === "tool_execution_end") { gate?.afterTool(); return; }
       if (event.type === "turn_end") {
         try {
           if (event.message.role === "assistant") {
@@ -533,17 +639,32 @@ export class PiAdapter {
       if (!scoped && ["error", "aborted", "length"].includes(event.message.stopReason)) settingsManager.setCompactionEnabled(false);
       if (!current) return;
       const record = current; current = null;
+      // Free/reassign execution ownership at the streaming boundary, before
+      // durable bookkeeping. This awaited listener still forbids this agent's
+      // tools from starting until its response has been safely published.
+      gate?.afterModel();
       await recordResult(record, event.message);
     });
     return { session, sessionId, path, personality,
+      get schedulingWaitMs() { return gate?.waitingMs ?? 0; },
       prompt: async (prompt: string | LifecycleInput, deadline?: number) => {
         if (this.scripted) this.scripted.agent = personality.id;
         if (scoped && !this.fatal) settingsManager.setCompactionEnabled(true);
         const timeout = deadline === undefined ? this.promptTimeoutMs : deadline - Date.now();
         if (deadline !== undefined && timeout <= 0) throw new Error("Prompt deadline expired during agent execution");
-        const timer = timeout > 0
-          ? setTimeout(() => { this.fatal = true; void session.abort(); }, timeout)
-          : undefined;
+        let remaining = timeout, started = performance.now();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const arm = () => {
+          if (timeout <= 0) return;
+          started = performance.now();
+          timer = setTimeout(() => { this.fatal = true; void session.abort(); }, Math.max(1, remaining));
+        };
+        arm();
+        const unwatch = gate?.onWaiting(waiting => {
+          if (timeout <= 0) return;
+          if (waiting) { if (timer) clearTimeout(timer); timer = undefined; remaining -= performance.now() - started; }
+          else arm();
+        });
         try {
           const send = async (input: string | LifecycleInput) => {
             if (typeof input === "string") { await session.prompt(input); return; }
@@ -578,7 +699,9 @@ export class PiAdapter {
           return { text: finalText(session.messages.at(-1)),
             stopReason: contextHandback ? "context-limit" as const : "final-response" as const };
         } finally {
+          unwatch?.();
           if (timer !== undefined) clearTimeout(timer);
+          gate?.release(yielded() ? "assignment-handoff" : "prompt-settled");
           if (!this.fatal) await this.persist(session);
         }
       },

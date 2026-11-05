@@ -25,7 +25,17 @@
           "type": "object", "additionalProperties": false,
           "required": ["id", "provider", "modelId", "contextWindow"],
           "properties": {
-            "id": {"$ref": "legacy#/$defs/id"}, "provider": {"enum": ["openrouter", "faux"]},
+            "id": {"$ref": "legacy#/$defs/id"}, "provider": {"$ref": "providers#/$defs/id"},
+            "connection": {"type": "object", "additionalProperties": false, "required": ["adapter", "baseUrl", "auth"], "properties": {
+              "adapter": {"$ref": "providers#/$defs/provider/properties/adapter"},
+              "baseUrl": {"$ref": "providers#/$defs/provider/properties/baseUrl"}, "auth": {"$ref": "providers#/$defs/auth"}
+            }},
+            "pricing": {"anyOf": [{"$ref": "providers#/$defs/pricing"}, {"type": "null"}]},
+            "reasoning": {"type": "boolean"},
+            "input": {"$ref": "providers#/$defs/model/properties/input"},
+            "tools": {"const": true},
+            "registrySnapshotId": {"type": "string"},
+            "registryPath": {"type": "string", "pattern": "^registry/providers/[A-Za-z0-9_-]+/snapshots/[A-Za-z0-9_.-]+\\.json$"},
             "modelId": {"$ref": "legacy#/$defs/text"},
             "contextWindow": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
             "compactionReserveTokens": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
