@@ -72,7 +72,8 @@ async function setup(t, responses, mutate = message => message) {
 
 test('counter counts rounds, ignores thinking/whitespace, and resets after prompting', () => {
   assert.equal(toolOnlyRoundInterval, 20);
-  assert.equal(toolOnlyLoopPrompt, 'TODO:');
+  assert.equal(typeof toolOnlyLoopPrompt, 'string');
+  assert(toolOnlyLoopPrompt.trim());
   const counter = new ToolOnlyRounds();
   for (let i = 0; i < 19; i++) counter.observe(round([fauxThinking('Thinking is not an answer.'), fauxText(' \n\t')]));
   assert.equal(counter.due, false, '38 tool calls are only 19 rounds');
@@ -198,7 +199,9 @@ test('the prompt comes from the frozen workflow extension, not a hardcoded adapt
   const config = await testConfiguration(root), store = new Store(root);
   const extension = config.extensions.find(e => e.name === 'workflow');
   const frozenPrompt = 'A separately authored frozen loop-check prompt.';
-  extension.code = extension.code.replace('toolOnlyLoopPrompt: "TODO:",',
+  const authored = `toolOnlyLoopPrompt: ${JSON.stringify(toolOnlyLoopPrompt)},`;
+  assert(extension.code.includes(authored));
+  extension.code = extension.code.replace(authored,
     `toolOnlyLoopPrompt: ${JSON.stringify(frozenPrompt)},`);
   extension.sha256 = digest(extension.code);
   const flow = await testWorkflow(store, config, 'Frozen prompt fixture', 'probe');
@@ -222,7 +225,7 @@ test('the prompt comes from the frozen workflow extension, not a hardcoded adapt
   assert(contexts[20].messages.some(m => m.role === 'user' && textOf(m) === frozenPrompt));
   const entry = checks(agent.session.sessionManager.getEntries())[0];
   assert.equal(entry.content, frozenPrompt);
-  assert.equal(toolOnlyLoopPrompt, 'TODO:', 'live source default is unchanged');
+  assert.notEqual(toolOnlyLoopPrompt, frozenPrompt, 'live authored source is unchanged');
 });
 
 test('native compaction and summary text preserve the tool-only streak', async t => {
