@@ -4,6 +4,16 @@ import { chmod, rm } from "node:fs/promises";
 import { once } from "node:events";
 
 export const activationSocket = "/tmp/refainery-submission.sock";
+/** Ceiling for a child to report durable acceptance. Preflight may legitimately
+ * spend minutes in a catalog fetch and a storage Git lock wait, so this is
+ * generous - but it is finite. A child wedged before acceptance (for example on
+ * stalled storage I/O) must not hold the submission request open, and must not
+ * keep reporting the service busy, until the server is restarted.
+ */
+export const intakeDeadlineMs = 180000;
+/** SIGTERM is the runner's graceful cancellation path; escalate only for a child
+ * that ignores it. */
+const intakeKillGraceMs = 10000;
 export interface Acceptance { requestId: string; runId: string }
 export interface WebDispatch {
   enabled(): boolean;
@@ -18,6 +28,8 @@ export class SubmissionError extends Error {
 /** One explicit submission at a time. The runner still owns the durable writer
  * lock, recovery checks, checkpoints and Git publication (including CLI races).
  * Credentials stay in memory and are inherited only by the execution child.
+ * Waiting for acceptance is bounded, so a wedged child releases the endpoint
+ * instead of occupying it until the next restart.
  */
 export class RequestDispatcher implements WebDispatch {
   private credentials?: Record<string, string>;
@@ -25,9 +37,12 @@ export class RequestDispatcher implements WebDispatch {
   private stopping = false;
   private mode: "test" | "prod";
   private runner: URL;
-  constructor(mode: "test" | "prod", runner = new URL("../run-once.ts", import.meta.url)) {
+  private intakeTimeoutMs: number;
+  constructor(mode: "test" | "prod", runner = new URL("../run-once.ts", import.meta.url),
+    intakeTimeoutMs = intakeDeadlineMs) {
     this.mode = mode;
     this.runner = runner;
+    this.intakeTimeoutMs = intakeTimeoutMs;
   }
   enabled() { return !this.stopping && this.mode === "prod" && !!this.credentials; }
   busy() { return !!this.child; }
@@ -51,14 +66,28 @@ export class RequestDispatcher implements WebDispatch {
     this.child = child;
     return new Promise((resolve, reject) => {
       let accepted = false;
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      const stopWaiting = () => { if (deadline !== undefined) { clearTimeout(deadline); deadline = undefined; } };
       const failed = () => reject(new SubmissionError(409,
         "The request could not start. Reload to check saved records; an active run, recovery lock, or preflight failure may need attention. Nothing will be retried automatically."));
-      child.once("error", () => { this.child = undefined; failed(); });
-      child.once("exit", () => { this.child = undefined; if (!accepted) failed(); });
+      deadline = setTimeout(() => {
+        deadline = undefined;
+        if (accepted) return;
+        child.kill("SIGTERM");
+        const escalating = setTimeout(() => child.kill("SIGKILL"), intakeKillGraceMs);
+        escalating.unref();
+        child.once("exit", () => clearTimeout(escalating));
+        reject(new SubmissionError(504,
+          "The request did not report acceptance before the startup deadline, so its startup was cancelled. Reload to inspect saved records before retrying; a partially started run is never replayed automatically."));
+      }, this.intakeTimeoutMs);
+      deadline.unref();
+      child.once("error", () => { this.child = undefined; stopWaiting(); failed(); });
+      child.once("exit", () => { this.child = undefined; stopWaiting(); if (!accepted) failed(); });
       child.on("message", (message: unknown) => {
         const data = message as Acceptance & { type?: string };
         if (data?.type === "accepted" && typeof data.requestId === "string" && typeof data.runId === "string") {
           accepted = true;
+          stopWaiting();
           resolve({ requestId: data.requestId, runId: data.runId });
         }
       });

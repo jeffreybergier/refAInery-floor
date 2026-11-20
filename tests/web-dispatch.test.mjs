@@ -97,6 +97,22 @@ test('shutdown waits for the execution child to handle cancellation', async t =>
   assert.equal(dispatcher.enabled(), false);
   assert.equal(await readFile(join(directory, 'stopped'), 'utf8'), 'cancelled');
 });
+test('a wedged runner is cancelled at the intake deadline instead of occupying the endpoint', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'refainery-web-wedge-'));
+  const entry = join(directory, 'runner.mjs');
+  // Preflight never returns, so durable acceptance never arrives.
+  await writeFile(entry, 'process.stdin.resume(); setInterval(() => {}, 1000);\n');
+  const dispatcher = new RequestDispatcher('prod', pathToFileURL(entry), 250);
+  dispatcher.enable({ OPENROUTER_API_KEY: 'fake-model', GITHUB_TOKEN: 'fake-github' });
+  t.after(async () => { await dispatcher.stop(); await rm(directory, { recursive: true, force: true }); });
+  await assert.rejects(dispatcher.submit('Must not wedge the endpoint'), error =>
+    error.status === 504 && /startup deadline/.test(error.message));
+  // Cancellation reaches the child, so the service is not busy forever.
+  await settle(dispatcher);
+  assert.equal(dispatcher.busy(), false);
+  assert.equal(dispatcher.enabled(), true);
+});
+
 test('test mode rejects submission and activation even with supplied credentials', async () => {
   const dispatcher = new RequestDispatcher('test');
   assert.equal(dispatcher.enabled(), false);

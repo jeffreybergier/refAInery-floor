@@ -261,7 +261,11 @@ them to the runner child when Submit is clicked. No credentials are stored in
 files, HTTP responses, arguments, or persistent service configuration. Restarting
 the server clears authorization; attaching a viewer to an already-authorized
 server does not revoke it. Stop/restart the service to return to viewer-only mode.
-Booting or authorizing the server never creates or resumes requests. Native tools intentionally inherit
+Booting or authorizing the server never creates or resumes requests. One submission
+runs at a time, and waiting for the runner to report durable acceptance is bounded:
+a child that wedges during preflight is cancelled at the deadline and the endpoint
+recovers instead of staying busy until a restart. Inspect saved records before
+retrying, because nothing is replayed automatically. Native tools intentionally inherit
 GitHub credentials via `GH_TOKEN` and `GITHUB_TOKEN`. The harness does not print
 tokens or put them in arguments, prompts, snapshots, or remote URLs. This is not
 secret isolation from trusted agents sharing the container.
