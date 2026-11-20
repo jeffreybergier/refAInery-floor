@@ -49,3 +49,17 @@ export function resolveModelLimits(limits: ModelLimits, providerContextWindow: n
   }
   return { contextWindow, compactionReserveTokens };
 }
+
+/** Capacity for one model within a multi-model run.
+ *
+ * `model.json` describes the operator's selected model, so its explicit limits
+ * are authoritative only for that model. Agent-pinned models in the same run
+ * use their own catalog capacity and Pi's compaction reserve: the selection can
+ * neither over-provision a smaller model nor fail the whole run. `limits` are
+ * still validated, because the authoritative model resolves them in every run.
+ */
+export function resolveRunModelLimits(limits: ModelLimits, providerContextWindow: number,
+  authoritative: boolean) {
+  validateModelLimits(limits);
+  return resolveModelLimits(authoritative ? limits : {}, providerContextWindow);
+}

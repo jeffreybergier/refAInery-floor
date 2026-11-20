@@ -9,7 +9,7 @@ import { ScriptedResponses } from "./scenario.ts";
 import { createWorkspace } from "./workspace.ts";
 import { PiAdapter, ContextCapacityError, type LifecycleInput } from "./pi.ts";
 import { resolveWorkspaceInstructions, agentProtocol, instanceInstructions, agentMessage } from "./agent-prompts.ts";
-import { resolveModelLimits, resolveOutputLimit, ModelConfigurationError } from "./model-limits.ts";
+import { resolveRunModelLimits, resolveOutputLimit, ModelConfigurationError } from "./model-limits.ts";
 import { GitPublisher } from "./git-publisher.ts";
 import { readJournal } from "./journal.ts";
 import { names } from "./storage.ts";
@@ -47,13 +47,14 @@ export async function runAgentTree(options: RunOptions) {
     }
     await registry.start();
     if (!registry.current || registry.reference().registryFreshness !== "fresh") throw new Error("Fresh registry required");
+    // The default entry is the operator's selected model; agent-pinned models follow later.
     const modelIds = [...new Set([options.selectedModel, ...config.agents.map(agent => agent.model ?? options.selectedModel)])];
     const models = modelIds.map((modelId, index) => {
       const selected = registry.current!.models.find(model => model.id === modelId);
       if (!selected?.supported_parameters?.includes("tools")) {
         throw new ModelConfigurationError(`Configured model unavailable or lacks tool support: ${modelId}`);
       }
-      const limits = resolveModelLimits(options, selected.context_length);
+      const limits = resolveRunModelLimits(options, selected.context_length, modelId === options.selectedModel);
       const maxOutputTokens = resolveOutputLimit(
         (selected.top_provider as { max_completion_tokens?: unknown } | undefined)?.max_completion_tokens, limits.contextWindow);
       return { id: index === 0 ? "default" : `model-${index + 1}`,

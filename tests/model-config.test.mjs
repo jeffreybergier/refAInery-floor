@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SettingsManager } from '@earendil-works/pi-coding-agent';
 import { modelConfiguration } from '../source/environment.ts';
-import { resolveModelLimits } from '../source/backend/model-limits.ts';
+import { resolveModelLimits, resolveRunModelLimits } from '../source/backend/model-limits.ts';
 
 const base = { provider: 'openrouter', model: 'test', registry: 'https://openrouter.ai/api/v1/models' };
 async function config(t, value) {
@@ -46,6 +46,17 @@ test('model limits reject oversubscribed capacity and insufficient handoff reser
   }
   assert.deepEqual(resolveModelLimits({ contextWindow: 8192, compactionReserveTokens: 1024 }, 32768),
     { contextWindow: 8192, compactionReserveTokens: 1024 });
+});
+
+test('a run applies the operator override only to its selected model, never to smaller delegated models', () => {
+  const override = { contextWindow: 262144, compactionReserveTokens: 4096 };
+  const reserve = SettingsManager.inMemory().getCompactionReserveTokens();
+  assert.deepEqual(resolveRunModelLimits(override, 262144, true),
+    { contextWindow: 262144, compactionReserveTokens: 4096 });
+  assert.deepEqual(resolveRunModelLimits(override, 131072, false),
+    { contextWindow: 131072, compactionReserveTokens: reserve });
+  assert.throws(() => resolveRunModelLimits(override, 131072, true), /exceeds/);
+  assert.throws(() => resolveRunModelLimits({ contextWindow: 0 }, 131072, false), /positive safe integer/);
 });
 
 test('model config rejects misspelled limits rather than silently using defaults', async t => {

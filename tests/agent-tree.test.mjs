@@ -13,6 +13,7 @@ import { validateAgentCheckpoint } from '../source/backend/agent-validation.ts';
 import { archiveRun } from '../source/backend/archive.ts';
 import { createAppServer } from '../source/server.ts';
 import { PiAdapter } from '../source/backend/pi.ts';
+import { SettingsManager } from '@earendil-works/pi-coding-agent';
 
 const json = (path, value) => writeFile(path, JSON.stringify(value));
 const goal = agent => ({ agent, tool: 'get_goal', arguments: {} });
@@ -155,8 +156,6 @@ test('agent definitions select frozen models for nested sessions and parent resu
   const registry = JSON.parse(await readFile(options.registryURL, 'utf8'));
   registry.data.push({ ...registry.data[0], id: 'scripted-tester', context_length: 120000 });
   options.registryURL = join(root, 'catalog.json'); await json(options.registryURL, registry);
-  // Resolve each model's capacity independently rather than applying a shared override.
-  delete options.contextWindow;
   const path = join(config, 'agents/tester.json'), definition = JSON.parse(await readFile(path, 'utf8'));
   definition.model = 'scripted-tester'; await json(path, definition);
   const { run } = await records(options);
@@ -178,6 +177,23 @@ test('agent definitions select frozen models for nested sessions and parent resu
     const listing = await (await fetch(`http://127.0.0.1:${server.address().port}/api/requests`)).json();
     assert.equal(listing.requests[0].model, 'scripted-tester');
   } finally { await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }); }
+});
+
+test('an operator override larger than a delegated model neither fails the run nor over-provisions it', async t => {
+  const { options, config, root } = await setup(t);
+  const registry = JSON.parse(await readFile(options.registryURL, 'utf8'));
+  registry.data.push({ ...registry.data[0], id: 'scripted-tester', context_length: 131072 });
+  options.registryURL = join(root, 'catalog.json'); await json(options.registryURL, registry);
+  const path = join(config, 'agents/tester.json'), definition = JSON.parse(await readFile(path, 'utf8'));
+  definition.model = 'scripted-tester'; await json(path, definition);
+  // model.json capacity belongs to the selected model alone. It may exceed a
+  // smaller agent-pinned model, which keeps its own catalog capacity.
+  const { run } = await records({ ...options, contextWindow: 250000, compactionReserveTokens: 4096 });
+  assert.deepEqual(run.state.configuration.models.map(model =>
+    [model.modelId, model.contextWindow, model.compactionReserveTokens]), [
+    [options.selectedModel, 250000, 4096],
+    ['scripted-tester', 131072, SettingsManager.inMemory().getCompactionReserveTokens()],
+  ]);
 });
 
 test('invalid agent model selections fail preflight before accepting intake', async t => {
@@ -369,7 +385,9 @@ test('catalog edits during a run cannot grant tools or delegation choices', asyn
 test('child context rollover keeps its instance and definition model before returning to its parent', async t => {
   const { options, config, root } = await setup(t);
   const registry = JSON.parse(await readFile(options.registryURL, 'utf8'));
-  registry.data.push({ ...registry.data[0], id: 'scripted-implementer' });
+  // This delegated model's own catalog capacity, not a shared run override, puts
+  // the long continuation over Pi's compaction threshold (capacity - reserve).
+  registry.data.push({ ...registry.data[0], id: 'scripted-implementer', context_length: 56320 });
   options.registryURL = join(root, 'catalog.json'); await json(options.registryURL, registry);
   const path = join(config, 'agents/implementer.json'), definition = JSON.parse(await readFile(path, 'utf8'));
   await json(path, { ...definition, model: 'scripted-implementer' });
@@ -378,8 +396,7 @@ test('child context rollover keeps its instance and definition model before retu
     { agent: 'implementer', text: 'Continuation handover.' },
     spawn('implementer', 'tester'), { agent: 'tester', text: 'Verified after rollover.' },
     { agent: 'implementer', text: 'Assignment finished.' }, ...done('coordinator')];
-  const { run } = await records({ ...options, contextWindow: 60000, compactionReserveTokens: 20000,
-    scenario: { prompt: options.prompt, responses } });
+  const { run } = await records({ ...options, scenario: { prompt: options.prompt, responses } });
   assert.equal(run.state.agents.length, 3);
   assert.deepEqual(run.state.agents[1].sessions.map(session => session.stopReason), ['context-limit', 'final-response']);
   assert.equal(run.sessions.length, 4);

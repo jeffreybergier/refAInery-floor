@@ -286,9 +286,11 @@ and `compactionReserveTokens`. An agent definition may set `model` to an explici
 model ID; omission inherits the default. `spawn_agent` cannot override models:
 use `allowedAgents` to control which model-backed agents a caller can delegate to.
 All configured models must support tools and are validated and frozen before
-intake. Context overrides apply to every model and cannot exceed any selected
-model's catalog capacity; the reserve must be positive and smaller than each
-context. Without a context override, each model uses its own catalog capacity.
+intake. A context override belongs to the selected model: it cannot exceed that
+model's catalog capacity, and its reserve must be positive and smaller than the
+context. Agent-pinned models are never overridden and never fail the run for it;
+each uses its own catalog capacity and Pi's reserve. Without a context override,
+every model uses its own catalog capacity.
 
 Pi performs native automatic compaction in the **same session and instance**.
 It retains recent context, summarizes older messages, and preserves original
