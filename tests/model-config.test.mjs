@@ -63,3 +63,9 @@ test('model config rejects misspelled limits rather than silently using defaults
   const fixture = await config(t, { ...base, contextLimit: 262144 });
   await assert.rejects(fixture.read(), /Invalid model.json/);
 });
+
+test('Gufo selects its model from config and pins only the registry source', async t => {
+  const gufo = { provider: 'gufo', model: 'qwen-flash-next', registry: 'http://gufo-server:8080/v1/models' };
+  assert.deepEqual(await (await config(t, gufo)).read(), gufo);
+  await assert.rejects((await config(t, { ...gufo, registry: base.registry })).read(), /Gufo requires/);
+});

@@ -1,6 +1,6 @@
 import { readJSON } from "./backend/storage.ts";
 import { validateModelLimits, type ModelLimits } from "./backend/model-limits.ts";
-import { gufoModel, gufoRegistryURL } from "./backend/gufo.ts";
+import { gufoRegistryURL } from "./backend/gufo.ts";
 import type { LiveProvider } from "./backend/registry.ts";
 
 export type Environment = "test" | "prod";
@@ -28,8 +28,8 @@ export async function modelConfiguration(root = configRoot): Promise<ModelConfig
       Object.keys(config).some(key => !["provider", "model", "registry", "contextWindow", "compactionReserveTokens"].includes(key))) {
     throw new Error("Invalid model.json");
   }
-  if (config.provider === "gufo" && (config.model !== gufoModel || config.registry !== gufoRegistryURL)) {
-    throw new Error(`Gufo requires ${gufoModel} at ${gufoRegistryURL}`);
+  if (config.provider === "gufo" && config.registry !== gufoRegistryURL) {
+    throw new Error(`Gufo requires the ${gufoRegistryURL} registry`);
   }
   validateModelLimits(config);
   return config;

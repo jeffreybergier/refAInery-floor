@@ -57,11 +57,11 @@ export class Registry {
   readonly publisher?: Pick<GitPublisher, "preflight" | "publish">;
   constructor(store: Store, source: string, fetcher: typeof fetch = fetch,
     provider: RegistryProvider = "openrouter",
-    publisher?: Pick<GitPublisher, "preflight" | "publish">) {
+    publisher?: Pick<GitPublisher, "preflight" | "publish">, selectedModel?: string) {
     this.publisher = publisher;
     this.provider = provider;
     this.store = store; this.source = source;
-    this.fetcher = provider === "gufo" ? (url, init) => fetchGufoCatalog(String(url), init, fetcher) : fetcher;
+    this.fetcher = provider === "gufo" ? (url, init) => fetchGufoCatalog(String(url), selectedModel ?? "", init, fetcher) : fetcher;
     // Live sources are fixed, not arbitrary credential URLs.
     if ((provider === "openrouter" && source !== "https://openrouter.ai/api/v1/models") ||
         (provider === "gufo" && source !== gufoRegistryURL)) throw new Error("Unsupported registry source");

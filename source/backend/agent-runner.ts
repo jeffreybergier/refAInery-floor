@@ -23,7 +23,7 @@ export async function runAgentTree(options: RunOptions) {
   const publisher = options.git ? new GitPublisher(options.git.root) : undefined;
   const registry = scripted ? new Registry(store, options.registryURL,
     async () => Response.json(await readJSON(options.registryURL)), "faux", publisher)
-    : new Registry(store, options.registryURL, fetch, options.provider ?? "openrouter", publisher);
+    : new Registry(store, options.registryURL, fetch, options.provider ?? "openrouter", publisher, options.selectedModel);
   const conversations = new Map<string, Conversation>();
   let flow: AgentWorkflow | undefined;
   const abort = () => { for (const conversation of conversations.values()) void conversation.session.abort(); };
@@ -46,7 +46,7 @@ export async function runAgentTree(options: RunOptions) {
         ? "Selected root agent must exist" : "Selected root agent must exist and have update_goal");
     }
     await registry.start();
-    if (!registry.current || registry.reference().registryFreshness !== "fresh") throw new Error(registry.provider === "gufo" ? "Gufo registry unavailable; start flash-next-q4 in Quickshell" : "Fresh registry required");
+    if (!registry.current || registry.reference().registryFreshness !== "fresh") throw new Error(registry.provider === "gufo" ? `Gufo registry unavailable; start ${options.selectedModel} in Quickshell` : "Fresh registry required");
     // The default entry is the operator's selected model; agent-pinned models follow later.
     const modelIds = [...new Set([options.selectedModel, ...config.agents.map(agent => agent.model ?? options.selectedModel)])];
     const models = modelIds.map((modelId, index) => {

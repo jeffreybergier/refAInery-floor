@@ -72,8 +72,9 @@ committed. Removing it (including via `test stop`) only causes a later rebuild.
 
 ## Start here
 
-Start `flash-next-q4` from the Gufo Quickshell launcher. It creates and joins the
-persistent `refainery-container-network` bridge, which Compose joins directly.
+Start the model selected in `../config/model.json` from the Gufo Quickshell
+launcher. It creates and joins the persistent
+`refainery-container-network` bridge, which Compose joins directly.
 For viewer-only startup without Gufo, create it with
 `podman network create --ignore refainery-container-network`. Only attach trusted
 containers to this bridge: peers can reach both applications' internal HTTP ports.
@@ -270,7 +271,7 @@ python3 refinery.py prod run --prompt-file examples/milestone/request.md
 `prod run` and explicit `prod serve --enable-submit` read 1Password item
 **Dev Key - refAInery**. `GITHUB_TOKEN` is still required. `OPENROUTER_API_KEY`
 is required only when `../config/model.json` selects OpenRouter. To use Gufo,
-select provider `gufo`, model `flash-next-q4`, and registry
+select provider `gufo`, the model ID your Gufo launcher serves, and registry
 `http://gufo-server:8080/v1/models`. Gufo needs no API key and does not provide
 OpenRouter's built-in web search.
 For web execution, the launcher sends secrets over Compose exec stdin to a
