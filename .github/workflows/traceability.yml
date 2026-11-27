@@ -28,11 +28,13 @@ jobs:
         run: |
           docker build -f Containerfile -t refainery-spec:pilot .
           ./check --component FLOOR --checkout "FLOOR=$GITHUB_WORKSPACE"
-      - name: Show coverage on the check run
+      - name: Prepare the coverage summary and artifact
         working-directory: ../refAInery-spec
-        run: python3 summarize_coverage.py out/coverage.json >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          python3 summarize_coverage.py out/coverage.json >> "$GITHUB_STEP_SUMMARY"
+          cp out/coverage.json "$RUNNER_TEMP/coverage.json"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: trace-coverage
-          path: ../refAInery-spec/out/coverage.json
+          path: ${{ runner.temp }}/coverage.json
           if-no-files-found: error
