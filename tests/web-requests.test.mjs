@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { stringify } from 'yaml';
 import { once } from 'node:events';
+import { request } from 'node:http';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -65,7 +66,8 @@ test('submission accepts only explicit same-origin JSON and preserves prompt', a
   assert.deepEqual(prompts, [{ prompt, rootAgent: 'orchestrator' }]);
   for (const headers of [{ Origin: 'https://evil.example' }, { Origin: '' },
     { 'X-Refainery-Request': '' }, { 'Sec-Fetch-Site': 'cross-site' },
-    { Host: 'evil.example', Origin: 'http://evil.example' }]) {
+    { Host: 'evil.example', Origin: 'http://evil.example' },
+    { Host: '192.168.0.118:8000', Origin: 'http://192.168.0.118:8000' }]) {
     assert.equal((await post({ prompt }, headers)).status, 403);
   }
   assert.equal((await post({ prompt }, { 'Content-Type': 'text/plain' })).status, 415);
@@ -82,6 +84,45 @@ test('submission accepts only explicit same-origin JSON and preserves prompt', a
   assert.deepEqual(prompts, [{ prompt, rootAgent: 'orchestrator' }]);
   assert.equal((await post({ prompt, rootAgent: 'alternate' })).status, 202);
   assert.deepEqual(prompts.at(-1), { prompt, rootAgent: 'alternate' });
+});
+test('network clients can submit and cancel without a login only after authorization', async t => {
+  for (const [key, value] of Object.entries({ REFAINERY_BIND: '0.0.0.0',
+    REFAINERY_NETWORK_HOSTNAMES: 'refainery,refainery.local,refainery.example.ts.net' })) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
+  let enabled = false, submissions = 0, cancellations = 0;
+  const { origin, headers } = await setup(t, {
+    enabled: () => enabled, busy: () => false,
+    submit: async () => { submissions++; return { requestId: 'request-test', runId: 'run-test' }; },
+    cancel: async () => { cancellations++; },
+  });
+  // Dial loopback while supplying the Host and Origin seen from a LAN client.
+  const post = (host, path = '/api/requests', site = `http://${host}`) => new Promise((resolve, reject) => {
+    const req = request(origin + path, { method: 'POST',
+      headers: { ...headers, Host: host, Origin: site } }, response => {
+      response.resume();
+      resolve(response.statusCode);
+    });
+    req.on('error', reject);
+    req.end(JSON.stringify({ prompt: 'Hello' }));
+  });
+  const ip = '192.168.0.118:8000', cancel = '/api/requests/request-test/cancel';
+  assert.equal(await post(ip), 503);
+  assert.equal(await post(ip, cancel), 503);
+  assert.equal(submissions, 0);
+  assert.equal(cancellations, 0);
+  enabled = true;
+  for (const host of [ip, 'refainery.local:8000', 'refainery.example.ts.net:8000']) {
+    assert.equal(await post(host), 202);
+  }
+  assert.equal(await post(ip, cancel), 200);
+  assert.equal(await post(ip, '/api/requests', 'http://evil.example'), 403);
+  assert.equal(await post('evil.example'), 403);
+  assert.equal(await post('evil.example', cancel), 403);
+  assert.equal(submissions, 3);
+  assert.equal(cancellations, 1);
 });
 test('root chooser exposes only eligible identities and revalidates current permissions', async t => {
   let calls = 0;

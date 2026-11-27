@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { isIPv4 } from "node:net";
 import { Store, requireText } from "./backend/storage.ts";
 import { loadProduction, loadRun, UnsupportedRunError } from "./backend/workflow.ts";
 import { readSession } from "./backend/sessions.ts";
@@ -42,6 +43,9 @@ async function rootAgentCatalog(root: string) {
 export function createAppServer(_preview?: undefined, production?: Store,
   environment: "test" | "prod" = "prod", dispatch?: WebDispatch,
   configurationRoot = configRoot) {
+  const network = process.env.REFAINERY_BIND === "0.0.0.0";
+  const hostnames = new Set((process.env.REFAINERY_NETWORK_HOSTNAMES ?? "")
+    .toLowerCase().split(",").filter(Boolean));
   const viewer = production ? new TimelineReader(production) : undefined;
   const assetResponses = new AssetResponses(assets);
   const server = createServer(async (request, response) => {
@@ -59,10 +63,13 @@ export function createAppServer(_preview?: undefined, production?: Store,
     };
     const cancellation = /^\/api\/requests\/(request-[A-Za-z0-9-]+)\/cancel$/.exec(pathname);
     if ((pathname === "/api/requests" || cancellation) && request.method === "POST") {
-      // Exact same-origin JSON + custom header prevents cross-site form/fetch
-      // dispatch. Validate Host too: localhost binding alone does not stop DNS rebinding.
+      // Keep cross-site requests and arbitrary DNS Host headers out even when
+      // any directly connected client may use the enabled app.
       const host = request.headers.host ?? "";
-      if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host) ||
+      const name = /^([\w.-]+)(?::\d+)?$/.exec(host)?.[1].toLowerCase() ?? "";
+      const validHost = name === "127.0.0.1" || name === "localhost" ||
+        (network && (isIPv4(name) || hostnames.has(name)));
+      if (!validHost ||
           request.headers.origin !== `http://${host}` ||
           request.headers["x-refainery-request"] !== "submit" ||
           (request.headers["sec-fetch-site"] && request.headers["sec-fetch-site"] !== "same-origin")) {

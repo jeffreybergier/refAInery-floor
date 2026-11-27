@@ -269,6 +269,12 @@ Unauthenticated providers need no model key. Both launch paths send secrets over
 Compose exec stdin to the same private Unix socket; there is no execution child
 or independent CLI runner. The coordinator retains values in memory and supplies
 provider-scoped Pi runtimes, without changing process-wide model credentials.
+The UI binds to `127.0.0.1` by default. Add `--bind 0.0.0.0` to listen on all
+IPv4 interfaces; connect using the host's IPv4 address, hostname, `.local` name,
+or Tailscale DNS name. There is no browser login. After production authorization,
+any client that can reach the UI can submit and cancel jobs. Without authorization,
+clients can view but cannot write. Use Network mode only on trusted networks.
+
 On a host using Podman Compose, set `REFAINERY_CONTAINER_ENGINE=podman`.
 A systemd launch can supply the `op-service-account-token` credential through
 `LoadCredentialEncrypted=`; only the `op` subprocess receives the token.

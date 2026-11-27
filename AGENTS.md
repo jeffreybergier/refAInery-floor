@@ -47,7 +47,11 @@ storage as a trust boundary to strengthen later if needed.
   directory is absent. Never broaden this to the home directory or ~/.altivec.
 - Never mount the host Docker socket, SSH directory, general home folder, or
   unrelated repositories. Do not enable privileged mode. Bind the UI to
-  localhost. Send external prompt files over stdin, not extra host mounts.
+  localhost by default, or to all IPv4 interfaces when the operator explicitly
+  selects Network. Do not require browser authentication: after explicit
+  production authorization, clients that can reach the UI can write. Keep
+  same-origin and Host checks. Send external prompt files over stdin, not extra
+  host mounts.
 - GitHub credentials are intentionally available to production agent tools.
   Read-only mounts protect against writes, not disclosure. Do not print tokens,
   commit credentials, or store them in prompts/snapshots/remote URLs.

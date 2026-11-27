@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 
@@ -94,11 +95,25 @@ def dependency_refresh_required(args, env):
     return current != desired
 
 
+def network_hostnames():
+    hostname = socket.gethostname()
+    names = {hostname, f"{hostname.split('.')[0]}.local"}
+    try:
+        status = subprocess.run(["tailscale", "status", "--json"], capture_output=True,
+                                text=True, check=True, timeout=2)
+        dns_name = (json.loads(status.stdout).get("Self") or {}).get("DNSName", "")
+        if dns_name:
+            names.add(dns_name.rstrip("."))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass  # Tailscale is optional.
+    return ",".join(sorted(names))
+
+
 def start_command(args, renew_dependencies=False):
     # Container boot validates/installs SDKs before opening the HTTP server.
     # Wait for health, not merely a running container, before granting keys or
-    # executing any action. --wait implies detached mode.
-    return compose(args) + ["up", "--no-build",
+    # executing any action. Podman Compose also needs explicit --detach.
+    return compose(args) + ["up", *(["--detach"] if container_engine() == "podman" else []), "--no-build",
                             *(["--renew-anon-volumes"] if renew_dependencies else []),
                             "--wait", "--wait-timeout", "600", "app"]
 
@@ -147,7 +162,9 @@ def main(argv=None):
     sub.add_parser("stop", help="Stop the service and remove its disposable dependency volume")
     for action in (serve, run, archive, check):
         action.add_argument("--port", type=int, default=8080,
-                            help="Local viewer port (use the same value for all service commands)")
+                            help="Host UI port (use the same value for all service commands)")
+        action.add_argument("--bind", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1",
+                            help="Host IPv4 listen address (use the same value for all service commands)")
     args = parser.parse_args(argv)
     if getattr(args, "enable_submit", False) and args.environment != "prod":
         parser.error("--enable-submit is production-only; test mode is viewer-only")
@@ -163,9 +180,12 @@ def main(argv=None):
     env = dict(os.environ)
     for key in ("CREDENTIALS_DIRECTORY", "OP_SERVICE_ACCOUNT_TOKEN", "OP_CONNECT_HOST", "OP_CONNECT_TOKEN"):
         env.pop(key, None)
+    bind = getattr(args, "bind", "127.0.0.1")
     env.update(REFAINERY_ENV=args.environment,
                REFAINERY_SDK_ARCHIVES=str(sdk_archives()),
                REFAINERY_PORT=str(getattr(args, "port", 8080)),
+               REFAINERY_BIND=bind,
+               REFAINERY_NETWORK_HOSTNAMES=network_hostnames() if bind == "0.0.0.0" else "",
                OPENROUTER_API_KEY="", GITHUB_TOKEN="", GH_TOKEN="")
     for reference in credential_references():
         env[reference] = ""

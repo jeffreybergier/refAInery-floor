@@ -132,8 +132,19 @@ class LauncherTests(unittest.TestCase):
     def test_podman_launch_does_not_inherit_op_credentials(self):
         command, env = self.launch("prod", "serve", "--port", "8000")
         self.assertEqual(command[:2], ["podman", "compose"])
+        self.assertIn("--detach", self.call.call_args_list[0].args[0])
+        self.assertEqual(env["REFAINERY_BIND"], "127.0.0.1")
+        self.assertEqual(env["REFAINERY_NETWORK_HOSTNAMES"], "")
         self.assertNotIn("CREDENTIALS_DIRECTORY", env)
         self.assertNotIn("OP_SERVICE_ACCOUNT_TOKEN", env)
+        self.key.assert_not_called()
+
+    @patch.object(refinery, "network_hostnames", return_value="refainery,refainery.local")
+    def test_network_bind_keeps_viewer_read_only_unless_authorized(self, names):
+        _, env = self.launch("prod", "serve", "--bind", "0.0.0.0")
+        self.assertEqual(env["REFAINERY_BIND"], "0.0.0.0")
+        self.assertEqual(env["REFAINERY_NETWORK_HOSTNAMES"], "refainery,refainery.local")
+        names.assert_called_once()
         self.key.assert_not_called()
 
     def test_prod_web_execution_is_explicit_and_credentials_use_stdin_only(self):
