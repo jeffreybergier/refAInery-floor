@@ -2,6 +2,8 @@
 
 The application ships `config/agents/agent.yaml` (empty guidance),
 `orchestrator.yaml`, and `worker.yaml`. They are templates, not runtime roles.
+The environment's `guidance.json` supplies shared tool descriptions and harness
+messages, independently of agent inheritance. Its text is frozen for each run.
 Environment catalogs list concrete definitions in `agents.json`:
 
 ```json

@@ -20,6 +20,7 @@
         "agents": {"type": "array", "minItems": 1, "items": {"$ref": "agent-definition"}},
         "runtime": {"$ref": "legacy#/properties/configuration/properties/runtime"},
         "skills": {"$ref": "legacy#/properties/configuration/properties/skills"},
+        "guidance": {"$ref": "agent-guidance"},
         "extensions": {"$ref": "legacy#/properties/configuration/properties/extensions"},
         "models": {"type": "array", "minItems": 1, "items": {
           "type": "object", "additionalProperties": false,

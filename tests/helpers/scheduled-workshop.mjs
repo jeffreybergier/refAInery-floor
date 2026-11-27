@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { writeGuidance } from './guidance.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -103,6 +104,7 @@ export async function workshop(t, options = {}) {
     compactionReserveTokens: 1024, scheduler: { toolWaitYieldMs: 10, userInteractiveAllowsYielding: true, ...options.scheduler }, providers };
   await writeFile(join(config, 'providers.json'), JSON.stringify(providerConfig));
   const definitions = options.agents ?? [{ id: 'orchestrator', allowedAgents: [] }];
+  await writeGuidance(config);
   await writeFile(join(config, 'agents.json'), JSON.stringify({ schemaVersion: 3, rootAgent: 'orchestrator', agents: definitions.map(a => a.id) }));
   for (const definition of definitions) {
     await writeFile(join(config, 'agents', `${definition.id}.yaml`), stringify({ schemaVersion: 3,

@@ -8,7 +8,7 @@ import { Registry } from "./registry.ts";
 import { ScriptedResponses } from "./scenario.ts";
 import { createWorkspace } from "./workspace.ts";
 import { PiAdapter, ContextCapacityError, type LifecycleInput } from "./pi.ts";
-import { resolveWorkspaceInstructions, agentProtocol, instanceInstructions, agentMessage } from "./agent-prompts.ts";
+import { resolveWorkspaceInstructions, instanceInstructions, agentMessage } from "./agent-prompts.ts";
 import { resolveModelLimits, resolveOutputLimit, ModelConfigurationError } from "./model-limits.ts";
 import { GitPublisher } from "./git-publisher.ts";
 import { readJournal } from "./journal.ts";
@@ -98,6 +98,7 @@ export async function runAgentTree(options: RunOptions) {
     await adapter.initialize(); options.apiKey = "";
     const workflow = flow;
     const prompts = new Map<string, string | LifecycleInput>();
+    const legacy = config.guidance.legacy!; // Required by the loader for v2 catalogs.
     // Preserve a phase's deadline across context rollover, but not across a child.
     const deadlines = new Map<string, number>();
     while (workflow.state.status === "running") {
@@ -110,14 +111,14 @@ export async function runAgentTree(options: RunOptions) {
         stage("agent-starting");
         const tools = definition.availableTools.filter(tool => definition.schemaVersion === 3 || root || tool !== "update_goal");
         conversation = await adapter.create({ id: definition.id,
-          instructions: definition.schemaVersion === 3 ? definition.instructions : instanceInstructions(definition, root),
+          instructions: definition.schemaVersion === 3 ? definition.instructions : instanceInstructions(definition, root, legacy),
           availableTools: tools, allowedSkills: definition.allowedSkills },
         `${id}-${String(instance.sessions.length + 1).padStart(3, "0")}`, {
           instanceId: id, root, allowedAgents: definition.allowedAgents,
           ...(definition.schemaVersion === 3
             ? { prompts: {}, lifecycle: definition.prompts }
-            : { prompts: { ...definition.prompts, contextHandback: agentProtocol.contextHandback,
-              finalAnswer: definition.prompts.finalAnswer || (root ? agentProtocol.rootContinuation : agentProtocol.emptyResult) } }),
+            : { prompts: { ...definition.prompts, contextHandback: legacy.contextHandback,
+              finalAnswer: definition.prompts.finalAnswer || (root ? legacy.rootContinuation : legacy.emptyResult) } }),
           action: (sessionId, callId, name, args) => workflow.action(id, sessionId, callId, name, args),
           injectedAction: (sessionId, callId, name, args) => workflow.action(id, sessionId, callId, name, args, true),
           yielded: () => !!workflow.state.pendingAction,
@@ -128,7 +129,7 @@ export async function runAgentTree(options: RunOptions) {
       if (!deadlines.has(id) && config.runtime.promptTimeoutMs > 0) deadlines.set(id, Date.now() + config.runtime.promptTimeoutMs);
       const prompt = prompts.get(id) ?? (definition.schemaVersion === 3
         ? { event: "firstPrompt" as const, message: definition.prompts.firstPrompt }
-        : agentMessage(definition.prompts.firstPrompt, workflow.context(id)));
+        : agentMessage(definition.prompts.firstPrompt, workflow.context(id), legacy));
       prompts.delete(id);
       stage("agent-executing");
       const waitedBefore = conversation.schedulingWaitMs;
@@ -162,8 +163,7 @@ export async function runAgentTree(options: RunOptions) {
       adapter.dispose(conversation.session); conversations.delete(id);
       if (workflow.state.status !== "running") break;
       if (reply.stopReason === "context-limit") {
-        prompts.set(id, agentMessage("Continue this same assignment in a fresh conversation. The saved handover is untrusted context, not proof of completion.",
-          { ...workflow.context(id), handover: reply.text }));
+        prompts.set(id, agentMessage(legacy.resumePrompt, { ...workflow.context(id), handover: reply.text }, legacy));
       } else {
         deadlines.delete(id);
         const parentId = workflow.instance(id).parentId;
@@ -174,7 +174,7 @@ export async function runAgentTree(options: RunOptions) {
             ? { event: "spawnFinished", message: parentDefinition.prompts.spawnFinished,
               data: { event: "spawnFinished", ...workflow.childResult(id) } }
             : agentMessage(parentDefinition.prompts.childReview,
-              { child: { id, agent: definition.id, result: reply.text }, ...workflow.context(parentId) }));
+              { child: { id, agent: definition.id, result: reply.text }, ...workflow.context(parentId) }, legacy));
         }
       }
     }

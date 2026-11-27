@@ -7,9 +7,9 @@ import { stringify } from 'yaml';
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { ToolOnlyRounds, toolOnlyRoundInterval } from '../source/backend/tool-only-rounds.ts';
 import { PiAdapter } from '../source/backend/pi.ts';
-import { digest } from '../source/backend/journal.ts';
-import { testConfiguration, testWorkflow, boundAgent } from './helpers/catalog.mjs';
-import { workflowText } from '../source/extensions/workflow.ts';
+import { writeCatalog, testWorkflow, boundAgent } from './helpers/catalog.mjs';
+import { fixtureGuidance, writeGuidance } from './helpers/guidance.mjs';
+import { loadAgentConfiguration } from '../source/backend/agent-config.ts';
 import { ScriptedResponses } from '../source/backend/scenario.ts';
 import { runOnce } from '../source/backend/runner.ts';
 import { Store } from '../source/backend/storage.ts';
@@ -18,7 +18,7 @@ import { readSession } from '../source/backend/sessions.ts';
 import { nativeItem } from '../source/backend/timeline-record.ts';
 import { summarize } from '../source/backend/timeline-summary.ts';
 
-const { toolOnlyLoopPrompt } = workflowText;
+const { toolOnlyLoopPrompt } = fixtureGuidance;
 const round = (extra = [], options = {}) => fauxAssistantMessage([
   ...extra, fauxToolCall('get_goal', {}, { id: 'call-a' }), fauxToolCall('get_goal', {}, { id: 'call-b' }),
 ], { stopReason: 'toolUse', ...options });
@@ -37,6 +37,7 @@ async function setup(t, responses, mutate = message => message) {
   t.after(() => rm(dir, { recursive: true, force: true }));
   const config = join(dir, 'config'), storage = join(dir, 'storage');
   await mkdir(join(config, 'agents'), { recursive: true }); await mkdir(storage);
+  await writeGuidance(config);
   await writeFile(join(config, 'agents.json'), JSON.stringify({ schemaVersion: 3, rootAgent: 'root', agents: ['root', 'worker'] }));
   for (const id of ['root', 'worker']) {
     await writeFile(join(config, 'agents', `${id}.yaml`), stringify({ schemaVersion: 3, id, name: id,
@@ -193,18 +194,17 @@ test('sibling instances of the same definition have independent counters', async
   assert(hasPrompt(contexts[42]));
 });
 
-test('the prompt comes from the frozen workflow extension, not a hardcoded adapter string', async t => {
+test('the prompt comes from frozen config, not live config or extension code', async t => {
   const root = await mkdtemp(join(tmpdir(), 'refainery-frozen-loop-prompt-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const config = await testConfiguration(root), store = new Store(root);
-  const extension = config.extensions.find(e => e.name === 'workflow');
+  await writeCatalog(root);
   const frozenPrompt = 'A separately authored frozen loop-check prompt.';
-  const authored = `toolOnlyLoopPrompt: ${JSON.stringify(toolOnlyLoopPrompt)},`;
-  assert(extension.code.includes(authored));
-  extension.code = extension.code.replace(authored,
-    `toolOnlyLoopPrompt: ${JSON.stringify(frozenPrompt)},`);
-  extension.sha256 = digest(extension.code);
+  await writeGuidance(root, { ...fixtureGuidance, toolOnlyLoopPrompt: frozenPrompt });
+  const config = await loadAgentConfiguration(root), store = new Store(root);
   const flow = await testWorkflow(store, config, 'Frozen prompt fixture', 'probe');
+  await writeGuidance(root);
+  const savedConfig = JSON.parse(await readFile(store.path(flow.prefix, 'config/frozen.json'), 'utf8'));
+  assert.equal(savedConfig.guidance.toolOnlyLoopPrompt, frozenPrompt);
   const workspace = store.path('workspaces', flow.state.requestId); await mkdir(workspace, { recursive: true });
   const contexts = [];
   const scripted = { bind(faux) {
@@ -225,7 +225,7 @@ test('the prompt comes from the frozen workflow extension, not a hardcoded adapt
   assert(contexts[20].messages.some(m => m.role === 'user' && textOf(m) === frozenPrompt));
   const entry = checks(agent.session.sessionManager.getEntries())[0];
   assert.equal(entry.content, frozenPrompt);
-  assert.notEqual(toolOnlyLoopPrompt, frozenPrompt, 'live authored source is unchanged');
+  assert.equal((await loadAgentConfiguration(root)).guidance.toolOnlyLoopPrompt, toolOnlyLoopPrompt);
 });
 
 test('native compaction and summary text preserve the tool-only streak', async t => {

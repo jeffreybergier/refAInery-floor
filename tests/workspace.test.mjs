@@ -7,7 +7,8 @@ import { Store, requestIdentity, localIdentity } from '../source/backend/storage
 import { enqueue } from '../source/backend/workflow.ts';
 import { createWorkspace } from '../source/backend/workspace.ts';
 import { resolveWorkspaceInstructions } from '../source/backend/agent-prompts.ts';
-const { instructions } = JSON.parse(await readFile(new URL('../config/catalog-v2.json', import.meta.url), 'utf8'));
+import { fixtureGuidance } from './helpers/guidance.mjs';
+const { instructions } = fixtureGuidance.legacy;
 
 async function setup(t) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-workspace-'));

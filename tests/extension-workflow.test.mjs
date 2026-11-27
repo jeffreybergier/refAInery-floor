@@ -4,10 +4,13 @@ import { Type } from 'typebox';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import disabled, { createWorkflowExtension } from '../source/extensions/workflow.ts';
 
+import { fixtureGuidance } from './helpers/guidance.mjs';
+
+const descriptions = fixtureGuidance.toolDescriptions;
 const names = ['get_goal', 'update_goal', 'spawn_agent'];
 function register(allowed = names, host = async () => ({ saved: true }), ids = ['worker']) {
   const tools = [];
-  createWorkflowExtension(Type, allowed, host, ids)({ registerTool: tool => tools.push(tool) });
+  createWorkflowExtension(Type, allowed, host, ids, descriptions)({ registerTool: tool => tools.push(tool) });
   return tools;
 }
 
@@ -18,6 +21,7 @@ test('agents expose only configured workflow tools and delegation choices', () =
     const spawn = tools.find(t => t.name === 'spawn_agent');
     if (spawn) assert.deepEqual(spawn.parameters.properties.kind.anyOf.map(item => item.const), ['implementer', 'tester']);
     assert.ok(tools.every(t => t.executionMode === 'sequential'));
+    for (const tool of tools) assert.equal(tool.description, descriptions[tool.name]);
   }
 });
 
@@ -49,7 +53,7 @@ test('goal schemas reject old completion arguments and retired tools stay absent
   assert(!update({ status: 'complete', summary: 'Not part of the API' }));
   assert.equal(register(['context_get', 'get_task', 'assignment_get', 'task_get', 'update_plan', 'finish_task', 'finish_request', 'create_goal', 'spawn_subagent']).length, 0);
   const retired = [];
-  createWorkflowExtension(Type, ['update_plan'], async () => ({}), ['tester'])({ registerTool: tool => retired.push(tool) });
+  createWorkflowExtension(Type, ['update_plan'], async () => ({}), ['tester'], descriptions)({ registerTool: tool => retired.push(tool) });
   assert.deepEqual(retired, []);
 });
 
@@ -67,7 +71,7 @@ test('getters preserve structured results and cannot select another agent identi
 
 test('catalog spawn accepts only an allowed kind, a 128-character title and a goal', () => {
   const tools = [];
-  createWorkflowExtension(Type, names, async () => ({}), ['tester'])({ registerTool: tool => tools.push(tool) });
+  createWorkflowExtension(Type, names, async () => ({}), ['tester'], descriptions)({ registerTool: tool => tools.push(tool) });
   const tool = tools.find(tool => tool.name === 'spawn_agent');
   const validate = new Ajv2020({ strict: true }).compile(tool.parameters);
   assert.deepEqual(Object.keys(tool.parameters.properties), ['kind', 'title', 'goal']);

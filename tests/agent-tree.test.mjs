@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { writeGuidance } from './helpers/guidance.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -29,6 +30,7 @@ async function setup(t) {
   t.after(() => rm(root, { recursive: true, force: true }));
   const config = join(root, 'config'), storage = join(root, 'storage');
   await mkdir(join(config, 'agents'), { recursive: true }); await mkdir(storage);
+  await writeGuidance(config);
   await json(join(config, 'agents.json'), { schemaVersion: 2, rootAgent: 'coordinator', agents: ['coordinator', 'implementer', 'tester'] });
   for (const [id, allowedAgents] of [['coordinator', ['implementer', 'tester']], ['implementer', ['tester', 'implementer']], ['tester', []]]) {
     await json(join(config, `agents/${id}.json`), { schemaVersion: 2, id, name: id,

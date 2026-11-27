@@ -8,6 +8,7 @@ const ajv = new Ajv2020({ strict: true });
 const schema = (path: string) => JSON.parse(readFileSync(new URL(`../../schemas/${path}`, import.meta.url), "utf8"));
 ajv.addSchema(schema("storage/v2/state.schema.json"), "legacy");
 ajv.addSchema(schema("config/v1/providers.schema.json"), "providers");
+ajv.addSchema(schema("config/v3/guidance.schema.json"), "agent-guidance");
 // Historical frozen definitions may contain the retired tool. New config loading
 // uses the current schema, and current checkpoints reject it below.
 const historicalDefinition = schema("config/v2/agent.schema.json");

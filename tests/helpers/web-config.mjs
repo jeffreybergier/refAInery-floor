@@ -1,4 +1,5 @@
 import { mkdir, writeFile } from 'node:fs/promises';
+import { writeGuidance } from './guidance.mjs';
 import { join } from 'node:path';
 import { stringify } from 'yaml';
 
@@ -11,6 +12,7 @@ export async function webConfig(root) {
     ['reader', 'Reader', ['get_goal']],
     ['finisher', 'Finisher', ['update_goal']],
   ];
+  await writeGuidance(root);
   await writeFile(join(root, 'agents.json'), JSON.stringify({ schemaVersion: 3,
     rootAgent: 'orchestrator', agents: definitions.map(([id]) => id) }));
   for (const [id, name, availableTools] of definitions) {

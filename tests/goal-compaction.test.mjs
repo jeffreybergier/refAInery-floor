@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { writeGuidance } from './helpers/guidance.mjs';
 import { stringify } from 'yaml';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
@@ -22,6 +23,7 @@ async function setup(t, summaryStop) {
   t.after(() => rm(dir, { recursive: true, force: true }));
   const config = join(dir, 'config'), storage = join(dir, 'storage');
   await mkdir(join(config, 'agents'), { recursive: true }); await mkdir(storage);
+  await writeGuidance(config);
   await writeFile(join(config, 'agents.json'), JSON.stringify({ schemaVersion: 3, rootAgent: 'root', agents: ['root'] }));
   await writeFile(join(config, 'agents/root.yaml'), stringify({ schemaVersion: 3, id: 'root', name: 'Root',
     extends: 'builtin:agent', availableTools: ['get_goal', 'update_goal'],

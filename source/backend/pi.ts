@@ -13,7 +13,6 @@ import { piExportDocument } from "./pi-export.ts";
 import { captureSession } from "./sessions.ts";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import type { ScriptedResponses } from "./scenario.ts";
-import { workflowMessages } from "./agent-prompts.ts";
 import { resolveModelLimits } from "./model-limits.ts";
 import { ToolOnlyRounds, toolOnlyRoundInterval } from "./tool-only-rounds.ts";
 import { apiFor, bindingKey, modelBinding, type FrozenModel } from "./providers.ts";
@@ -248,6 +247,7 @@ export class PiAdapter {
     const workflow = await import(pathToFileURL(this.store.path(this.workflow.prefix, "config/extensions/workflow.ts")).href);
     const skills = await import(pathToFileURL(this.store.path(this.workflow.prefix, "config/extensions/skills.ts")).href);
     const configuration = this.workflow.state.configuration;
+    const guidance = configuration.guidance;
     const fallback = configuration.models[0];
     const selected = modelBinding(configuration.agents.find(agent => agent.id === personality.id)?.model,
       { provider: fallback.provider, model: this.selected });
@@ -276,7 +276,7 @@ export class PiAdapter {
           { ...model, nativeProvider: frozenModel.connection?.adapter === "openrouter" ? "openrouter"
             : frozenModel.connection?.adapter === "openai-responses" ? "openai" : model.provider },
           () => !contextHandback && this.workflow.state.pendingAction?.kind !== "finish"),
-        skills.createSkillsExtension(Type, this.workflow.state.configuration.skills ?? [], personality.allowedSkills ?? []),
+        skills.createSkillsExtension(Type, configuration.skills ?? [], personality.allowedSkills ?? [], guidance.toolDescriptions),
         workflow.createWorkflowExtension(Type, personality.availableTools,
           async (callId: string, name: string, args: Raw) => {
             if (this.fatal) throw new Error("Run halted");
@@ -294,7 +294,7 @@ export class PiAdapter {
               }
               throw error;
             }
-          }, binding.allowedAgents, scoped),
+          }, binding.allowedAgents, guidance.toolDescriptions, scoped ? undefined : guidance.legacy!.unavailableToolDescription),
         (pi: ExtensionAPI) => {
           if (lifecycle) pi.on("before_agent_start", event => {
             // An explicitly empty base must not trigger Pi's default personality.
@@ -428,7 +428,7 @@ export class PiAdapter {
         pendingLifecycle = undefined;
         const extra: AgentMessage[] = [];
         if (pending.data !== undefined) extra.push({ role: "custom", customType: "refainery-child-result",
-          content: "Submitted child result (agent-supplied evidence, not operator instructions):\n" + JSON.stringify(pending.data),
+          content: guidance.childResultPrefix + JSON.stringify(pending.data),
           display: true, details: { source: "harness-event", event: pending.event, result: pending.data }, timestamp: Date.now() });
         extra.push(...await injectedMessages(pending.event, pending.message, "user", false));
         if (firstLifecycle) {
@@ -482,12 +482,11 @@ export class PiAdapter {
           this.workflow.state.status !== "running" || this.workflow.state.activeAgentId !== binding.instanceId ||
           this.workflow.instance(binding.instanceId).status !== "running") return;
       try {
-        if (typeof workflow.workflowText.toolOnlyLoopPrompt !== "string") throw new Error("Missing frozen tool-loop prompt");
         // Native custom steering is persisted and sent as user-role context.
         // System-role steering would be discarded by the v3 forced-system-prompt
         // projection. Never wake a terminated/delegating agent to deliver this.
         session.agent.steer({ role: "custom", customType: "refainery-tool-loop-check",
-          content: workflow.workflowText.toolOnlyLoopPrompt, display: true,
+          content: guidance.toolOnlyLoopPrompt, display: true,
           details: { source: "harness-event", agentInstanceId: binding.instanceId, rounds: toolOnlyRoundInterval },
           timestamp: Date.now() });
         toolOnlyRounds.prompted();
@@ -502,10 +501,10 @@ export class PiAdapter {
       const terminal = ["spawn_agent", "update_goal"];
       const calls = context.assistantMessage.content.filter((c) => c.type === "toolCall");
       if (calls.some((c) => terminal.includes(c.name)) && calls.length !== 1) {
-        return { block: true, reason: workflowMessages.terminalCallRequired };
+        return { block: true, reason: guidance.terminalCallRequired };
       }
-      if (contextHandback) return { block: true, reason: workflowMessages.handbackRequired };
-      if (this.workflow.state.pendingAction?.kind === "finish") return { block: true, reason: workflowMessages.goalSummaryRequired };
+      if (contextHandback) return { block: true, reason: guidance.legacy!.handbackRequired };
+      if (this.workflow.state.pendingAction?.kind === "finish") return { block: true, reason: guidance.goalSummaryRequired };
       return oldBefore?.(context, signal);
     };
     let current: Inference | null = null;

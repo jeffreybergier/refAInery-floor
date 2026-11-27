@@ -6,6 +6,7 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import { safeRead } from "./storage.ts";
 import { loadSkills } from "./skills.ts";
 import { parseAgentYAML } from "./agent-yaml.ts";
+import { loadAgentGuidance, type AgentGuidance } from "./agent-guidance.ts";
 import { emptyPrompts, lifecycleNames, validateLifecycleTools, type LifecyclePrompts } from "./lifecycle-tools.ts";
 
 import type { ModelBinding } from "./providers.ts";
@@ -30,6 +31,7 @@ export interface AgentConfiguration {
   schemaVersion: 2 | 3; rootAgent: string; agents: AgentDefinition[];
   runtime: { schemaVersion: 1; maxInferenceCalls: number; promptTimeoutMs: number };
   skills: Awaited<ReturnType<typeof loadSkills>>;
+  guidance: AgentGuidance;
   extensions: { name: string; code: string; sha256: string }[];
   sdkVersion: string; toolCatalogVersion: string;
 }
@@ -121,9 +123,7 @@ async function load(root: string): Promise<AgentConfiguration> {
   const validateAgent = await compile("agent");
   const resolve = inheritedResolver(root, validateAgent);
   const skills = await loadSkills(root);
-  // Preserve v2 catalog guidance as JSON data, not executable role defaults.
-  const shared = version === 2 ? JSON.parse(await readFile(
-    new URL("../../config/catalog-v2.json", import.meta.url), "utf8")).instructions : "";
+  const guidance = await loadAgentGuidance(root, version === 2);
   const agents: AgentDefinition[] = [];
   for (const id of manifest.agents) {
     let agent: AgentDefinition;
@@ -136,7 +136,7 @@ async function load(root: string): Promise<AgentConfiguration> {
       if (!validateAgent(value) || value.id !== id) throw new Error(`Invalid agent: ${id}`);
       agent = { ...value, availableTools: [...new Set([...value.availableTools, "skill_list", "skill_read"])],
         allowedAgents: value.allowedAgents ?? [], allowedSkills: value.allowedSkills ?? [],
-        instructions: [value.instructions, shared].join("\n\n"),
+        instructions: [value.instructions, guidance.legacy!.instructions].join("\n\n"),
         prompts: { firstPrompt: "", firstReply: "", finalAnswer: "", childReview: "", ...value.prompts } };
     }
     if (agent.availableTools.some(tool => !agentTools.includes(tool)) ||
@@ -169,6 +169,6 @@ async function load(root: string): Promise<AgentConfiguration> {
     const code = await readFile(new URL(`../extensions/${name}.ts`, import.meta.url), "utf8");
     extensions.push({ name, code, sha256: hash(code) });
   }
-  return { schemaVersion: version, rootAgent: manifest.rootAgent, agents, runtime, skills,
+  return { schemaVersion: version, rootAgent: manifest.rootAgent, agents, runtime, skills, guidance,
     extensions, sdkVersion: "1.5.0", toolCatalogVersion: version === 3 ? "refainery-tools-v14" : "refainery-tools-v11" };
 }

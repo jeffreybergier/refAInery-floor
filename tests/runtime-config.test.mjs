@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadAgentConfiguration as loadConfiguration } from '../source/backend/agent-config.ts';
 import { writeCatalog } from './helpers/catalog.mjs';
+import { fixtureGuidance, writeGuidance } from './helpers/guidance.mjs';
 
 async function root(t) {
   const path = await mkdtemp(join(tmpdir(), 'refainery-runtime-'));
@@ -12,6 +13,21 @@ async function root(t) {
   await writeCatalog(path);
   return path;
 }
+
+test('guidance is required, validated, and preserves authored whitespace', async t => {
+  const path = await root(t);
+  await rm(join(path, 'guidance.json'));
+  await assert.rejects(loadConfiguration(path), /guidance\.json/);
+  const { legacy, ...current } = fixtureGuidance;
+  await writeGuidance(path, current);
+  await assert.rejects(loadConfiguration(path), /guidance\.json.*legacy/);
+  await writeGuidance(path, { ...fixtureGuidance, toolDescriptions: { ...fixtureGuidance.toolDescriptions, get_goal: ' ' } });
+  await assert.rejects(loadConfiguration(path), /guidance\.json.*toolDescriptions\/get_goal/);
+  await writeGuidance(path, { ...fixtureGuidance, misspelled: 'Unexpected text' });
+  await assert.rejects(loadConfiguration(path), /guidance\.json.*additional properties/);
+  await writeGuidance(path, { ...fixtureGuidance, childResultPrefix: '  Custom prefix:\n' });
+  assert.equal((await loadConfiguration(path)).guidance.childResultPrefix, '  Custom prefix:\n');
+});
 
 test('absent runtime configuration defaults to unlimited', async t => {
   assert.deepEqual((await loadConfiguration(await root(t))).runtime,

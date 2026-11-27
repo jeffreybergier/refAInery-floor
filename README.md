@@ -343,10 +343,9 @@ start a new session, or add a hard round limit. Compaction and child delegation
 preserve the per-instance count. A threshold reached on `spawn_agent` waits for
 the parent's resumption; successful goal submission never triggers another turn.
 
-Edit **`workflowText.toolOnlyLoopPrompt` in `source/extensions/workflow.ts`** to author the
-message. The checked-in authored text is the source of truth; tests do not require
-a placeholder or replace it. Like other workflow extension source, the text
-is frozen for each new run, so editing it does not change an existing run. The
+Edit **`toolOnlyLoopPrompt` in the config repository's `guidance.json`** to author
+this message. The text is frozen in each run's `config/frozen.json`, so editing
+it does not change an existing run. The
 injected prompt is retained as a native `refainery-tool-loop-check` custom message
 and displayed as a **Tool-only Loop Check** card. It reaches the provider as
 user-role context, not as model output or a replacement system prompt.
@@ -494,9 +493,11 @@ schema is also v3. Operator configuration should receive best-effort migration
 instead. Separate legacy execution/inspection APIs are outside this viewer
 cleanup; v1 personality configuration and two-role execution are retired. Boot and intake
 require an `agents.json` catalog; missing catalogs never fall back to implicit
-roles. Both v2 and v3 JSON catalogs use the same generic runtime. V2 shared
-guidance lives in `config/catalog-v2.json`; v3 guidance comes solely from its
-resolved definitions. Generic prompt assembly lives in
+roles. Both v2 and v3 catalogs require a sibling `guidance.json` in the config
+repository. It owns shared workflow/skill tool descriptions and harness messages;
+v2 also requires the `legacy` section for its position and continuation prompts.
+V3 role instructions and lifecycle prompts still come from the resolved agent
+YAML, independently of the shared guidance. Generic prompt assembly lives in
 `source/backend/agent-prompts.ts`, not a second set of TypeScript agent configs.
 The existing [supervised milestone](docs/supervised-milestone.md) and
 [storage v2](schemas/storage/v2/README.md) documents describe that older protocol.

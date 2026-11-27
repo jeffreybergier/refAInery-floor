@@ -59,14 +59,14 @@ unverified; the deterministic first milestone deliberately avoids web calls.
 
 ## Workflow tools
 
-`workflow.ts` exports `createWorkflowExtension(Type, availableTools, host, allowedAgents, scopedGoals = true)`.
-The backend injects TypeBox from its pinned Pi SDK and a caller-bound persistence
-callback. This avoids runtime module resolution from the separate config repo.
+`workflow.ts` exports `createWorkflowExtension(Type, availableTools, host, allowedAgents, descriptions, legacyDescription?)`.
+The backend injects TypeBox, a caller-bound persistence callback, and the tool
+wording from the run's frozen configuration. The separate config repo provides
+text as data in `guidance.json`, not executable extensions.
 
-`workflowText` also contains the user-authored **`toolOnlyLoopPrompt`**, initially
-`"TODO:"`, alongside the tool descriptions. The adapter reads it from the run's
-frozen extension copy and steers it into the same conversation after 20
-consecutive completed tool-only rounds.
+The adapter also reads **`toolOnlyLoopPrompt`** from the run's frozen configuration
+and steers it into the same conversation after 20 consecutive completed tool-only
+rounds.
 Any non-whitespace answer text resets the per-instance streak; thinking, tool
 results and harness messages do not. Compaction/delegation preserve it, and a
 suspended parent receives a due prompt only when resumed. Completed assignments
@@ -123,8 +123,9 @@ transport passes an empty web allowlist and never exercises paid web services.
 
 ## Skill tools
 
-`skills.ts` exports `createSkillsExtension(Type, skills, allowedSkills)` and is
-frozen alongside the other extension sources. Each session binds the calling
+`skills.ts` exports `createSkillsExtension(Type, skills, allowedSkills, descriptions)`
+and is frozen alongside the other extension sources. Skill tool descriptions
+come from the run's frozen configuration. Each session binds the calling
 personality's allowed filenames to copies of the run's saved skill contents.
 `skill_list` returns only allowed metadata; `skill_read` returns the exact file
 including frontmatter and rejects any filename outside that allowlist. Read

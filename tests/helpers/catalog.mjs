@@ -3,11 +3,12 @@ import { join } from 'node:path';
 import { loadAgentConfiguration } from '../../source/backend/agent-config.ts';
 import { AgentWorkflow } from '../../source/backend/agent-workflow.ts';
 import { enqueue } from '../../source/backend/workflow.ts';
-import { agentProtocol } from '../../source/backend/agent-prompts.ts';
+import { writeGuidance } from './guidance.mjs';
 
 /** Explicit JSON catalog fixtures, never implicit two-role runtime defaults. */
 export async function writeCatalog(root) {
   await mkdir(join(root, 'agents'), { recursive: true });
+  await writeGuidance(root);
   await writeFile(join(root, 'agents.json'), JSON.stringify({
     schemaVersion: 2, rootAgent: 'orchestrator', agents: ['orchestrator', 'worker'],
   }));
@@ -51,7 +52,7 @@ export async function boundAgent(adapter, flow, definition, root = true, prompts
   const id = flow.state.activeAgentId;
   const agent = await adapter.create(definition, id, {
     instanceId: id, root, allowedAgents: definition.allowedAgents,
-    prompts: { ...prompts, contextHandback: agentProtocol.contextHandback },
+    prompts: { ...prompts, contextHandback: flow.state.configuration.guidance.legacy.contextHandback },
     action: (sessionId, callId, name, args) => flow.action(id, sessionId, callId, name, args),
     yielded: () => !!flow.state.pendingAction,
   });

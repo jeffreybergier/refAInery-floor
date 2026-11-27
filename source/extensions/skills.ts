@@ -13,6 +13,7 @@ export interface Skill {
  */
 export function createSkillsExtension(
   Type: typeof SchemaType, skills: readonly Skill[], allowedSkills: readonly string[],
+  descriptions: Partial<Record<"skill_list" | "skill_read", string>>,
 ): (pi: ExtensionAPI) => void {
   const allowed = new Map(allowedSkills.map(filename => {
     const skill = skills.find(skill => skill.filename === filename);
@@ -22,7 +23,7 @@ export function createSkillsExtension(
   return pi => {
     pi.registerTool({
       name: "skill_list", label: "skill_list",
-      description: "View the titles and short description of the skills available to you.",
+      description: descriptions.skill_list ?? "",
       parameters: Type.Object({}, { additionalProperties: false }),
       async execute() {
         const entries = [...allowed.values()].map(({ filename, title, description }) => ({ filename, title, description }));
@@ -31,7 +32,7 @@ export function createSkillsExtension(
     });
     pi.registerTool({
       name: "skill_read", label: "skill_read",
-      description: "Read the full text of a skill you identified by calling skill_list.",
+      description: descriptions.skill_read ?? "",
       parameters: Type.Object({ filename: Type.String({ minLength: 1, maxLength: 128 }) }, { additionalProperties: false }),
       async execute(_callId, { filename }) {
         const skill = allowed.get(filename);

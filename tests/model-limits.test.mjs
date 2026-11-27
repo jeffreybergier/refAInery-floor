@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { testConfiguration, testWorkflow, boundAgent } from './helpers/catalog.mjs';
-import { agentProtocol } from '../source/backend/agent-prompts.ts';
+import { fixtureGuidance } from './helpers/guidance.mjs';
 import { PiAdapter } from '../source/backend/pi.ts';
 import { Store } from '../source/backend/storage.ts';
 import { loadRun } from '../source/backend/workflow.ts';
@@ -149,12 +149,12 @@ for (const initialStop of ['tool_calls']) {
     const entries = agent.session.sessionManager.getEntries();
     assert.equal(entries.filter(e => e.type === 'custom' && e.customType === 'refainery-context-handback').length, 1);
     assert.equal(entries.filter(e => e.type === 'message' && e.message.role === 'system'
-      && e.message.content === agentProtocol.contextHandback).length, 1);
+      && e.message.content === fixtureGuidance.legacy.contextHandback).length, 1);
     assert.equal(entries.some(e => ['compaction', 'context_edit'].includes(e.type)), false);
     const reloaded = await loadRun(store, flow.state.runId);
     const publication = reloaded.sessions.find(s => s.sessionId === agent.sessionId);
     const native = await readSession(store, flow.prefix, publication);
-    assert(native.entries.some(e => e.type === 'message' && e.message.content === agentProtocol.contextHandback));
+    assert(native.entries.some(e => e.type === 'message' && e.message.content === fixtureGuidance.legacy.contextHandback));
   });
 }
 
@@ -261,7 +261,7 @@ test('orchestrator threshold produces one tool-free handover without changing th
   assert.equal(flow.state.pendingAction, null);
   const entries = agent.session.sessionManager.getEntries();
   assert.equal(entries.filter(e => e.customType === 'refainery-context-handback').length, 1);
-  assert(entries.some(e => e.message?.content === agentProtocol.contextHandback));
+  assert(entries.some(e => e.message?.content === fixtureGuidance.legacy.contextHandback));
   assert.equal(entries.some(e => ['compaction', 'context_edit'].includes(e.type)), false);
 });
 

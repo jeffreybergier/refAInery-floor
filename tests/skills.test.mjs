@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { writeGuidance } from './helpers/guidance.mjs';
 import { stringify } from 'yaml';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises';
@@ -25,6 +26,7 @@ async function setup(t) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-skills-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, 'agents'));
+  await writeGuidance(root);
   await writeFile(join(root, 'agents.json'), JSON.stringify({ schemaVersion: 3,
     rootAgent: 'orchestrator', agents: ['orchestrator', 'worker'] }));
   for (const id of ['orchestrator', 'worker']) await save(root, id, definition(id));
@@ -34,7 +36,7 @@ async function setup(t) {
 }
 function tools(config, agent) {
   const registered = {};
-  createSkillsExtension(Type, config.skills, agent.allowedSkills)({ registerTool: tool => { registered[tool.name] = tool; } });
+  createSkillsExtension(Type, config.skills, agent.allowedSkills, config.guidance.toolDescriptions)({ registerTool: tool => { registered[tool.name] = tool; } });
   return registered;
 }
 const call = (tool, args = {}) => tool.execute('test', args);

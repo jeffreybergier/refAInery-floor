@@ -321,8 +321,8 @@ test('SDK integration explicitly registers workflow tools without ambient defaul
       assistantMessage: { content: [toolCall, { type: 'toolCall', id: 'goal', name: 'get_goal', arguments: {} }] },
     });
     assert.equal(blocked.block, true);
-    const { workflowMessages } = await import('../source/backend/agent-prompts.ts');
-    assert.equal(blocked.reason, workflowMessages.terminalCallRequired);
+    const { fixtureGuidance } = await import('./helpers/guidance.mjs');
+    assert.equal(blocked.reason, fixtureGuidance.terminalCallRequired);
   }
   adapter.fatal = true; // Zero now means unlimited; halt explicitly to stay offline.
   await assert.rejects(agent.session.agent.streamFunction(agent.session.model,{messages:[]}),/Run halted/);
