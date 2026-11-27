@@ -73,6 +73,24 @@ test('production server wires registry publication without starting agent execut
   assert.match(result.stdout, /no automatic dispatch/);
 });
 
+test('the UI defaults to a loopback-published port and can opt into a network bind', async () => {
+  const compose = await readFile('compose.yaml', 'utf8');
+  const lines = compose.split(/\r?\n/);
+  const start = lines.findIndex(line => line.trim() === 'ports:');
+  assert.notEqual(start, -1, 'the service must publish its viewer port');
+  const published = [];
+  for (const line of lines.slice(start + 1)) {
+    if (!/^\s{6,}- /.test(line)) break;
+    published.push(line.trim().slice(2));
+  }
+  assert.equal(published.length, 1, 'exactly one published viewer port');
+  assert.equal(published[0], '${REFAINERY_BIND:-127.0.0.1}:${REFAINERY_PORT:-8000}:8080');
+  // The launcher changes the host binding, not the internal listen address.
+  assert.match(await readFile('refinery.py', 'utf8'), /REFAINERY_PORT=str\(getattr\(args, "port", 8000\)\)/);
+  // Inside the network namespace the listener must accept published traffic.
+  assert.match(await readFile('source/main.ts', 'utf8'), /server\.listen\(8080, "0\.0\.0\.0"/);
+});
+
 test('destructive interactive scripts are gone and checks use temporary storage', async () => {
   await assert.rejects(access('source/reset-test.ts'), { code: 'ENOENT' });
   await assert.rejects(access('tests/seed-timeline.mjs'), { code: 'ENOENT' });

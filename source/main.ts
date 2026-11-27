@@ -26,6 +26,10 @@ async function main() {
     server.close();
     void Promise.all([dispatcher.stop(), registry?.stop()]);
   });
+  // Published container ports reach this network namespace's own interface, not
+  // its loopback, so a loopback-only listener would satisfy the Compose
+  // healthcheck while staying unreachable from the host. The host boundary is
+  // compose.yaml, which republishes this port on the selected host address.
   server.listen(8080, "0.0.0.0", () => {
     console.log(`refAInery ${mode}: saved workflow on port 8080 (no automatic dispatch)`);
   });
