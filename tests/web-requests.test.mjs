@@ -110,10 +110,20 @@ test('root chooser exposes only eligible identities and revalidates current perm
   assert.equal((await post({ prompt: 'Invalid config', rootAgent: 'alternate' })).status, 503);
   assert.equal(calls, 0);
 });
-test('viewer mode cannot submit; busy and preflight failures remain explicit', async t => {
+// @relation(RF-SWT-APP-001, scope=line, role=Test)
+test('RF-SWT-APP-001: disabled submission returns 503 without dispatching', async t => {
+  let calls = 0;
+  const disabled = await setup(t, { enabled: () => false, busy: () => false,
+    submit: async () => { calls++; return { requestId: 'unexpected', runId: 'unexpected' }; } });
+  assert.equal((await disabled.post({ prompt: 'No execution' })).status, 503);
+  assert.equal(calls, 0);
+});
+test('viewer without a dispatcher cannot submit', async t => {
   const viewer = await setup(t);
   assert.equal((await viewer.post({ prompt: 'No execution' })).status, 503);
   assert.equal((await (await fetch(viewer.origin + '/api/requests')).json()).enabled, false);
+});
+test('busy submissions return an explicit conflict', async t => {
   const busy = await setup(t, { enabled: () => true, busy: () => true,
     submit: async () => { throw new SubmissionError(409, 'Already running'); } });
   const response = await busy.post({ prompt: 'No duplicate' });
