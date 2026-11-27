@@ -1,0 +1,38 @@
+name: Requirements traceability
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  traceability:
+    name: Reverse traceability
+    if: vars.REFAINERY_SPEC_REPOSITORY != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Fetch the public specification default branch
+        env:
+          SPEC_REPOSITORY: ${{ vars.REFAINERY_SPEC_REPOSITORY }}
+        run: git clone --depth 1 "https://github.com/${SPEC_REPOSITORY}.git" ../refAInery-spec
+      - name: Check traceability for the FLOOR pull request
+        working-directory: ../refAInery-spec
+        env:
+          CONTAINER_ENGINE: docker
+        run: |
+          docker build -f Containerfile -t refainery-spec:pilot .
+          ./check --component FLOOR --checkout "FLOOR=$GITHUB_WORKSPACE"
+      - name: Show coverage on the check run
+        working-directory: ../refAInery-spec
+        run: python3 summarize_coverage.py out/coverage.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: trace-coverage
+          path: ../refAInery-spec/out/coverage.json
+          if-no-files-found: error
