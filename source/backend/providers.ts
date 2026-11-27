@@ -166,12 +166,6 @@ export class ProviderCatalogs {
     const resolved = structuredClone(agents);
     for (const agent of resolved) {
       agent.model = modelBinding(agent.model, this.config.defaultModel);
-      const model = models.find(m => m.provider === (agent.model as ModelBinding).provider && m.modelId === (agent.model as ModelBinding).model)!;
-      if (agent.availableTools.some(t => ["web_search", "web_fetch"].includes(t)) &&
-          model.connection!.adapter !== "openrouter" &&
-          !(model.connection!.adapter === "openai-responses" && !agent.availableTools.includes("web_fetch"))) {
-        throw new Error(`Provider lacks requested native web capability for agent ${agent.id}`);
-      }
     }
     return { agents: resolved, models };
   }

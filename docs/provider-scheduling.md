@@ -79,9 +79,8 @@ uses Pi's OpenAI Completions transport with OpenRouter capability handling; the
 other protocols are not translated into OpenAI requests. Static offerings need
 verified `tools: true`, a positive `contextWindow`, optional actual
 `maxOutputTokens`, reasoning/input capabilities, and nullable pricing. Anthropic
-Messages requires explicit output capacity. Native web capabilities are checked:
-OpenRouter supports the existing web tools, OpenAI Responses supports the
-existing search integration, and unsupported bindings fail preflight.
+Messages requires explicit output capacity. Host tools such as `pw` do not
+depend on provider-specific web tool support.
 
 Pi 1.5's Google Generative AI adapter does not support a scoped custom fetch.
 Google therefore requires `auth.type: api-key`; `none` and custom-header Google

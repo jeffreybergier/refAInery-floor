@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import addFormatsModule from "ajv-formats";
-import { agentTools } from "./agent-config.ts";
+import { agentTools, retiredWebTools } from "./agent-config.ts";
 import type { AgentCheckpoint } from "./agent-workflow.ts";
 
 const ajv = new Ajv2020({ strict: true });
@@ -75,9 +75,9 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
   const hasHostTools = state.configuration.hostTools !== undefined;
   if ((!scoped && hasHostTools) ||
       state.configuration.extensions.filter(ext => ext.name === "host-tools").length !== Number(hasHostTools) ||
-      Object.keys(hostTools).some(tool => agentTools.includes(tool)) ||
+      Object.keys(hostTools).some(tool => agentTools.includes(tool) || retiredWebTools.includes(tool)) ||
       (inherited && definitions.some(agent => agent.availableTools.some(tool => !agentTools.includes(tool) &&
-        !(scoped ? Object.hasOwn(hostTools, tool) : formerGetters.includes(tool)))))) {
+        !retiredWebTools.includes(tool) && !(scoped ? Object.hasOwn(hostTools, tool) : formerGetters.includes(tool)))))) {
     throw new Error("Invalid tools in frozen agent catalog");
   }
   if (scoped && definitions.some(agent =>

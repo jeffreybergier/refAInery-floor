@@ -10,8 +10,6 @@ availableTools:
   - bash
   - skill_list
   - skill_read
-  - web_search
-  - web_fetch
 instructions: |-
   You are a subagent that is being orchestrated as part of a larger assembly line
   in an AI factory called refAInery. You have been given a GOAL and your job is to

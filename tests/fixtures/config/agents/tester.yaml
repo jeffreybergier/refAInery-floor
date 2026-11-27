@@ -10,8 +10,6 @@ availableTools:
   - write
   - edit
   - bash
-  - web_search
-  - web_fetch
   - skill_list
   - skill_read
 allowedAgents: []

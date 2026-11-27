@@ -27,7 +27,8 @@ export interface InheritedAgentDefinition extends AgentFields {
 }
 export type AgentDefinition = LegacyAgentDefinition | InheritedAgentDefinition;
 export const agentTools = ["get_goal", "update_goal", "spawn_agent", "agent_type_list",
-  "read", "write", "edit", "bash", "skill_list", "skill_read", "web_search", "web_fetch"];
+  "read", "write", "edit", "bash", "skill_list", "skill_read"];
+export const retiredWebTools = ["web_search", "web_fetch"];
 export interface AgentConfiguration {
   schemaVersion: 2 | 3; rootAgent: string; agents: AgentDefinition[];
   runtime: { schemaVersion: 1; maxInferenceCalls: number; promptTimeoutMs: number };
@@ -135,7 +136,7 @@ async function load(root: string): Promise<AgentConfiguration> {
     if (exists) {
       const validate = await compile("host-tools");
       const value = JSON.parse(await safeRead(root, "tools.json"));
-      if (!validate(value) || Object.keys(value).some(name => agentTools.includes(name))) {
+      if (!validate(value) || Object.keys(value).some(name => agentTools.includes(name) || retiredWebTools.includes(name))) {
         throw new Error("Invalid tools.json: expected host tool descriptions with non-reserved names");
       }
       hostTools = value;
@@ -156,6 +157,9 @@ async function load(root: string): Promise<AgentConfiguration> {
         instructions: [value.instructions, guidance.legacy!.instructions].join("\n\n"),
         prompts: { firstPrompt: "", firstReply: "", finalAnswer: "", childReview: "", ...value.prompts } };
     }
+    // Older catalogs still load after retirement; only the host pw tool can
+    // browse in new runs. Keep old grants readable in frozen run histories.
+    agent.availableTools = agent.availableTools.filter(tool => !retiredWebTools.includes(tool));
     const unknown = agent.availableTools.find(tool => !agentTools.includes(tool) && !Object.hasOwn(hostTools ?? {}, tool));
     if (unknown) throw new Error(`Invalid agent ${id}: undeclared tool ${unknown}`);
     if (agent.allowedAgents.some(child => !manifest.agents.includes(child)) ||
@@ -183,7 +187,7 @@ async function load(root: string): Promise<AgentConfiguration> {
     runtime = { ...value, promptTimeoutMs: value.promptTimeoutMs ?? 0 };
   }
   const extensions = [];
-  for (const name of ["workflow", "web-search", "skills", ...(hostTools ? ["host-tools"] : [])]) {
+  for (const name of ["workflow", "skills", ...(hostTools ? ["host-tools"] : [])]) {
     const code = await readFile(new URL(`../extensions/${name}.ts`, import.meta.url), "utf8");
     extensions.push({ name, code, sha256: hash(code) });
   }

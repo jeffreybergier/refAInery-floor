@@ -78,14 +78,14 @@ test('catalog freezes provider/model pairs, explicit limits and nullable pricing
   const validated = validateProviders(value);
   const catalogs = new ProviderCatalogs(validated, new Store(root), undefined, () => { throw new Error('Static metadata must not fetch'); });
   await catalogs.start();
-  const agents = [{ id: 'root', availableTools: [] }, { id: 'specialist', availableTools: [], model: { provider: 'two', model: 'model' } }];
+  const agents = [{ id: 'root', availableTools: ['pw'] }, { id: 'specialist', availableTools: [], model: { provider: 'two', model: 'model' } }];
   const frozen = catalogs.resolve(agents);
   assert.equal(frozen.models.length, 2); assert.equal(frozen.models[0].pricing, null); assert.equal(frozen.models[0].tools, true);
   assert.equal(frozen.models[1].pricing.input, 2); assert.equal(frozen.models[1].maxOutputTokens, 8192);
   assert.equal(frozen.agents[0].model.provider, 'one'); assert.equal(agents[0].model, undefined);
   value.providers[1].models[0].pricing.input = 100;
   assert.equal(frozen.models[1].pricing.input, 2);
-  assert.throws(() => catalogs.resolve([{ ...agents[0], availableTools: ['web_search'] }]), /native web capability/);
+  assert.deepEqual(frozen.agents[0].availableTools, ['pw']);
   assert.throws(() => catalogs.resolve([{ ...agents[0], model: { provider: 'missing', model: 'model' } }]), /Unknown configured provider/);
   validated.providers[0].models[0].tools = false;
   assert.throws(() => catalogs.resolve(agents), /verified tool support/);

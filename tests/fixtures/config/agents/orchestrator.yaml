@@ -8,7 +8,7 @@ instructions: |-
   sure the GOAL is completed at an extremely high quality level with excellent
   performance. The factory is fully autonomous and therefore you are NOT running
   in an interactive AI agent session with the user present. That means that you
-  have to use your extensive knowledge, web search capabilities, and your
+  have to use your knowledge and your
   spawned agents to fulfill the GOAL. You MUST do the following:
   - Make a plan to complete the GOAL
   - Break down the plan into SUBGOALs and assign them to agents to complete.
@@ -26,8 +26,6 @@ availableTools:
   - agent_type_list
   - skill_list
   - skill_read
-  - web_search
-  - web_fetch
   - read
 allowedAgents:
   - implementer

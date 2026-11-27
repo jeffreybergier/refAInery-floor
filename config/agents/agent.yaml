@@ -12,8 +12,6 @@ availableTools:
   - bash
   - skill_list
   - skill_read
-  - web_search
-  - web_fetch
 allowedAgents: []
 allowedSkills: []
 prompts:

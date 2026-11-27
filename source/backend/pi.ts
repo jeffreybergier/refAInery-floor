@@ -243,7 +243,6 @@ export class PiAdapter {
     manager.setSessionFile(sessionFile);
     const sessionId = manager.getSessionId();
     const path = relative(runRoot, manager.getSessionFile()!);
-    const web = await import(pathToFileURL(this.store.path(this.workflow.prefix, "config/extensions/web-search.ts")).href);
     const workflow = await import(pathToFileURL(this.store.path(this.workflow.prefix, "config/extensions/workflow.ts")).href);
     const skills = await import(pathToFileURL(this.store.path(this.workflow.prefix, "config/extensions/skills.ts")).href);
     const configuration = this.workflow.state.configuration;
@@ -273,11 +272,6 @@ export class PiAdapter {
       noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
       systemPrompt: personality.instructions,
       extensionFactories: [
-        // Faux has no provider-native web transport and must never contact live services.
-        web.createWebSearchExtension(this.scripted ? [] : personality.availableTools,
-          { ...model, nativeProvider: frozenModel.connection?.adapter === "openrouter" ? "openrouter"
-            : frozenModel.connection?.adapter === "openai-responses" ? "openai" : model.provider },
-          () => !contextHandback && this.workflow.state.pendingAction?.kind !== "finish"),
         skills.createSkillsExtension(Type, configuration.skills ?? [], personality.allowedSkills ?? [], guidance.toolDescriptions),
         ...(hostTools ? [hostTools.createHostToolsExtension(Type, configuration.hostTools, personality.availableTools,
           !this.scripted && process.env.REFAINERY_MODE === "prod" ? "/run/refainery-host-tools/bridge.sock" : undefined)] : []),
@@ -356,9 +350,9 @@ export class PiAdapter {
     });
     await resourceLoader.reload();
     if (resourceLoader.getExtensions().errors.length) throw new Error("Extension loading failed");
-    const expected = personality.availableTools.filter((id) => !["web_search", "web_fetch"].includes(id)).sort();
+    const expected = [...personality.availableTools].sort();
     // Pi owns local file/shell execution, cancellation, image reads, and output
-    // handling. Application extensions add workflow/skills, not replacement tools.
+    // handling. Application extensions add workflow, skills, and opt-in host tools.
     const { session } = await createAgentSession({ cwd: this.workspace, agentDir, model,
       modelRuntime: this.runtime, sessionManager: manager, settingsManager, resourceLoader,
       thinkingLevel: "off", tools: expected });

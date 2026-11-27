@@ -29,16 +29,20 @@ test('v3 config declares only descriptions and grants host tools by name', async
   t.after(() => rm(root, { recursive: true, force: true }));
   await cp(new URL('./fixtures/config', import.meta.url), root, { recursive: true });
   await writeFile(join(root, 'agents.json'), JSON.stringify({ schemaVersion: 3, rootAgent: 'host', agents: ['host'] }));
-  await writeFile(join(root, 'agents/host.yaml'), 'schemaVersion: 3\nid: host\nname: Host\nextends: builtin:agent\navailableTools: [echo]\n');
+  await writeFile(join(root, 'agents/host.yaml'), 'schemaVersion: 3\nid: host\nname: Host\nextends: builtin:agent\navailableTools: [echo, web_search, web_fetch]\n');
   await assert.rejects(loadAgentConfiguration(root), /undeclared tool echo/);
   const path = join(root, 'tools.json');
   await writeFile(path, JSON.stringify(tools));
   const config = await loadAgentConfiguration(root);
   assert.deepEqual(config.hostTools, tools);
   assert.deepEqual(config.agents[0].availableTools, ['echo']);
-  assert.ok(config.extensions.some(extension => extension.name === 'host-tools'));
+  assert.deepEqual(config.extensions.map(extension => extension.name), ['workflow', 'skills', 'host-tools']);
   const flow = await testWorkflow(new Store(root), config, 'Check a host tool');
   validateAgentCheckpoint(flow.state);
+  const old = structuredClone(flow.state);
+  old.configuration.agents[0].availableTools.push('web_search', 'web_fetch');
+  old.configuration.extensions.push({ ...old.configuration.extensions[0], name: 'web-search' });
+  validateAgentCheckpoint(old); // Historical grants and frozen source remain readable.
   const workspace = join(root, 'workspace'); await mkdir(workspace);
   const registry = { current: { models: [{ id: 'test', context_length: 250000, supported_parameters: ['tools'] }] },
     reference: () => ({ registrySnapshotId: null, registryFreshness: 'fresh' }) };
@@ -60,7 +64,7 @@ test('v3 config declares only descriptions and grants host tools by name', async
   const result = agent.session.messages.find(message => message.role === 'toolResult');
   assert.equal(result.isError, true);
   assert.match(result.content[0].text, /bridge unavailable in this run/);
-  for (const invalid of [{ bash: tools.echo }, { echo: { ...tools.echo, executable: '/bin/echo' } }]) {
+  for (const invalid of [{ bash: tools.echo }, { web_search: tools.echo }, { echo: { ...tools.echo, executable: '/bin/echo' } }]) {
     await writeFile(path, JSON.stringify(invalid));
     await assert.rejects(loadAgentConfiguration(root), /Invalid tools.json/);
   }

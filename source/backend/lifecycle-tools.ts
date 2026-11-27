@@ -14,7 +14,7 @@ export const emptyPrompts = (): LifecyclePrompts => Object.fromEntries(
 export const hasMessage = (message: LifecycleMessage) => !!message.text.trim() || message.tools.length > 0;
 
 /** Executable implementations, not an automatic-execution allowlist. Native
- * tools are used directly. Provider-native web capabilities have no local executor.
+ * tools are used directly. Host tools require args and cannot run as injections.
  */
 export function lifecycleTools(cwd: string, host: Parameters<typeof createWorkflowExtension>[2],
   skills: readonly Skill[] = [], allowedSkills: readonly string[] = [],

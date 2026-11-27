@@ -191,8 +191,10 @@ the lifecycle event. These exchanges do not count as model inference.
 Validation checks actual executable schemas: tools must exist and accept `{}`.
 There is no additional approval list, model-permission check or lifecycle allowlist.
 Injections never activate tools for subsequent model calls. Native Pi file/shell
-operations are not replaced or proxied. Provider-native web capabilities have no
-local executor and cannot be injected. Errors are recorded as error results;
+operations are not replaced or proxied. Host tools require `args` and cannot
+be injected. Old `web_search` and `web_fetch` grants in `availableTools` are
+ignored; use the `pw` host tool and `browser-use` skill instead.
+Errors are recorded as error results;
 cancellation stops remaining work. No automatic retry/replay occurs after
 uncertain execution. There are no context-limit injections. Native compaction
 summary calls count as inference, unlike configured tool injections.

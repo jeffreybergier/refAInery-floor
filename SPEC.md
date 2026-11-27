@@ -466,16 +466,10 @@ and attempts must retain it. Configs without a manifest retain the built-in
 worker; old generated storage is not migrated. This does not impose a mandatory
 testing gate or change the sequential execution model.
 
-The config repository contains orchestrator, implementer, and tester personalities.
-All three production personalities allow `web_search`. Both subagents additionally
-allow `web_fetch` and Pi's standard `read`,
-`write`, `edit`, and `bash` tools; the orchestrator has no file/shell access.
-The application-owned `source/extensions/web-search.ts` adapts the operator's existing
-provider-native web extension to take an explicit, frozen session allowlist.
-These web capabilities modify provider payloads rather than register local tools.
-The future server catalog must distinguish native capabilities from local tools,
-validate provider support, and disable ambient extension discovery. A later or
-unreviewed extension must not be able to silently re-enable denied capabilities.
+The former provider-native `web_search` and `web_fetch` implementation has
+been retired. Current configs use `pw` with the `browser-use` skill; see
+[host tools](docs/host-tools.md). Saved runs can still contain the former grants
+and frozen extension source.
 
 The supervised runner activates these definitions and workflow tools, using Pi's
 built-in local file/shell tools without execution adapters. The server, controller,
@@ -483,10 +477,7 @@ Pi, and Altivec toolchain run in one Docker Compose service per environment.
 The host does not need Node/npm. Code/config/SDK archive mounts are read-only;
 the entire storage repo is writable, including its Git history. No home directory
 or Docker socket is mounted. See AGENTS.md for the governing architecture policy.
-Provider-native web behavior still needs live verification; the first live
-milestone intentionally makes no web search/fetch calls. Test personalities omit
-native web capabilities. See `schemas/config/v1/README.md` and
-`source/extensions/README.md` for validation and loading contracts.
+See `source/extensions/README.md` for current extension loading contracts.
 
 ## 6. Storage v2 — native sessions and checkpoint history
 
