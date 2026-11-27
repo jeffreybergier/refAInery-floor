@@ -59,6 +59,30 @@ storage as a trust boundary to strengthen later if needed.
   persistent configuration or test/view/archive actions. No paid/live tests
   without authorization.
 
+## Restarting the live service on the refAInery host
+
+When the user asks you to restart the live service, run the installed systemd
+**user** unit from the host's shell, not from an agent inside the app container.
+It is the same launcher Quickshell uses and loads the provisioned encrypted
+1Password service-account credential. No desktop approval is needed. Do not
+read, print, or manually pass the token.
+
+```sh
+~/.config/quickshell/quick-settings/start-refainery status
+systemctl --user start refainery-start@restart-127.0.0.1.service
+curl --noproxy '*' -fsS -o /dev/null http://localhost:8000/
+```
+
+If status says `network` and the user wants to keep that bind, use
+`refainery-start@restart-0.0.0.0.service` instead. For a fresh start from stopped,
+omit `restart-` from the instance name. These are one-shot units: a successful
+unit can return to `inactive` while Podman keeps serving. Check HTTP readiness,
+not just the unit state. For failures, check `journalctl --user -u <unit>` and
+`podman logs --tail 50 refainery_app_1`.
+
+Restart ends active jobs, and production authorization may dispatch queued work.
+Do not use these units merely to validate config or code.
+
 ## Development and validation
 
 Start with README.md, Dockerfile, compose.yaml, and refinery.py. Use:
