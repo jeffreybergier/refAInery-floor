@@ -30,9 +30,17 @@ def credential_references(config_root=None):
 
 
 def production_credentials():
+    env = dict(os.environ)
+    if directory := env.pop("CREDENTIALS_DIRECTORY", None):
+        token = (Path(directory) / "op-service-account-token").read_text().strip()
+        if not token:
+            raise RuntimeError("Empty 1Password service account credential")
+        for key in ("OP_CONNECT_HOST", "OP_CONNECT_TOKEN"):
+            env.pop(key, None)
+        env["OP_SERVICE_ACCOUNT_TOKEN"] = token
     result = subprocess.run(
-        ["op", "item", "get", "Dev Key - refAInery", "--format", "json"],
-        capture_output=True, text=True, check=True,
+        ["op", "item", "get", "refAInery", "--vault", "Developer", "--format", "json"],
+        env=env, capture_output=True, text=True, check=True,
     )
     fields = {field.get("label"): field.get("value")
               for field in json.loads(result.stdout).get("fields", [])}
@@ -52,8 +60,12 @@ def sdk_archives(home=None):
     return preferred if preferred.is_dir() or not legacy.is_dir() else legacy
 
 
+def container_engine():
+    return "podman" if os.environ.get("REFAINERY_CONTAINER_ENGINE") == "podman" else "docker"
+
+
 def compose(args):
-    return ["docker", "compose", "--project-name", "refainery",
+    return [container_engine(), "compose", "--project-name", "refainery",
             "--file", str(ROOT / "compose.yaml")]
 
 
@@ -66,13 +78,19 @@ def dependency_refresh_required(args, env):
     def inspect(command):
         return subprocess.run(command, cwd=ROOT, env=env, capture_output=True,
                               text=True, check=True).stdout.strip()
-    containers = inspect(compose(args) + ["ps", "--all", "--quiet", "app"]).splitlines()
+    engine = container_engine()
+    if engine == "podman":
+        ps = [engine, "ps", "--all", "--quiet", "--filter", "label=com.docker.compose.project=refainery",
+              "--filter", "label=com.docker.compose.service=app"]
+    else:
+        ps = compose(args) + ["ps", "--all", "--quiet", "app"]
+    containers = inspect(ps).splitlines()
     if not containers:
         return False
     if len(containers) != 1:
         raise RuntimeError("Expected exactly one app service container")
-    current = inspect(["docker", "inspect", "--format", "{{.Image}}", containers[0]])
-    desired = inspect(["docker", "image", "inspect", "--format", "{{.Id}}", "refainery-app:local"])
+    current = inspect([engine, "inspect", "--format", "{{.Image}}", containers[0]])
+    desired = inspect([engine, "image", "inspect", "--format", "{{.Id}}", "refainery-app:local"])
     return current != desired
 
 
@@ -143,6 +161,8 @@ def main(argv=None):
         if args.prompt_file and not args.prompt_file.is_file():
             parser.error("prompt file does not exist")
     env = dict(os.environ)
+    for key in ("CREDENTIALS_DIRECTORY", "OP_SERVICE_ACCOUNT_TOKEN", "OP_CONNECT_HOST", "OP_CONNECT_TOKEN"):
+        env.pop(key, None)
     env.update(REFAINERY_ENV=args.environment,
                REFAINERY_SDK_ARCHIVES=str(sdk_archives()),
                REFAINERY_PORT=str(getattr(args, "port", 8080)),

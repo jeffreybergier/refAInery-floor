@@ -22,6 +22,22 @@ class CredentialTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, missing):
                     refinery.production_credentials()
 
+    @patch.dict("os.environ", {"OP_CONNECT_HOST": "https://unused.invalid"})
+    def test_systemd_token_only_goes_to_the_scoped_op_lookup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "op-service-account-token").write_text("fake-token\n")
+            with patch.dict("os.environ", {"CREDENTIALS_DIRECTORY": directory}), \
+                    patch.object(refinery, "credential_references", return_value=[]), \
+                    patch.object(refinery.subprocess, "run") as run:
+                run.return_value.stdout = '{"fields": []}'
+                self.assertEqual(refinery.production_credentials(), {})
+                self.assertEqual(run.call_args.args[0],
+                                 ["op", "item", "get", "refAInery", "--vault", "Developer", "--format", "json"])
+                env = run.call_args.kwargs["env"]
+                self.assertEqual(env["OP_SERVICE_ACCOUNT_TOKEN"], "fake-token")
+                self.assertNotIn("OP_CONNECT_HOST", env)
+                self.assertNotIn("CREDENTIALS_DIRECTORY", env)
+
     def test_provider_credential_references_allow_multiple_keys_and_no_auth(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -108,6 +124,16 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(env["REFAINERY_ENV"], "prod")
         self.assertEqual(env["REFAINERY_PORT"], "8090")
         self.assertEqual(env["GITHUB_TOKEN"], "")
+        self.key.assert_not_called()
+
+    @patch.dict("os.environ", {"REFAINERY_CONTAINER_ENGINE": "podman",
+                               "CREDENTIALS_DIRECTORY": "/fake-credentials",
+                               "OP_SERVICE_ACCOUNT_TOKEN": "fake-token"})
+    def test_podman_launch_does_not_inherit_op_credentials(self):
+        command, env = self.launch("prod", "serve", "--port", "8000")
+        self.assertEqual(command[:2], ["podman", "compose"])
+        self.assertNotIn("CREDENTIALS_DIRECTORY", env)
+        self.assertNotIn("OP_SERVICE_ACCOUNT_TOKEN", env)
         self.key.assert_not_called()
 
     def test_prod_web_execution_is_explicit_and_credentials_use_stdin_only(self):

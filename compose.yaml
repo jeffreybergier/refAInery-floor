@@ -26,8 +26,7 @@ services:
       # Image-installed dependencies, never the host's node_modules. Replaced
       # when the launcher detects an image change. Ordinary client/attach
       # commands must not renew this volume or recreate a running coordinator.
-      - type: volume
-        target: /app/node_modules
+      - /app/node_modules
       # Rebuildable viewer indexes never enter the storage Git repository.
       - type: volume
         source: viewer-cache

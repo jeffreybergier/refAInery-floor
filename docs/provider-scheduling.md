@@ -142,7 +142,7 @@ that no longer exists fails that request; it is not silently replaced.
 
 ## 1Password item schema
 
-The launcher continues to read item **Dev Key - refAInery** only for explicit
+The launcher reads item **refAInery** in the **Developer** vault only for explicit
 `prod run` or `prod serve --enable-submit`. Add one text/password field whose
 **label exactly matches each configured `credentialRef`**, plus `GITHUB_TOKEN`.
 For the multi-provider example those labels are:

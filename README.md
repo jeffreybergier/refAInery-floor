@@ -261,12 +261,15 @@ python3 refinery.py prod run --prompt-file examples/milestone/request.md --prior
 ```
 
 `prod run` and explicit `prod serve --enable-submit` read 1Password item
-**Dev Key - refAInery**, requiring `GITHUB_TOKEN` plus every configured provider's
+**refAInery** in the **Developer** vault, requiring `GITHUB_TOKEN` plus every configured provider's
 `credentialRef` label. Legacy configuration still uses `OPENROUTER_API_KEY`.
 Unauthenticated providers need no model key. Both launch paths send secrets over
 Compose exec stdin to the same private Unix socket; there is no execution child
 or independent CLI runner. The coordinator retains values in memory and supplies
 provider-scoped Pi runtimes, without changing process-wide model credentials.
+On a host using Podman Compose, set `REFAINERY_CONTAINER_ENGINE=podman`.
+A systemd launch can supply the `op-service-account-token` credential through
+`LoadCredentialEncrypted=`; only the `op` subprocess receives the token.
 No values belong in config, HTTP responses, arguments, snapshots, or persistent
 service configuration. Restart clears authorization; attaching a viewer does not.
 Boot never executes work. **Explicit authorization may drain previously queued
