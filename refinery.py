@@ -39,7 +39,7 @@ def production_credentials():
             env.pop(key, None)
         env["OP_SERVICE_ACCOUNT_TOKEN"] = token
     result = subprocess.run(
-        ["op", "item", "get", "refAInery", "--vault", "Developer", "--format", "json"],
+        ["op", "item", "get", "refAInery", "--vault", "Development", "--format", "json"],
         env=env, capture_output=True, text=True, check=True,
     )
     fields = {field.get("label"): field.get("value")

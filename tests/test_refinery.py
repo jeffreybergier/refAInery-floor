@@ -32,7 +32,7 @@ class CredentialTests(unittest.TestCase):
                 run.return_value.stdout = '{"fields": []}'
                 self.assertEqual(refinery.production_credentials(), {})
                 self.assertEqual(run.call_args.args[0],
-                                 ["op", "item", "get", "refAInery", "--vault", "Developer", "--format", "json"])
+                                 ["op", "item", "get", "refAInery", "--vault", "Development", "--format", "json"])
                 env = run.call_args.kwargs["env"]
                 self.assertEqual(env["OP_SERVICE_ACCOUNT_TOKEN"], "fake-token")
                 self.assertNotIn("OP_CONNECT_HOST", env)

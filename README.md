@@ -263,7 +263,7 @@ python3 refinery.py prod run --prompt-file examples/milestone/request.md --prior
 ```
 
 `prod run` and explicit `prod serve --enable-submit` read 1Password item
-**refAInery** in the **Developer** vault, requiring `GITHUB_TOKEN` plus every configured provider's
+**refAInery** in the **Development** vault, requiring `GITHUB_TOKEN` plus every configured provider's
 `credentialRef` label. Legacy configuration still uses `OPENROUTER_API_KEY`.
 Unauthenticated providers need no model key. Both launch paths send secrets over
 Compose exec stdin to the same private Unix socket; there is no execution child
