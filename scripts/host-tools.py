@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import socket
 import stat
 
 LIMIT = 128 * 1024
@@ -105,6 +106,15 @@ async def handle(reader, writer, allowlist):
         writer.close()
 
 
+def notify_ready():
+    address = os.environ.pop("NOTIFY_SOCKET", None)
+    if address:
+        if address.startswith("@"):
+            address = "\0" + address[1:]
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notifier:
+            notifier.sendto(b"READY=1", address)
+
+
 async def serve(directory, allowlist):
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
     load_allowlist(allowlist)
@@ -120,8 +130,9 @@ async def serve(directory, allowlist):
         try:
             server = await asyncio.start_unix_server(lambda r, w: handle(r, w, allowlist),
                                                      path=address, limit=LIMIT)
-            print("refAInery host tools listening", flush=True)
             async with server:
+                notify_ready()
+                print("refAInery host tools listening", flush=True)
                 await server.serve_forever()
         finally:
             address.unlink(missing_ok=True)

@@ -30,11 +30,15 @@ paths are **not** config repo settings and are not frozen.
    Keep the file and any referenced wrappers under your control, outside all
    container mounts. The bridge reloads this file for each call. Remove an entry
    to revoke future calls; that does not undo a call already started.
-2. In the application checkout, from your graphical desktop terminal, run
-   `python3 scripts/host-tools.py`. Leave it running. It inherits the desktop
-   environment (including display variables) and executes in your home
-   directory, with no stdin. Do not run it via `sudo` or from an environment
-   carrying secrets you don't want approved programs to inherit.
+2. On the refAInery workstation, the Quickshell/systemd launcher starts
+   `refainery-host-tools.service` automatically when the local allowlist is
+   present. The launcher waits for the listening socket before starting Podman.
+   The bridge runs separately from the launcher and does not receive its
+   encrypted 1Password credential. On other hosts, run
+   `python3 scripts/host-tools.py` from a graphical desktop terminal and leave
+   it running. Either way, approved commands inherit the bridge's desktop
+   environment, run in your home directory, and receive no stdin. Do not run
+   the bridge as root or with secrets you don't want approved tools to inherit.
 3. Start the refAInery app in production normally. If the app is already
    running without the mount, deliberately restart it once active jobs can be
    interrupted. The host launcher only adds the Compose mount when the socket
@@ -43,7 +47,8 @@ paths are **not** config repo settings and are not frozen.
    can replace the socket without another container restart. `test` doesn't
    mount the bridge and scripted model runs never call it.
 
-Stop the bridge with Ctrl-C to disable further execution immediately. The
+Stop the bridge with `systemctl --user stop refainery-host-tools.service` (or
+Ctrl-C if running it in a terminal) to disable further execution. The
 container still has the now-inert directory mount until its next start without
 that socket. A missing bridge or unapproved name returns a tool error; there's
 no fallback. Tool results are saved like other agent tool results. Don't return
