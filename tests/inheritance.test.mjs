@@ -1,5 +1,6 @@
 import test from 'node:test';
 import { writeGuidance } from './helpers/guidance.mjs';
+import { writeAgentRoleFixtures } from './helpers/agent-roles.mjs';
 import { stringify } from 'yaml';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm, symlink } from 'node:fs/promises';
@@ -26,11 +27,12 @@ async function setup(t) {
   const config = join(dir, 'config'), storage = join(dir, 'storage');
   await mkdir(join(config, 'agents'), { recursive: true }); await mkdir(storage);
   await writeGuidance(config);
+  await writeAgentRoleFixtures(config);
   await json(join(config, 'agents.json'), { schemaVersion: 3, rootAgent: 'root', agents: ['root', 'child'] });
   const definitions = {
-    root: { schemaVersion: 3, id: 'root', name: 'Root', extends: 'builtin:orchestrator',
+    root: { schemaVersion: 3, id: 'root', name: 'Root', extends: 'config:orchestrator',
       availableTools: ['update_goal', 'spawn_agent'], allowedAgents: ['child'] },
-    child: { schemaVersion: 3, id: 'child', name: 'Child', extends: 'builtin:worker', availableTools: ['update_goal'] },
+    child: { schemaVersion: 3, id: 'child', name: 'Child', extends: 'config:worker', availableTools: ['update_goal'] },
   };
   const save = async (id, value = definitions[id]) => writeFile(join(config, `agents/${id}.yaml`), stringify(value));
   await save('root'); await save('child');
@@ -67,7 +69,7 @@ function capture(t) {
 
 test('single inheritance replaces strings/arrays and merges message members; freezes provenance', async t => {
   const { config, definitions, save } = await setup(t);
-  await save('template', { schemaVersion: 3, id: 'template', extends: 'builtin:worker',
+  await save('template', { schemaVersion: 3, id: 'template', extends: 'config:worker',
     availableTools: ['read'], instructions: 'Template instructions',
     prompts: { firstReply: { text: 'Template reply', tools: ['get_goal', 'get_goal'] },
       spawnFinished: { text: 'Template child review' } } });
@@ -80,7 +82,7 @@ test('single inheritance replaces strings/arrays and merges message members; fre
   assert.deepEqual(child.prompts.firstReply, { text: '', tools: ['get_goal', 'get_goal'] });
   assert.equal(child.prompts.spawnFinished.text, 'Template child review');
   assert.deepEqual(child.prompts.spawnFinished.tools, ['ls']);
-  assert.deepEqual(child.sources.map(s => s.reference), ['builtin:agent', 'builtin:worker', 'config:template', 'config:child']);
+  assert.deepEqual(child.sources.map(s => s.reference), ['builtin:agent', 'config:worker', 'config:template', 'config:child']);
   assert(child.sources.every(s => /^[a-f0-9]{64}$/.test(s.sha256)));
   definitions.child.prompts.firstReply.tools = []; await save('child');
   const changed = await loadAgentConfiguration(config);
@@ -202,7 +204,7 @@ test('configured calls bypass model permissions, repeat in order, persist and do
     finalAnswer: { text: '', tools: ['get_goal'] },
     spawnFinished: { text: 'Review the result', tools: ['get_goal'] },
   };
-  // This scenario tests an explicit goal injection, not the shipped worker's
+  // This scenario tests an explicit goal injection, not the worker fixture's
   // evolving default startup tool list.
   definitions.child.prompts = { firstReply: { tools: ['get_goal'] } };
   await save('root'); await save('child');

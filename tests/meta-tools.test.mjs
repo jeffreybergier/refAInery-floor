@@ -1,5 +1,6 @@
 import test from 'node:test';
 import { writeGuidance } from './helpers/guidance.mjs';
+import { writeAgentRoleFixtures } from './helpers/agent-roles.mjs';
 import { stringify } from 'yaml';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
@@ -42,13 +43,14 @@ async function setup(t) {
   const config = join(dir, 'config'), storage = join(dir, 'storage');
   await mkdir(join(config, 'agents'), { recursive: true }); await mkdir(storage);
   const definitions = {
-    coordinator: { schemaVersion: 3, id: 'coordinator', name: 'Coordinator', extends: 'builtin:orchestrator',
+    coordinator: { schemaVersion: 3, id: 'coordinator', name: 'Coordinator', extends: 'config:orchestrator',
       availableTools: ['get_goal', 'update_goal', 'spawn_agent', 'agent_type_list'], allowedAgents: ['helper', 'leaf'] },
-    helper: { schemaVersion: 3, id: 'helper', name: 'Helper', extends: 'builtin:worker',
+    helper: { schemaVersion: 3, id: 'helper', name: 'Helper', extends: 'config:worker',
       availableTools: ['get_goal', 'update_goal', 'spawn_agent', 'agent_type_list'], allowedAgents: ['leaf'] },
-    leaf: { schemaVersion: 3, id: 'leaf', name: 'Leaf', extends: 'builtin:worker', availableTools: ['get_goal', 'update_goal'] },
+    leaf: { schemaVersion: 3, id: 'leaf', name: 'Leaf', extends: 'config:worker', availableTools: ['get_goal', 'update_goal'] },
   };
   await writeGuidance(config);
+  await writeAgentRoleFixtures(config);
   await json(join(config, 'agents.json'), { schemaVersion: 3, rootAgent: 'coordinator', agents: Object.keys(definitions) });
   const save = id => writeFile(join(config, `agents/${id}.yaml`), stringify(definitions[id]));
   for (const id of Object.keys(definitions)) await save(id);

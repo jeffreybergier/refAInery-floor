@@ -17,7 +17,7 @@ export async function webConfig(root) {
     rootAgent: 'orchestrator', agents: definitions.map(([id]) => id) }));
   for (const [id, name, availableTools] of definitions) {
     await writeFile(join(root, `agents/${id}.yaml`), stringify({
-      schemaVersion: 3, id, name, extends: 'builtin:worker', availableTools,
+      schemaVersion: 3, id, name, extends: 'builtin:agent', availableTools,
       // An injected getter does not grant model-callable get_goal access.
       prompts: { firstReply: { tools: ['get_goal'] } },
     }));

@@ -119,7 +119,7 @@ And one `agents/<id>.yaml` per listed definition:
 schemaVersion: 3
 id: implementer
 name: Implementer
-extends: builtin:worker
+extends: config:worker
 availableTools:
   - "{{ SUPER }}"
   - get_goal
@@ -142,11 +142,13 @@ existing JSON Schemas. `agents.json`, model/runtime configuration, and frozen
 run snapshots remain JSON. See [YAML authoring and migration](schemas/config/v3/README.md#yaml-authoring-and-migration).
 
 There is no `role` field. Tool access, instructions, skills, and delegation choices
-come from config. The application ships `config/agents/agent.yaml` (empty guidance),
-`orchestrator.yaml`, and `worker.yaml`. Definitions inherit from `builtin:<id>` or
-`config:<id>` using `extends`. Omitted fields inherit; strings and arrays replace,
-including empty values. `{{ SUPER }}` inserts the resolved parent's value of the
-same field: inline in instructions/prompt text, or as a standalone array element
+come from config. The application ships only `builtin:agent`, an empty-guidance
+base. The shared config repository owns `agents/orchestrator.yaml`, which extends
+that base, and `agents/worker.yaml`, which is an abstract parent for implementer
+and tester. Use `extends: config:<id>` to inherit from a config-repo template.
+Omitted fields inherit; strings and arrays replace, including empty values.
+`{{ SUPER }}` inserts the resolved parent's value of the same field: inline in
+instructions/prompt text, or as a standalone array element
 for permissions and lifecycle tools. Permission overlaps deduplicate; repeated
 injections execute repeatedly. Resolved definitions and source hashes are frozen per run.
 See [inheritance and lifecycle messages](schemas/config/v3/README.md).

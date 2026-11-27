@@ -95,7 +95,7 @@ async function directory(t) {
 
 test('YAML definitions retain schema validation, inheritance and exact source provenance', async t => {
   const root = await directory(t), file = join(root, 'agents/worker.yaml');
-  const value = { schemaVersion: 3, id: 'worker', name: 'Worker', extends: 'builtin:worker',
+  const value = { schemaVersion: 3, id: 'worker', name: 'Worker', extends: 'builtin:agent', availableTools: ['get_goal', 'update_goal'],
     instructions: 'First line\n\n  Exact indentation.\n', prompts: { firstReply: { text: '', tools: [] } } };
   const text = stringify(value); await writeFile(file, text);
   const configuration = await loadAgentConfiguration(root), agent = configuration.agents[0];
@@ -107,7 +107,8 @@ test('YAML definitions retain schema validation, inheritance and exact source pr
   assert.equal(configuration.sdkVersion, installed.version);
   assert.equal(agent.instructions, value.instructions);
   assert.deepEqual(agent.prompts.firstReply, { text: '', tools: [] });
-  assert(agent.availableTools.includes('update_goal'));
+  assert.deepEqual(agent.availableTools, ['get_goal', 'update_goal']);
+  assert.deepEqual(agent.sources.map(source => source.reference), ['builtin:agent', 'config:worker']);
   assert.equal(agent.sources.at(-1).sha256, createHash('sha256').update(text).digest('hex'));
   for (const patch of [{ id: 'different' }, { schemaVersion: '3' }, { name: false },
     { availableTools: 'read' }, { unexpected: true }, { prompts: { firstReply: 'not an object' } }]) {

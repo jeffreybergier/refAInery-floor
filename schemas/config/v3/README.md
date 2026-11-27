@@ -1,7 +1,8 @@
 # Inherited agent configuration v3
 
-The application ships `config/agents/agent.yaml` (empty guidance),
-`orchestrator.yaml`, and `worker.yaml`. They are templates, not runtime roles.
+The application ships only `config/agents/agent.yaml` (`builtin:agent`), an
+empty-guidance base. Role guidance and any other templates live in the config
+repository's `agents/` directory.
 The environment's `guidance.json` supplies shared tool descriptions and harness
 messages, independently of agent inheritance. Its text is frozen for each run.
 Environment catalogs list concrete definitions in `agents.json`:
@@ -10,13 +11,14 @@ Environment catalogs list concrete definitions in `agents.json`:
 {"schemaVersion":3,"rootAgent":"orchestrator","agents":["orchestrator","tester"]}
 ```
 
-A concrete `agents/orchestrator.yaml` can contain:
+A concrete `agents/orchestrator.yaml` can inherit from an optional
+`agents/orchestrator-template.yaml` in the same config repository:
 
 ```yaml
 schemaVersion: 3
 id: orchestrator
 name: Orchestrator
-extends: builtin:orchestrator
+extends: config:orchestrator-template
 instructions: |-
   {{ SUPER }}
 
@@ -33,6 +35,11 @@ prompts:
 ```
 
 ## YAML authoring and migration
+
+For catalogs that used `builtin:worker` or `builtin:orchestrator`, move the old
+role definition into the config repository and point descendants at `config:<id>`.
+If the catalog already has a concrete definition with that ID, merge the old
+role text and inherited fields into it and extend `builtin:agent` instead.
 
 Current v3 definitions use `.yaml` exclusively, including built-ins and abstract
 parents. The catalog (`agents.json`), model/runtime settings, schemas, and saved

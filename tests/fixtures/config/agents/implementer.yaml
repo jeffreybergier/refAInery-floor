@@ -1,7 +1,7 @@
 schemaVersion: 3
 id: implementer
 name: Implementer
-extends: builtin:worker
+extends: config:worker
 availableTools:
   - "{{ SUPER }}"
   - get_goal

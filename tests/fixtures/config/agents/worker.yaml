@@ -20,7 +20,7 @@ instructions: |-
   running in an interactive AI agent session with the user present. That means
   that you have to use your extensive knowledge and the tools you have available
   to you to complete YOUR GOAL without asking for help. You MUST do the following:
-  
+
   - Complete your GOAL and nothing more
   - Verify you completed your GOAL to a high level of quality and performance.
   - When you finished or are unable to continue call the update_goal tool to notify the orchestrator that you are done.

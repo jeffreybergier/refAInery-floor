@@ -95,7 +95,7 @@ test('root chooser exposes only eligible identities and revalidates current perm
   assert.equal((await fetch(origin + '/api/agents', { method: 'HEAD' })).status, 200);
   // Inherited permissions qualify; an explicit replacement removes eligibility.
   const save = (id, extra) => writeFile(join(config, `agents/${id}.yaml`), stringify({
-    schemaVersion: 3, id, name: id, extends: 'builtin:worker', ...extra,
+    schemaVersion: 3, id, name: id, extends: 'builtin:agent', ...extra,
   }));
   await save('alternate', { extends: 'config:orchestrator' });
   assert.deepEqual((await catalog()).agents.map(a => a.id), ['orchestrator', 'alternate']);

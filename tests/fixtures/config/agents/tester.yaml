@@ -1,7 +1,7 @@
 schemaVersion: 3
 id: tester
 name: Tester
-extends: builtin:worker
+extends: config:worker
 availableTools:
   - "{{ SUPER }}"
   - get_goal
