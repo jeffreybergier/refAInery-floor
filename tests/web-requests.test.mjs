@@ -130,8 +130,8 @@ test('busy HTTP intake forwards priority/retry identity and cancellation has the
   assert.equal(submitted.length, 1);
 });
 
-// @relation(RF-SWT-APP-001, scope=line, role=Test)
-test('RF-SWT-APP-001: disabled submission returns 503 without dispatching', async t => {
+// @relation(RF-SWT-FLOOR-001, scope=line, role=Test)
+test('RF-SWT-FLOOR-001: disabled submission returns 503 without dispatching', async t => {
   let calls = 0;
   const disabled = await setup(t, { enabled: () => false, busy: () => false,
     submit: async () => { calls++; return { requestId: 'unexpected', runId: 'unexpected' }; } });
