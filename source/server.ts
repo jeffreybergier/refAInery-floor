@@ -71,6 +71,7 @@ export function createAppServer(_preview?: undefined, production?: Store,
       if (request.headers["content-type"] !== "application/json") {
         sendJSON(415, { error: "JSON required." }); return;
       }
+      // @relation(RF-SW-APP-001, scope=line, role=Implementation)
       if (!dispatch?.enabled()) {
         sendJSON(503, { error: "Submission is disabled. Start with serve --enable-submit." }); return;
       }
