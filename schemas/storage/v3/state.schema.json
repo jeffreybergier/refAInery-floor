@@ -21,7 +21,14 @@
         "runtime": {"$ref": "legacy#/properties/configuration/properties/runtime"},
         "skills": {"$ref": "legacy#/properties/configuration/properties/skills"},
         "guidance": {"$ref": "agent-guidance"},
-        "extensions": {"$ref": "legacy#/properties/configuration/properties/extensions"},
+        "hostTools": {"$ref": "host-tools"},
+        "extensions": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false, "required": ["name", "code", "sha256"],
+          "properties": {
+            "name": {"enum": ["workflow", "web-search", "skills", "host-tools"]},
+            "code": {"$ref": "legacy#/$defs/text"}, "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+          }
+        }},
         "models": {"type": "array", "minItems": 1, "items": {
           "type": "object", "additionalProperties": false,
           "required": ["id", "provider", "modelId", "contextWindow"],

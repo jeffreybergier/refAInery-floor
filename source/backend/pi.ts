@@ -247,6 +247,8 @@ export class PiAdapter {
     const workflow = await import(pathToFileURL(this.store.path(this.workflow.prefix, "config/extensions/workflow.ts")).href);
     const skills = await import(pathToFileURL(this.store.path(this.workflow.prefix, "config/extensions/skills.ts")).href);
     const configuration = this.workflow.state.configuration;
+    const hostTools = configuration.hostTools && await import(
+      pathToFileURL(this.store.path(this.workflow.prefix, "config/extensions/host-tools.ts")).href);
     const guidance = configuration.guidance;
     const fallback = configuration.models[0];
     const selected = modelBinding(configuration.agents.find(agent => agent.id === personality.id)?.model,
@@ -277,6 +279,8 @@ export class PiAdapter {
             : frozenModel.connection?.adapter === "openai-responses" ? "openai" : model.provider },
           () => !contextHandback && this.workflow.state.pendingAction?.kind !== "finish"),
         skills.createSkillsExtension(Type, configuration.skills ?? [], personality.allowedSkills ?? [], guidance.toolDescriptions),
+        ...(hostTools ? [hostTools.createHostToolsExtension(Type, configuration.hostTools, personality.availableTools,
+          !this.scripted && process.env.REFAINERY_MODE === "prod" ? "/run/refainery-host-tools/bridge.sock" : undefined)] : []),
         workflow.createWorkflowExtension(Type, personality.availableTools,
           async (callId: string, name: string, args: Raw) => {
             if (this.fatal) throw new Error("Run halted");

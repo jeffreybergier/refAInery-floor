@@ -65,9 +65,16 @@ def container_engine():
     return "podman" if os.environ.get("REFAINERY_CONTAINER_ENGINE") == "podman" else "docker"
 
 
+def host_tools_directory():
+    directory = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "refainery-host-tools"
+    return directory if (directory / "bridge.sock").is_socket() else None
+
+
 def compose(args):
-    return [container_engine(), "compose", "--project-name", "refainery",
-            "--file", str(ROOT / "compose.yaml")]
+    files = ["--file", str(ROOT / "compose.yaml")]
+    if getattr(args, "host_tools_dir", None):
+        files += ["--file", str(ROOT / "compose.host-tools.yaml")]
+    return [container_engine(), "compose", "--project-name", "refainery", *files]
 
 
 def dependency_refresh_required(args, env):
@@ -180,6 +187,11 @@ def main(argv=None):
     env = dict(os.environ)
     for key in ("CREDENTIALS_DIRECTORY", "OP_SERVICE_ACCOUNT_TOKEN", "OP_CONNECT_HOST", "OP_CONNECT_TOKEN"):
         env.pop(key, None)
+    env.pop("REFAINERY_HOST_TOOLS_DIR", None)
+    if args.environment == "prod" and args.action not in ("build", "stop"):
+        args.host_tools_dir = host_tools_directory()
+        if args.host_tools_dir:
+            env["REFAINERY_HOST_TOOLS_DIR"] = str(args.host_tools_dir)
     bind = getattr(args, "bind", "127.0.0.1")
     env.update(REFAINERY_ENV=args.environment,
                REFAINERY_SDK_ARCHIVES=str(sdk_archives()),

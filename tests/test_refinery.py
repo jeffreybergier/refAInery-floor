@@ -1,5 +1,6 @@
 """Launcher construction tests. No real Docker or 1Password calls here."""
 import json
+import socket
 import tempfile
 from pathlib import Path
 import unittest
@@ -115,6 +116,27 @@ class LauncherTests(unittest.TestCase):
                 self.assertEqual(env["GH_TOKEN"], "")
                 self.assertNotIn("--volume", command)
         self.key.assert_not_called()
+
+    def test_only_production_mounts_the_opt_in_bridge_socket_directory(self):
+        with tempfile.TemporaryDirectory() as runtime, \
+                patch.dict("os.environ", {"XDG_RUNTIME_DIR": runtime, "REFAINERY_HOST_TOOLS_DIR": "/ignored"}), \
+                socket.socket(socket.AF_UNIX) as sock:
+            directory = Path(runtime) / "refainery-host-tools"
+            directory.mkdir()
+            address = directory / "bridge.sock"
+            address.touch()
+            command, env = self.launch("prod", "serve", "--detach")
+            self.assertNotIn("REFAINERY_HOST_TOOLS_DIR", env)
+            self.assertNotIn(str(refinery.ROOT / "compose.host-tools.yaml"), command)
+            address.unlink()
+            sock.bind(str(address))
+            sock.listen()
+            command, env = self.launch("prod", "serve", "--detach")
+            self.assertEqual(env["REFAINERY_HOST_TOOLS_DIR"], str(directory))
+            self.assertIn(str(refinery.ROOT / "compose.host-tools.yaml"), command)
+            command, env = self.launch("test", "serve", "--detach")
+            self.assertNotIn("REFAINERY_HOST_TOOLS_DIR", env)
+            self.assertNotIn(str(refinery.ROOT / "compose.host-tools.yaml"), command)
 
     def test_prod_view_does_not_require_1password(self):
         command, env = self.launch("prod", "serve", "--port", "8090")

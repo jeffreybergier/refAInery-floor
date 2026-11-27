@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import addFormatsModule from "ajv-formats";
+import { agentTools } from "./agent-config.ts";
 import type { AgentCheckpoint } from "./agent-workflow.ts";
 
 const ajv = new Ajv2020({ strict: true });
@@ -9,6 +10,7 @@ const schema = (path: string) => JSON.parse(readFileSync(new URL(`../../schemas/
 ajv.addSchema(schema("storage/v2/state.schema.json"), "legacy");
 ajv.addSchema(schema("config/v1/providers.schema.json"), "providers");
 ajv.addSchema(schema("config/v3/guidance.schema.json"), "agent-guidance");
+ajv.addSchema(schema("config/v3/host-tools.schema.json"), "host-tools");
 // Historical frozen definitions may contain the retired tool. New config loading
 // uses the current schema, and current checkpoints reject it below.
 const historicalDefinition = schema("config/v2/agent.schema.json");
@@ -19,9 +21,7 @@ for (const field of ["availableTools", "allowedAgents", "allowedSkills"]) {
   // SUPER is authoring syntax, never a permission in frozen definitions.
   resolvedDefinition.properties[field].items = resolvedDefinition.properties[field].items.anyOf[0];
 }
-// Accept former getter names only when reading frozen run history.
-// New configuration uses the authoring schema and current tool registry.
-resolvedDefinition.properties.availableTools.items.enum.push("assignment_get", "task_get", "get_task", "context_get");
+const formerGetters = ["assignment_get", "task_get", "get_task", "context_get"];
 for (const name of ["contextLimit", "contextResume"]) {
   resolvedDefinition.properties.prompts.properties[name] = { $ref: "#/$defs/message" };
 }
@@ -71,10 +71,18 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
       !Object.hasOwn(agent.prompts, "contextLimit") || !Object.hasOwn(agent.prompts, "contextResume"))) {
     throw new Error("Incomplete historical lifecycle prompts");
   }
-  if (scoped && definitions.some(agent => agent.availableTools.some(tool =>
-      ["context_get", "get_task", "assignment_get", "task_get"].includes(tool)) ||
+  const hostTools = state.configuration.hostTools ?? {};
+  const hasHostTools = state.configuration.hostTools !== undefined;
+  if ((!scoped && hasHostTools) ||
+      state.configuration.extensions.filter(ext => ext.name === "host-tools").length !== Number(hasHostTools) ||
+      Object.keys(hostTools).some(tool => agentTools.includes(tool)) ||
+      (inherited && definitions.some(agent => agent.availableTools.some(tool => !agentTools.includes(tool) &&
+        !(scoped ? Object.hasOwn(hostTools, tool) : formerGetters.includes(tool)))))) {
+    throw new Error("Invalid tools in frozen agent catalog");
+  }
+  if (scoped && definitions.some(agent =>
       Object.keys(agent.prompts).some(name => !["firstPrompt", "firstReply", "finalAnswer", "spawnFinished"].includes(name)))) {
-    throw new Error("Retired tools or rollover prompts in scoped goal protocol");
+    throw new Error("Rollover prompts in scoped goal protocol");
   }
   if (state.configuration.schemaVersion !== (inherited ? 3 : 2) ||
       definitions.some(agent => agent.schemaVersion !== (inherited ? 3 : 2))) {

@@ -276,6 +276,8 @@ any client that can reach the UI can submit and cancel jobs. Without authorizati
 clients can view but cannot write. Use Network mode only on trusted networks.
 
 On a host using Podman Compose, set `REFAINERY_CONTAINER_ENGINE=podman`.
+For an opt-in desktop integration such as the installed `pw` browser CLI, see
+[host tools](docs/host-tools.md).
 A systemd launch can supply the `op-service-account-token` credential through
 `LoadCredentialEncrypted=`; only the `op` subprocess receives the token.
 No values belong in config, HTTP responses, arguments, snapshots, or persistent

@@ -16,9 +16,12 @@ storage as a trust boundary to strengthen later if needed.
   replace their execution operations, proxy individual tools through Docker,
   translate paths to another container, or invent filesystem/tool sandboxes.
   Application-specific workflow, skill, and web extensions remain appropriate.
-- Do not require Node, npm, Pi, or browser tooling on the host. The host launcher
-  uses Python, Docker Compose, and (only for production runs) 1Password CLI.
-  Install application dependencies and browsers in the image. A Docker-managed
+- Do not require Node, npm, Pi, or browser tooling on the host for the default
+  deployment. The host launcher uses Python, Docker Compose, and (only for
+  production runs) 1Password CLI. Install application dependencies and browsers
+  in the image. The opt-in production host-tools bridge is an explicit exception:
+  the operator approves host executable paths; only its dedicated socket
+  directory is mounted, and approved programs run with the host user's access. A Docker-managed
   dependency volume masks any host `node_modules` under the source
   checkout. Rebuild the image when dependencies change.
 - Keep normal outbound networking and a writable container filesystem. Do not

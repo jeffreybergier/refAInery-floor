@@ -9,6 +9,7 @@ import { parseAgentYAML } from "./agent-yaml.ts";
 import { loadAgentGuidance, type AgentGuidance } from "./agent-guidance.ts";
 import { emptyPrompts, lifecycleNames, validateLifecycleTools, type LifecyclePrompts } from "./lifecycle-tools.ts";
 
+import type { HostTool } from "../extensions/host-tools.ts";
 import type { ModelBinding } from "./providers.ts";
 
 interface AgentFields {
@@ -32,6 +33,7 @@ export interface AgentConfiguration {
   runtime: { schemaVersion: 1; maxInferenceCalls: number; promptTimeoutMs: number };
   skills: Awaited<ReturnType<typeof loadSkills>>;
   guidance: AgentGuidance;
+  hostTools?: Record<string, HostTool>;
   extensions: { name: string; code: string; sha256: string }[];
   sdkVersion: string; toolCatalogVersion: string;
 }
@@ -124,6 +126,21 @@ async function load(root: string): Promise<AgentConfiguration> {
   const resolve = inheritedResolver(root, validateAgent);
   const skills = await loadSkills(root);
   const guidance = await loadAgentGuidance(root, version === 2);
+  let hostTools: Record<string, HostTool> | undefined;
+  if (version === 3) {
+    const exists = await lstat(join(root, "tools.json")).then(() => true, error => {
+      if (error.code !== "ENOENT") throw error;
+      return false;
+    });
+    if (exists) {
+      const validate = await compile("host-tools");
+      const value = JSON.parse(await safeRead(root, "tools.json"));
+      if (!validate(value) || Object.keys(value).some(name => agentTools.includes(name))) {
+        throw new Error("Invalid tools.json: expected host tool descriptions with non-reserved names");
+      }
+      hostTools = value;
+    }
+  }
   const agents: AgentDefinition[] = [];
   for (const id of manifest.agents) {
     let agent: AgentDefinition;
@@ -139,8 +156,9 @@ async function load(root: string): Promise<AgentConfiguration> {
         instructions: [value.instructions, guidance.legacy!.instructions].join("\n\n"),
         prompts: { firstPrompt: "", firstReply: "", finalAnswer: "", childReview: "", ...value.prompts } };
     }
-    if (agent.availableTools.some(tool => !agentTools.includes(tool)) ||
-        agent.allowedAgents.some(child => !manifest.agents.includes(child)) ||
+    const unknown = agent.availableTools.find(tool => !agentTools.includes(tool) && !Object.hasOwn(hostTools ?? {}, tool));
+    if (unknown) throw new Error(`Invalid agent ${id}: undeclared tool ${unknown}`);
+    if (agent.allowedAgents.some(child => !manifest.agents.includes(child)) ||
         (agent.availableTools.includes("spawn_agent") !== (agent.allowedAgents.length > 0))) {
       throw new Error(`Invalid tools or delegation for agent: ${id}`);
     }
@@ -165,10 +183,11 @@ async function load(root: string): Promise<AgentConfiguration> {
     runtime = { ...value, promptTimeoutMs: value.promptTimeoutMs ?? 0 };
   }
   const extensions = [];
-  for (const name of ["workflow", "web-search", "skills"]) {
+  for (const name of ["workflow", "web-search", "skills", ...(hostTools ? ["host-tools"] : [])]) {
     const code = await readFile(new URL(`../extensions/${name}.ts`, import.meta.url), "utf8");
     extensions.push({ name, code, sha256: hash(code) });
   }
   return { schemaVersion: version, rootAgent: manifest.rootAgent, agents, runtime, skills, guidance,
+    ...(hostTools ? { hostTools } : {}),
     extensions, sdkVersion: "1.5.0", toolCatalogVersion: version === 3 ? "refainery-tools-v14" : "refainery-tools-v11" };
 }

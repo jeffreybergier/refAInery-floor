@@ -1,0 +1,10 @@
+# Included by refinery.py for production when the operator starts the host bridge.
+services:
+  app:
+    volumes:
+      - type: bind
+        source: ${REFAINERY_HOST_TOOLS_DIR:?Host bridge directory is required}
+        target: /run/refainery-host-tools
+        read_only: true
+        bind:
+          create_host_path: false
