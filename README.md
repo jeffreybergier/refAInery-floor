@@ -26,7 +26,7 @@ Both modes use the single `refainery` Compose project. Agents use Pi's built-in
 `read`, `write`, `edit`, and `bash` directly; no tool proxy or nested sandbox is
 involved. See [architecture policy](AGENTS.md).
 
-The host needs Python 3 and Docker Compose. Production execution additionally
+The host needs Python 3 and Compose (Docker, or Podman if Docker is not installed). Production execution additionally
 needs the 1Password CLI. Node/npm/Pi/browser dependencies are image-installed;
 a Docker-managed dependency volume masks host `node_modules`. Rebuild the image
 when dependencies change.
@@ -72,13 +72,19 @@ committed. Removing it (including via `test stop`) only causes a later rebuild.
 
 ## Start here
 
+Start `flash-next-q4` from the Gufo Quickshell launcher. It creates and joins the
+persistent `refainery-container-network` bridge, which Compose joins directly.
+For viewer-only startup without Gufo, create it with
+`podman network create --ignore refainery-container-network`. Only attach trusted
+containers to this bridge: peers can reach both applications' internal HTTP ports.
+
 ```sh
 python3 refinery.py test build
 python3 refinery.py test check
 python3 refinery.py test serve
 ```
 
-Open `http://127.0.0.1:8080`. `serve` attaches without dispatching anything;
+Open `http://127.0.0.1:8000`. `serve` attaches without dispatching anything;
 `--detach` leaves it running in the background. Test mode cannot submit, execute,
 or archive requests. It reads saved registry data without refreshing or writing
 it. Live execution requires explicit authorization below. Use the same `--port`
@@ -254,7 +260,11 @@ python3 refinery.py prod run --prompt-file examples/milestone/request.md
 ```
 
 `prod run` and explicit `prod serve --enable-submit` read 1Password item
-**Dev Key - refAInery**, requiring `OPENROUTER_API_KEY` and `GITHUB_TOKEN`.
+**Dev Key - refAInery**. `GITHUB_TOKEN` is still required. `OPENROUTER_API_KEY`
+is required only when `../config/model.json` selects OpenRouter. To use Gufo,
+select provider `gufo`, model `flash-next-q4`, and registry
+`http://gufo-server:8080/v1/models`. Gufo needs no API key and does not provide
+OpenRouter's built-in web search.
 For web execution, the launcher sends secrets over Compose exec stdin to a
 container-local Unix socket. The server holds them only in memory and passes
 them to the runner child when Submit is clicked. No credentials are stored in

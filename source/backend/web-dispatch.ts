@@ -38,9 +38,11 @@ export class RequestDispatcher implements WebDispatch {
   private mode: "test" | "prod";
   private runner: URL;
   private intakeTimeoutMs: number;
+  private provider: "openrouter" | "gufo";
   constructor(mode: "test" | "prod", runner = new URL("../run-once.ts", import.meta.url),
-    intakeTimeoutMs = intakeDeadlineMs) {
+    intakeTimeoutMs = intakeDeadlineMs, provider: "openrouter" | "gufo" = "openrouter") {
     this.mode = mode;
+    this.provider = provider;
     this.runner = runner;
     this.intakeTimeoutMs = intakeTimeoutMs;
   }
@@ -48,11 +50,11 @@ export class RequestDispatcher implements WebDispatch {
   busy() { return !!this.child; }
   enable(credentials: Record<string, string>) {
     if (this.mode !== "prod" || this.stopping || this.busy() ||
-        !["OPENROUTER_API_KEY", "GITHUB_TOKEN"].every(key =>
+        !(this.provider === "gufo" ? ["GITHUB_TOKEN"] : ["OPENROUTER_API_KEY", "GITHUB_TOKEN"]).every(key =>
           typeof credentials[key] === "string" && credentials[key].trim())) {
       throw new Error("Cannot enable submission");
     }
-    this.credentials = { OPENROUTER_API_KEY: credentials.OPENROUTER_API_KEY,
+    this.credentials = { OPENROUTER_API_KEY: this.provider === "gufo" ? "" : credentials.OPENROUTER_API_KEY,
       GITHUB_TOKEN: credentials.GITHUB_TOKEN };
   }
   async submit(prompt: string, rootAgent?: string): Promise<Acceptance> {

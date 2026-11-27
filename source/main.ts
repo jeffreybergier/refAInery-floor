@@ -15,10 +15,10 @@ async function main() {
   // Viewers read the saved registry through the HTTP reader. No refresh, locks,
   // or writes on test startup; a live run refreshes its own catalog at intake.
   const registry = mode === "prod"
-    ? new Registry(store, model.registry, fetch, "openrouter", new GitPublisher(storageRoot))
+    ? new Registry(store, model.registry, fetch, model.provider === "gufo" ? "gufo" : "openrouter", new GitPublisher(storageRoot))
     : undefined;
   await registry?.start();
-  const dispatcher = new RequestDispatcher(mode);
+  const dispatcher = new RequestDispatcher(mode, undefined, undefined, model.provider === "gufo" ? "gufo" : "openrouter");
   const activation = mode === "prod" ? await listenForActivation(dispatcher) : undefined;
   const server = createAppServer(undefined, store, mode, dispatcher);
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => {

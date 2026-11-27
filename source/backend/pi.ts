@@ -7,6 +7,7 @@ import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager
 import type { AgentSession, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Store, now, identity, publish, syncDirectory } from "./storage.ts";
 import type { Registry } from "./registry.ts";
+import { gufoBaseURL } from "./gufo.ts";
 import type { AgentDefinition } from "./agent-config.ts";
 import type { AgentWorkflow } from "./agent-workflow.ts";
 import { piExportDocument } from "./pi-export.ts";
@@ -129,6 +130,8 @@ export class PiAdapter {
       };
       return { id: entry.id, name: entry.id, api: "openai-completions" as const, reasoning: true,
         input: ["text" as const], contextWindow: limits.contextWindow,
+        ...(this.registry.provider === "gufo" ? { compat: { supportsStore: false,
+          supportsDeveloperRole: false, supportsReasoningEffort: false, maxTokensField: "max_tokens" as const } } : {}),
         // Ordinary agent calls remain provider-managed/uncapped. Native
         // compaction may use a real advertised output limit, never a fabricated one.
         maxTokens: frozenModel.maxOutputTokens ?? limits.contextWindow,
@@ -146,10 +149,12 @@ export class PiAdapter {
       this.runtime.registerNativeProvider(faux.provider);
       return;
     }
-    this.runtime.registerProvider("openrouter", {
-      api: "openai-completions", baseUrl: "https://openrouter.ai/api/v1", models,
+    const provider = this.registry.provider === "gufo" ? "gufo" : "openrouter";
+    this.runtime.registerProvider(provider, {
+      api: "openai-completions", baseUrl: provider === "gufo" ? gufoBaseURL : "https://openrouter.ai/api/v1", models,
     });
-    await this.runtime.setRuntimeApiKey("openrouter", this.apiKey);
+    // Pi's OpenAI-compatible transport requires a nonempty key. Gufo does not authenticate it.
+    await this.runtime.setRuntimeApiKey(provider, provider === "gufo" ? "gufo-local" : this.apiKey);
     this.apiKey = "";
   }
   async create(personality: Pick<AgentDefinition, "id" | "instructions" | "availableTools" | "allowedSkills">,
@@ -186,7 +191,8 @@ export class PiAdapter {
     const skills = await import(pathToFileURL(this.store.path(this.workflow.prefix, "config/extensions/skills.ts")).href);
     const configuration = this.workflow.state.configuration;
     const selected = configuration.agents.find(agent => agent.id === personality.id)?.model ?? this.selected;
-    const model = this.runtime.getModel(this.scripted ? "faux" : "openrouter", selected);
+    const provider = this.scripted ? "faux" : this.registry.provider === "gufo" ? "gufo" : "openrouter";
+    const model = this.runtime.getModel(provider, selected);
     const limits = this.modelLimits.get(selected);
     if (!model || !limits) throw new Error("Configured model unavailable");
     const outputCapacity = configuration.models.find(entry => entry.modelId === selected)?.maxOutputTokens;

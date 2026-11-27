@@ -23,7 +23,7 @@ export async function runAgentTree(options: RunOptions) {
   const publisher = options.git ? new GitPublisher(options.git.root) : undefined;
   const registry = scripted ? new Registry(store, options.registryURL,
     async () => Response.json(await readJSON(options.registryURL)), "faux", publisher)
-    : new Registry(store, options.registryURL, fetch, "openrouter", publisher);
+    : new Registry(store, options.registryURL, fetch, options.provider ?? "openrouter", publisher);
   const conversations = new Map<string, Conversation>();
   let flow: AgentWorkflow | undefined;
   const abort = () => { for (const conversation of conversations.values()) void conversation.session.abort(); };
@@ -46,7 +46,7 @@ export async function runAgentTree(options: RunOptions) {
         ? "Selected root agent must exist" : "Selected root agent must exist and have update_goal");
     }
     await registry.start();
-    if (!registry.current || registry.reference().registryFreshness !== "fresh") throw new Error("Fresh registry required");
+    if (!registry.current || registry.reference().registryFreshness !== "fresh") throw new Error(registry.provider === "gufo" ? "Gufo registry unavailable; start flash-next-q4 in Quickshell" : "Fresh registry required");
     // The default entry is the operator's selected model; agent-pinned models follow later.
     const modelIds = [...new Set([options.selectedModel, ...config.agents.map(agent => agent.model ?? options.selectedModel)])];
     const models = modelIds.map((modelId, index) => {
@@ -58,7 +58,7 @@ export async function runAgentTree(options: RunOptions) {
       const maxOutputTokens = resolveOutputLimit(
         (selected.top_provider as { max_completion_tokens?: unknown } | undefined)?.max_completion_tokens, limits.contextWindow);
       return { id: index === 0 ? "default" : `model-${index + 1}`,
-        provider: scripted ? "faux" : "openrouter", modelId, ...limits,
+        provider: registry.provider, modelId, ...limits,
         ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}) };
     });
     const request = await enqueue(store, options.prompt, rootAgent);

@@ -1,6 +1,7 @@
 import { mkdir, rm } from "node:fs/promises";
 import { Store, identity, now, names, readJSON } from "./storage.ts";
 import type { GitPublisher } from "./git-publisher.ts";
+import { fetchGufoCatalog, gufoRegistryURL } from "./gufo.ts";
 
 export interface RegistryModel {
   id: string;
@@ -9,8 +10,11 @@ export interface RegistryModel {
   supported_parameters?: string[];
   [key: string]: unknown;
 }
+export type LiveProvider = "openrouter" | "gufo";
+type RegistryProvider = LiveProvider | "faux";
+
 export interface Catalog {
-  schemaVersion: 1; id: string; provider: "openrouter" | "faux"; source: string;
+  schemaVersion: 1; id: string; provider: RegistryProvider; source: string;
   fetchedAt: string; currency: "USD"; tokenPriceUnit: "per-token";
   models: RegistryModel[];
 }
@@ -49,16 +53,18 @@ export class Registry {
   readonly store: Store;
   readonly source: string;
   readonly fetcher: typeof fetch;
-  readonly provider: "openrouter" | "faux";
+  readonly provider: RegistryProvider;
   readonly publisher?: Pick<GitPublisher, "preflight" | "publish">;
   constructor(store: Store, source: string, fetcher: typeof fetch = fetch,
-    provider: "openrouter" | "faux" = "openrouter",
+    provider: RegistryProvider = "openrouter",
     publisher?: Pick<GitPublisher, "preflight" | "publish">) {
     this.publisher = publisher;
     this.provider = provider;
-    this.store = store; this.source = source; this.fetcher = fetcher;
-    // V1 has exactly one reviewed public source, not an arbitrary credential URL.
-    if (provider === "openrouter" && source !== "https://openrouter.ai/api/v1/models") throw new Error("Unsupported registry source");
+    this.store = store; this.source = source;
+    this.fetcher = provider === "gufo" ? (url, init) => fetchGufoCatalog(String(url), init, fetcher) : fetcher;
+    // Live sources are fixed, not arbitrary credential URLs.
+    if ((provider === "openrouter" && source !== "https://openrouter.ai/api/v1/models") ||
+        (provider === "gufo" && source !== gufoRegistryURL)) throw new Error("Unsupported registry source");
   }
   async start() {
     await this.refresh();
@@ -110,7 +116,7 @@ export class Registry {
         if (!Number.isFinite(Date.parse(cached.fetchedAt))) throw new Error("Invalid registry date");
         stage = "registry-publication-failed";
         await this.publish(path, cached);
-        this.current = cached;
+        if (this.provider !== "gufo" && cached.provider === this.provider && cached.source === this.source) this.current = cached;
       }
       stage = "registry-refresh-failed";
       const response = await this.fetcher(this.source, { signal: AbortSignal.timeout(30000), redirect: "error" });
@@ -130,6 +136,7 @@ export class Registry {
       this.current = snapshot;
       this.failures = 0;
     } catch {
+      if (this.provider === "gufo") this.current = null;
       failure = stage;
       this.failures++;
     }

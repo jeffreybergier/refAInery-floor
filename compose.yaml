@@ -25,8 +25,7 @@ services:
         read_only: true
       # Image-installed dependencies, never the host's node_modules. Replaced
       # on image recreation by the launcher's --renew-anon-volumes option.
-      - type: volume
-        target: /app/node_modules
+      - /app/node_modules
       # Rebuildable viewer indexes never enter the storage Git repository.
       - type: volume
         source: viewer-cache
@@ -54,8 +53,15 @@ services:
         bind:
           create_host_path: false
     ports:
-      - 127.0.0.1:${REFAINERY_PORT:-8080}:8080
+      - 127.0.0.1:${REFAINERY_PORT:-8000}:8080
+    networks:
+      - gufo
     stop_grace_period: 60s
+
+networks:
+  gufo:
+    external: true
+    name: refainery-container-network
 
 volumes:
   viewer-cache:

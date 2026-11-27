@@ -1,10 +1,11 @@
 import { runAgentTree } from "./agent-runner.ts";
 import type { Scenario } from "./scenario.ts";
 import type { ModelLimits } from "./model-limits.ts";
+import type { LiveProvider } from "./registry.ts";
 
 export interface RunOptions extends ModelLimits {
   storage: string; config: string; prompt: string; selectedModel: string;
-  registryURL: string; apiKey: string; signal?: AbortSignal;
+  registryURL: string; provider?: LiveProvider; apiKey: string; signal?: AbortSignal;
   /** Live entry points always supply /workspace. Omission is for disposable fixtures. */
   workspaceRoot?: string;
   scenario?: Scenario;

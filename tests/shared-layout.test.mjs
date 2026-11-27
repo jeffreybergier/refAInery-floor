@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFile, access } from 'node:fs/promises';
-import { configRoot, storageRoot, workspaceRoot } from '../source/environment.ts';
+import { configRoot, storageRoot, workspaceRoot, modelConfiguration } from '../source/environment.ts';
 
 const invoke = (entry, mode, extra = '') => {
   const script = `import { registerHooks } from 'node:module';
@@ -59,10 +59,11 @@ test('test boot never constructs the registry refresher or activation listener',
   assert.match(result.stdout, /no automatic dispatch/);
 });
 
-test('production server wires registry publication without starting agent execution', () => {
+test('production server wires registry publication without starting agent execution', async () => {
+  const model = await modelConfiguration();
   const result = invoke('main', 'prod', `
     if (url.endsWith('/source/backend/registry.ts')) return { format: 'module', shortCircuit: true,
-      source: 'export class Registry { constructor(store, source, fetcher, provider, publisher) { if (provider !== "openrouter" || publisher?.root !== "/storage-repo" || typeof publisher.publish !== "function") throw Error("MISSING_REGISTRY_PUBLISHER"); } async start() {} async stop() {} }' };
+      source: 'export class Registry { constructor(store, source, fetcher, provider, publisher) { if (!["openrouter", "gufo"].includes(provider) || provider !== ${JSON.stringify(model.provider)} || publisher?.root !== "/storage-repo" || typeof publisher.publish !== "function") throw Error("MISSING_REGISTRY_PUBLISHER"); } async start() {} async stop() {} }' };
     if (url.endsWith('/source/backend/web-dispatch.ts')) return { format: 'module', shortCircuit: true,
       source: 'export class RequestDispatcher { stop() {} } export const listenForActivation = async () => ({ close() {} });' };
     if (url.endsWith('/source/server.ts')) return { format: 'module', shortCircuit: true,

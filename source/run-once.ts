@@ -15,10 +15,11 @@ try {
   } });
   const mode = environment();
   if (mode !== "prod") throw new Error("Test mode is viewer-only; use disposable checks for offline execution");
-  if (!apiKey.trim()) throw new Error("Live runs require OPENROUTER_API_KEY");
+  const model = await modelConfiguration();
+  if (model.provider === "faux") throw new Error("Scripted models are not available for live runs");
+  if (model.provider === "openrouter" && !apiKey.trim()) throw new Error("Live runs require OPENROUTER_API_KEY");
   configureGitHubEnvironment(mode);
   if (values["prompt-file"] && values["prompt-stdin"]) throw new Error("Choose one prompt source");
-  const model = await modelConfiguration();
   let prompt = values["prompt-file"] ? await readFile(values["prompt-file"], "utf8") : undefined;
   if (values["prompt-stdin"]) {
     process.stdin.setEncoding("utf8");
@@ -28,7 +29,7 @@ try {
   if (!prompt) throw new Error("A production request needs --prompt-file or --prompt-stdin");
   const result = await runOnce({ storage: storageRoot, workspaceRoot, config: configRoot, prompt,
     selectedModel: model.model, contextWindow: model.contextWindow,
-    compactionReserveTokens: model.compactionReserveTokens, registryURL: model.registry,
+    compactionReserveTokens: model.compactionReserveTokens, registryURL: model.registry, provider: model.provider,
     apiKey, rootAgent: values["root-agent"], signal: controller.signal,
     git: { root: storageRepositoryRoot },
     onAccepted: (record) => process.send?.({ type: "accepted", ...record }),

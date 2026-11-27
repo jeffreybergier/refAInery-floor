@@ -22,6 +22,11 @@ class CredentialTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, missing):
                     refinery.production_credentials()
 
+    def test_gufo_only_needs_the_existing_github_credential(self):
+        with patch.object(refinery.subprocess, "run") as run:
+            run.return_value.stdout = json.dumps({"fields": [{"label": "GITHUB_TOKEN", "value": "git"}]})
+            self.assertEqual(refinery.production_credentials("gufo"), {"GITHUB_TOKEN": "git"})
+
     def test_sdk_mount_is_only_the_archive_directory_with_legacy_fallback(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
@@ -37,6 +42,8 @@ class CredentialTests(unittest.TestCase):
 class LauncherTests(unittest.TestCase):
     def setUp(self):
         self.call = self.enterContext(patch.object(refinery.subprocess, "call", return_value=0))
+        self.engine = self.enterContext(patch.object(refinery.shutil, "which", return_value="/usr/bin/docker"))
+        self.enterContext(patch.object(refinery, "selected_provider", return_value="openrouter"))
         self.key = self.enterContext(patch.object(refinery, "production_credentials", return_value={
             "OPENROUTER_API_KEY": "test-secret", "GITHUB_TOKEN": "test-github-secret"}))
 
@@ -57,6 +64,12 @@ class LauncherTests(unittest.TestCase):
                 self.assertEqual(env["GH_TOKEN"], "")
                 self.assertNotIn("--volume", command)
         self.key.assert_not_called()
+
+    def test_podman_fallback_and_default_ui_port(self):
+        self.engine.return_value = None
+        command, env = self.launch("test", "serve")
+        self.assertEqual(command[:4], ["podman", "compose", "--project-name", "refainery"])
+        self.assertEqual(env["REFAINERY_PORT"], "8000")
 
     def test_prod_view_does_not_require_1password(self):
         command, env = self.launch("prod", "serve", "--port", "8090")
