@@ -59,7 +59,7 @@ before attaching logs, fetching credentials, or running an exec action. On
 startup failure it prints the service's recent logs and exits nonzero. These
 requirements apply to test/viewer startup too; building the image needs no SDKs.
 No Docker socket, SSH directory, privileged mode, or host browser tooling is used.
-The UI binds to localhost. External prompt files arrive over stdin.
+The UI binds to localhost by default. External prompt files arrive over stdin.
 
 The writable container and storage are a **trusted-agent boundary**, not
 isolation between agents and the controller. Agents with shell access can modify
@@ -88,8 +88,16 @@ Open `http://127.0.0.1:8000`. `serve` attaches without dispatching anything;
 `--detach` leaves it running in the background. Test mode cannot submit, execute,
 or archive requests. It reads saved registry data without refreshing or writing
 it. Live execution requires explicit authorization below. Use the same `--port`
-for all commands. Ctrl-C stops the service and active work; `test stop` removes
+and `--bind` for commands that use the running service. Ctrl-C stops the service and active work; `test stop` removes
 the service and dependency volume, never saved data or workspaces.
+
+Use `--bind 0.0.0.0` (Quickshell **Whole network**) to publish on all host IPv4
+interfaces instead of **System only** (`127.0.0.1`). Use the machine's IPv4 address
+or hostname at port 8000; the launcher also recognizes the local Tailscale DNS
+name if available. Same-origin submission checks still apply. There is no client
+authentication: after `--enable-submit`, anyone who can reach the port can submit
+jobs. Use whole-network mode only on trusted networks. Switching the bind address
+recreates the service, so let active jobs finish first.
 
 Switching between test/prod recreates the same service and clears in-memory
 credentials. Stop active work deliberately before switching; the launcher does

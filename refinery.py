@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 
@@ -44,11 +45,25 @@ def compose(args):
             "--file", str(ROOT / "compose.yaml")]
 
 
+def network_hostnames():
+    hostname = socket.gethostname()
+    names = {hostname, f"{hostname.split('.')[0]}.local"}
+    try:
+        result = subprocess.run(["tailscale", "status", "--json"], capture_output=True,
+                                text=True, check=True, timeout=2)
+        dns_name = (json.loads(result.stdout).get("Self") or {}).get("DNSName", "")
+        if dns_name:
+            names.add(dns_name.rstrip("."))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass  # Network mode also works without Tailscale.
+    return ",".join(sorted(names))
+
+
 def start_command(args):
     # Container boot validates/installs SDKs before opening the HTTP server.
     # Wait for health, not merely a running container, before granting keys or
-    # executing any action. --wait implies detached mode.
-    return compose(args) + ["up", "--no-build", "--renew-anon-volumes",
+    # executing any action. Podman Compose needs --detach explicitly with --wait.
+    return compose(args) + ["up", "--detach", "--no-build", "--renew-anon-volumes",
                             "--wait", "--wait-timeout", "600", "app"]
 
 
@@ -96,7 +111,9 @@ def main(argv=None):
     sub.add_parser("stop", help="Stop the service and remove its disposable dependency volume")
     for action in (serve, run, archive, check):
         action.add_argument("--port", type=int, default=8000,
-                            help="Local viewer port (use the same value for all service commands)")
+                            help="Host UI port (use the same value for all service commands)")
+        action.add_argument("--bind", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1",
+                            help="Host IPv4 listen address (0.0.0.0 allows network submissions when enabled)")
     args = parser.parse_args(argv)
     if getattr(args, "enable_submit", False) and args.environment != "prod":
         parser.error("--enable-submit is production-only; test mode is viewer-only")
@@ -109,10 +126,13 @@ def main(argv=None):
             parser.error("prod run requires --prompt-file")
         if args.prompt_file and not args.prompt_file.is_file():
             parser.error("prompt file does not exist")
+    bind = getattr(args, "bind", "127.0.0.1")
     env = dict(os.environ)
     env.update(REFAINERY_ENV=args.environment,
                REFAINERY_SDK_ARCHIVES=str(sdk_archives()),
                REFAINERY_PORT=str(getattr(args, "port", 8000)),
+               REFAINERY_BIND=bind,
+               REFAINERY_NETWORK_HOSTNAMES=network_hostnames() if bind == "0.0.0.0" else "",
                OPENROUTER_API_KEY="", GITHUB_TOKEN="", GH_TOKEN="")
     try:
         if args.action not in ("build", "stop"):

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { stringify } from 'yaml';
 import { once } from 'node:events';
+import { request } from 'node:http';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -82,6 +83,33 @@ test('submission accepts only explicit same-origin JSON and preserves prompt', a
   assert.deepEqual(prompts, [{ prompt, rootAgent: 'orchestrator' }]);
   assert.equal((await post({ prompt, rootAgent: 'alternate' })).status, 202);
   assert.deepEqual(prompts.at(-1), { prompt, rootAgent: 'alternate' });
+});
+test('whole-network mode accepts jobs from IP and known DNS origins, not arbitrary or cross-site origins', async t => {
+  for (const [key, value] of Object.entries({ REFAINERY_BIND: '0.0.0.0',
+    REFAINERY_NETWORK_HOSTNAMES: 'refainery,refainery.local,refainery.example.ts.net' })) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
+  let calls = 0;
+  const { origin, headers } = await setup(t, { enabled: () => true, busy: () => false,
+    submit: async () => { calls++; return { requestId: 'request-test', runId: 'run-test' }; } });
+  // Use raw HTTP so the dial address can differ from the Host under test.
+  const post = (host, site = `http://${host}`) => new Promise((resolve, reject) => {
+    const req = request(origin + '/api/requests', { method: 'POST',
+      headers: { ...headers, Host: host, Origin: site } }, response => {
+      response.resume();
+      resolve(response.statusCode);
+    });
+    req.on('error', reject);
+    req.end(JSON.stringify({ prompt: 'Hello' }));
+  });
+  for (const host of ['192.168.0.118:8000', '100.91.21.96:8000', 'refainery.example.ts.net:8000']) {
+    assert.equal(await post(host), 202);
+  }
+  assert.equal(await post('192.168.0.118:8000', 'https://wrong.example'), 403);
+  assert.equal(await post('evil.example'), 403);
+  assert.equal(calls, 3);
 });
 test('root chooser exposes only eligible identities and revalidates current permissions', async t => {
   let calls = 0;

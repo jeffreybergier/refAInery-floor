@@ -70,12 +70,20 @@ class LauncherTests(unittest.TestCase):
         command, env = self.launch("test", "serve")
         self.assertEqual(command[:4], ["podman", "compose", "--project-name", "refainery"])
         self.assertEqual(env["REFAINERY_PORT"], "8000")
+        self.assertEqual(env["REFAINERY_BIND"], "127.0.0.1")
+        self.assertEqual(env["REFAINERY_NETWORK_HOSTNAMES"], "")
+
+    def test_whole_network_publishes_all_interfaces_with_host_aliases(self):
+        with patch.object(refinery, "network_hostnames", return_value="refainery,refainery.local"):
+            _, env = self.launch("test", "serve", "--bind", "0.0.0.0")
+        self.assertEqual(env["REFAINERY_BIND"], "0.0.0.0")
+        self.assertEqual(env["REFAINERY_NETWORK_HOSTNAMES"], "refainery,refainery.local")
 
     def test_prod_view_does_not_require_1password(self):
         command, env = self.launch("prod", "serve", "--port", "8090")
         self.assertEqual(command[-3:], ["logs", "--follow", "app"])
-        self.assertEqual(self.call.call_args_list[0].args[0][-7:],
-                         ["up", "--no-build", "--renew-anon-volumes", "--wait", "--wait-timeout", "600", "app"])
+        self.assertEqual(self.call.call_args_list[0].args[0][-8:],
+                         ["up", "--detach", "--no-build", "--renew-anon-volumes", "--wait", "--wait-timeout", "600", "app"])
         self.assertEqual(env["REFAINERY_ENV"], "prod")
         self.assertEqual(env["REFAINERY_PORT"], "8090")
         self.assertEqual(env["GITHUB_TOKEN"], "")
@@ -86,7 +94,7 @@ class LauncherTests(unittest.TestCase):
             activate.return_value.returncode = 0
             self.assertEqual(refinery.main(["prod", "serve", "--enable-submit", "--detach", "--port", "8090"]), 0)
         start = self.call.call_args
-        self.assertEqual(start.args[0][-7:], ["up", "--no-build", "--renew-anon-volumes", "--wait", "--wait-timeout", "600", "app"])
+        self.assertEqual(start.args[0][-8:], ["up", "--detach", "--no-build", "--renew-anon-volumes", "--wait", "--wait-timeout", "600", "app"])
         self.assertEqual(start.kwargs["env"]["GITHUB_TOKEN"], "")
         self.key.assert_called_once()
         invocation = activate.call_args
@@ -114,7 +122,7 @@ class LauncherTests(unittest.TestCase):
             prompt.write_text("Test")
             command, env = self.launch("prod", "run", "--prompt-file", str(prompt))
         start, startup_env, _ = seen[0]
-        self.assertEqual(start[-7:], ["up", "--no-build", "--renew-anon-volumes", "--wait", "--wait-timeout", "600", "app"])
+        self.assertEqual(start[-8:], ["up", "--detach", "--no-build", "--renew-anon-volumes", "--wait", "--wait-timeout", "600", "app"])
         self.assertEqual(startup_env["OPENROUTER_API_KEY"], "")
         self.assertEqual(startup_env["GITHUB_TOKEN"], "")
         self.assertEqual(seen[1][2], b"Test")

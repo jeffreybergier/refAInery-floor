@@ -16,6 +16,8 @@ services:
       retries: 3
     environment:
       REFAINERY_MODE: ${REFAINERY_ENV:-test}
+      REFAINERY_BIND: ${REFAINERY_BIND:-127.0.0.1}
+      REFAINERY_NETWORK_HOSTNAMES: ${REFAINERY_NETWORK_HOSTNAMES:-}
       REFAINERY_CACHE_DIR: /cache
       ALTIVEC_SDK_ARCHIVE_DIR: /sdk-archives
     volumes:
@@ -53,7 +55,7 @@ services:
         bind:
           create_host_path: false
     ports:
-      - 127.0.0.1:${REFAINERY_PORT:-8000}:8080
+      - ${REFAINERY_BIND:-127.0.0.1}:${REFAINERY_PORT:-8000}:8080
     networks:
       - gufo
     stop_grace_period: 60s
