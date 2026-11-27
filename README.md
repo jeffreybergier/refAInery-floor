@@ -301,6 +301,37 @@ read-only. Failed publication retains the snapshot for recovery and records an
 explicit registry error, rather than silently accumulating more untracked files.
 See [registry snapshot publication](docs/registry-snapshots.md).
 
+### Unattended Gufo startup on refAInery
+
+The `refainery-start@.service` systemd user unit on this host is an on-demand
+launcher, separate from the interactive Quickshell button. Give a 1Password
+service account read access to a dedicated `refAInery Automation` vault. Create
+one item there named `refAInery GitHub` with a single `GITHUB_TOKEN` field. Use
+an appropriately scoped GitHub token; do not copy the interactive item or its
+OpenRouter key. This launcher only supports the Gufo provider.
+
+On the host, use Bash to provision the service-account token without putting it
+on the command line, in shell history, or in a plaintext file:
+
+```bash
+(
+  umask 077
+  mkdir -p "$HOME/.local/state/refainery"
+  read -rsp '1Password service-account token: ' refainery_op_token || exit
+  printf '\n'
+  printf '%s' "$refainery_op_token" | systemd-creds encrypt --user \
+    --name=op-service-account-token - "$HOME/.local/state/refainery/op-service-account-token.cred"
+)
+```
+
+Start with `systemctl --user start refainery-start@127.0.0.1.service`. For
+whole-network access, deliberately use `refainery-start@0.0.0.0.service` instead.
+There is no web client login; anyone who can reach the whole-network port can
+submit. The oneshot ends after enabling submissions, and the container stays up.
+Use the usual `refinery.py prod stop` to stop it (not `systemctl stop`). Only the
+host-side `op` process receives the 1Password token; the selected GitHub token
+still goes to the app's existing production activation path.
+
 ## Runtime, context and interruptions
 
 `model.json` selects the default model and optionally sets `contextWindow`

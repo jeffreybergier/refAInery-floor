@@ -10,6 +10,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent
+AUTOMATION_CREDENTIAL = "op-service-account-token"
+AUTOMATION_SECRET = "op://refAInery Automation/refAInery GitHub/GITHUB_TOKEN"
 
 
 def selected_provider():
@@ -31,6 +33,20 @@ def production_credentials(provider="openrouter"):
     return credentials
 
 
+def automation_credentials(credential, env):
+    token = credential.read_text().strip()
+    if not token:
+        raise RuntimeError("Systemd service-account credential is empty")
+    op_env = {key: value for key, value in env.items() if not key.startswith("OP_")}
+    op_env["OP_SERVICE_ACCOUNT_TOKEN"] = token
+    result = subprocess.run(["op", "read", AUTOMATION_SECRET], env=op_env,
+                            capture_output=True, text=True, check=True, timeout=60)
+    value = result.stdout.rstrip("\r\n")
+    if not value.strip():
+        raise RuntimeError("Automation item has no GitHub token")
+    return {"GITHUB_TOKEN": value}
+
+
 def sdk_archives(home=None):
     """Mount only SDK archives, never the containing home directory."""
     root = (home or Path.home()) / ".altivec"
@@ -45,12 +61,12 @@ def compose(args):
             "--file", str(ROOT / "compose.yaml")]
 
 
-def network_hostnames():
+def network_hostnames(env=None):
     hostname = socket.gethostname()
     names = {hostname, f"{hostname.split('.')[0]}.local"}
     try:
-        result = subprocess.run(["tailscale", "status", "--json"], capture_output=True,
-                                text=True, check=True, timeout=2)
+        result = subprocess.run(["tailscale", "status", "--json"], env=env,
+                                capture_output=True, text=True, check=True, timeout=2)
         dns_name = (json.loads(result.stdout).get("Self") or {}).get("DNSName", "")
         if dns_name:
             names.add(dns_name.rstrip("."))
@@ -102,6 +118,8 @@ def main(argv=None):
     serve.add_argument("--enable-submit", action="store_true",
                        help="Authorize production web execution using 1Password; no work starts on boot")
     serve.add_argument("--detach", action="store_true", help="Leave the server running in the background")
+    serve.add_argument("--systemd-credentials", action="store_true",
+                       help="Read the dedicated Gufo automation item using a systemd credential")
     run = sub.add_parser("run", help="Execute a request inside the app service")
     run.add_argument("--prompt-file", type=Path)
     run.add_argument("--root-agent", help="Agent catalog ID to use as this request's root")
@@ -126,13 +144,27 @@ def main(argv=None):
             parser.error("prod run requires --prompt-file")
         if args.prompt_file and not args.prompt_file.is_file():
             parser.error("prompt file does not exist")
+    automation = getattr(args, "systemd_credentials", False)
+    credential = None
+    if automation:
+        if args.environment != "prod" or not args.enable_submit or not args.detach:
+            parser.error("--systemd-credentials requires prod serve --enable-submit --detach")
+        directory = os.environ.get("CREDENTIALS_DIRECTORY")
+        if not directory or not (credential := Path(directory) / AUTOMATION_CREDENTIAL).is_file():
+            parser.error("The systemd service-account credential is not provisioned")
+        if selected_provider() != "gufo":
+            parser.error("The systemd automation item supports Gufo only")
     bind = getattr(args, "bind", "127.0.0.1")
     env = dict(os.environ)
+    # Keep host-side 1Password configuration out of Compose and app activation.
+    for name in tuple(env):
+        if name.startswith("OP_") or name == "CREDENTIALS_DIRECTORY":
+            env.pop(name)
     env.update(REFAINERY_ENV=args.environment,
                REFAINERY_SDK_ARCHIVES=str(sdk_archives()),
                REFAINERY_PORT=str(getattr(args, "port", 8000)),
                REFAINERY_BIND=bind,
-               REFAINERY_NETWORK_HOSTNAMES=network_hostnames() if bind == "0.0.0.0" else "",
+               REFAINERY_NETWORK_HOSTNAMES=network_hostnames(env) if bind == "0.0.0.0" else "",
                OPENROUTER_API_KEY="", GITHUB_TOKEN="", GH_TOKEN="")
     try:
         if args.action not in ("build", "stop"):
@@ -144,7 +176,8 @@ def main(argv=None):
                                 cwd=ROOT, env=env)
                 return result
         if args.action == "serve" and args.enable_submit:
-            credentials = production_credentials(selected_provider())
+            credentials = (automation_credentials(credential, env) if credential is not None
+                           else production_credentials(selected_provider()))
             result = subprocess.run(compose(args) + ["exec", "-T", "app", "node",
                                     "source/enable-submission.ts"], cwd=ROOT, env=env,
                                     input=json.dumps(credentials), text=True)

@@ -104,6 +104,45 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(invocation.kwargs["env"]["OPENROUTER_API_KEY"], "")
         self.assertNotIn("test-secret", " ".join(invocation.args[0]))
 
+    def test_systemd_launch_reads_only_the_automation_field_and_keeps_its_token_out_of_compose(self):
+        self.call.side_effect = lambda *args, **kwargs: calls.append("compose") or 0
+        calls = []
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.dict("os.environ", {"CREDENTIALS_DIRECTORY": directory,
+                                          "OP_CONNECT_TOKEN": "ambient-connect",
+                                          "OP_SERVICE_ACCOUNT_TOKEN": "ambient-service"}), \
+                patch.object(refinery, "selected_provider", return_value="gufo"), \
+                patch.object(refinery.subprocess, "run") as run:
+            (Path(directory) / refinery.AUTOMATION_CREDENTIAL).write_text("service-token\n")
+
+            def capture(command, **kwargs):
+                env = kwargs["env"]
+                self.assertNotIn("CREDENTIALS_DIRECTORY", env)
+                self.assertNotIn("OP_CONNECT_TOKEN", env)
+                if command[0] == "op":
+                    calls.append("op")
+                    self.assertEqual(command, ["op", "read", refinery.AUTOMATION_SECRET])
+                    self.assertEqual(env["OP_SERVICE_ACCOUNT_TOKEN"], "service-token")
+                    return refinery.subprocess.CompletedProcess(command, 0, stdout="narrow-github-token\n")
+                calls.append("activate")
+                self.assertNotIn("OP_SERVICE_ACCOUNT_TOKEN", env)
+                self.assertEqual(json.loads(kwargs["input"]), {"GITHUB_TOKEN": "narrow-github-token"})
+                return refinery.subprocess.CompletedProcess(command, 0)
+
+            run.side_effect = capture
+            command, env = self.launch("prod", "serve", "--enable-submit", "--detach", "--systemd-credentials")
+        self.assertEqual(calls, ["compose", "op", "activate"])
+        self.assertEqual(command[-1], "app")
+        self.assertNotIn("OP_SERVICE_ACCOUNT_TOKEN", env)
+        self.assertNotIn("CREDENTIALS_DIRECTORY", env)
+        self.key.assert_not_called()
+
+    def test_systemd_launch_without_a_credential_never_starts_compose(self):
+        with patch.dict("os.environ", {"CREDENTIALS_DIRECTORY": ""}), self.assertRaises(SystemExit):
+            refinery.main(["prod", "serve", "--enable-submit", "--detach", "--systemd-credentials"])
+        self.call.assert_not_called()
+        self.key.assert_not_called()
+
     def test_test_web_cannot_request_production_credentials(self):
         with self.assertRaises(SystemExit):
             refinery.main(["test", "serve", "--enable-submit"])
