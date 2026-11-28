@@ -48,6 +48,7 @@
         "id": {"type": "string", "pattern": "^\\S+$", "maxLength": 512},
         "contextWindow": {"$ref": "#/$defs/positive"}, "maxOutputTokens": {"$ref": "#/$defs/positive"},
         "tools": {"type": "boolean"}, "reasoning": {"type": "boolean"},
+        "thinkingLevel": {"enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"]},
         "input": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["text", "image"]}},
         "pricing": {"anyOf": [{"$ref": "#/$defs/pricing"}, {"type": "null"}]}
       }

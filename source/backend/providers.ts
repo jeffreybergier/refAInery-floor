@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020.js";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { readJSON, Store } from "./storage.ts";
 import { Registry } from "./registry.ts";
 import { resolveModelLimits, resolveOutputLimit, validateModelLimits, type ModelLimits } from "./model-limits.ts";
@@ -15,9 +16,10 @@ export interface ModelPricing {
   currency: "USD"; unit: "per-million-tokens";
   input: number | null; output: number | null; cacheRead: number | null; cacheWrite: number | null;
 }
+export const defaultThinkingLevel: ModelThinkingLevel = "medium";
 export interface OfferedModel {
   id: string; contextWindow: number; maxOutputTokens?: number; tools: boolean;
-  reasoning?: boolean; input?: ("text" | "image")[]; pricing?: ModelPricing | null;
+  reasoning?: boolean; thinkingLevel?: ModelThinkingLevel; input?: ("text" | "image")[]; pricing?: ModelPricing | null;
 }
 export interface ProviderDefinition {
   id: string; name: string; adapter: Adapter; baseUrl: string; auth: ProviderAuth;
@@ -31,7 +33,7 @@ export interface FrozenModel {
   id: string; provider: string; modelId: string; contextWindow: number;
   compactionReserveTokens?: number; maxOutputTokens?: number;
   connection?: { adapter: Adapter; baseUrl: string; auth: ProviderAuth };
-  pricing?: ModelPricing | null; tools?: true; reasoning?: boolean; input?: ("text" | "image")[];
+  pricing?: ModelPricing | null; tools?: true; reasoning?: boolean; thinkingLevel?: ModelThinkingLevel; input?: ("text" | "image")[];
   registrySnapshotId?: string; registryPath?: string;
 }
 export const bindingKey = (binding: ModelBinding) => JSON.stringify([binding.provider, binding.model]);
@@ -155,7 +157,8 @@ export class ProviderCatalogs {
     return { id, provider: provider.id, modelId: offered.id, ...limits,
       ...(offered.maxOutputTokens === undefined ? {} : { maxOutputTokens: Math.min(offered.maxOutputTokens, limits.contextWindow) }),
       connection: { adapter: provider.adapter, baseUrl: provider.baseUrl, auth: structuredClone(provider.auth) },
-      pricing: structuredClone(offered.pricing ?? null), tools: true, reasoning: offered.reasoning ?? false, input: [...(offered.input ?? ["text"])],
+      pricing: structuredClone(offered.pricing ?? null), tools: true, reasoning: offered.reasoning ?? false,
+      thinkingLevel: offered.thinkingLevel ?? defaultThinkingLevel, input: [...(offered.input ?? ["text"])],
       ...(registry?.current ? { registrySnapshotId: registry.current.id,
         registryPath: `${registry.prefix}/snapshots/${registry.current.fetchedAt.replace(/[:.]/g, "-")}-${registry.current.id}.json` } : {}) };
   }

@@ -82,6 +82,17 @@ verified `tools: true`, a positive `contextWindow`, optional actual
 Messages requires explicit output capacity. Host tools such as `pw` do not
 depend on provider-specific web tool support.
 
+refAInery requests `medium` thinking for every model by default, including models
+from OpenRouter catalog discovery. In an explicit `providers[].models[]` entry,
+set `thinkingLevel` to override it (for example, `"reasoning": true,
+"thinkingLevel": "high"`). `reasoning` describes model capability; `thinkingLevel`
+selects the requested effort. Valid levels are `off`, `minimal`, `low`, `medium`,
+`high`, `xhigh`, and `max`. Use `off` to opt out explicitly. Pi adjusts the
+request to the model's supported levels; models without reasoning support still
+run without thinking. The requested level is frozen with the model for each run.
+To override a discovery model's level, use an explicit model list for that provider
+instead of catalog discovery.
+
 Pi 1.5's Google Generative AI adapter does not support a scoped custom fetch.
 Google therefore requires `auth.type: api-key`; `none` and custom-header Google
 configurations are rejected before execution. It uses native API-key transport

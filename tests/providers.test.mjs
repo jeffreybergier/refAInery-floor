@@ -43,6 +43,7 @@ test('schema validates protocol metadata, bindings, prices and credential-free U
     p => p.models.push({ ...p.models[0] }), p => p.models[0].maxOutputTokens = 999999,
     p => p.adapter = 'unknown', p => p.adapter = 'google-generative-ai',
     p => p.models[0].pricing = { currency: 'USD', input: 0 },
+    p => p.models[0].thinkingLevel = 'unsupported',
   ]) {
     const value = config(); change(value.providers[0]); assert.throws(() => validateProviders(value));
   }

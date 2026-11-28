@@ -31,6 +31,28 @@ test('real Pi executes a durably queued request through an unauthenticated provi
   assert(raw.includes('refainery-scheduling'));
 });
 
+for (const [label, reasoning, thinkingLevel, sent] of [
+  ['default', true, undefined, 'medium'],
+  ['model override', true, 'high', 'high'],
+  ['explicit opt-out', true, 'off', undefined],
+  ['unsupported capability', false, 'high', undefined],
+]) {
+  test(`real Pi applies ${label} thinking to the provider request`, async t => {
+    const f = await workshop(t, { providers: p => {
+      const provider = p('p');
+      Object.assign(provider.models[0], { reasoning, ...(thinkingLevel === undefined ? {} : { thinkingLevel }) });
+      return [provider];
+    } });
+    await f.dispatcher.submit('Offline thinking fixture');
+    const final = await f.settle();
+    assert.equal(final.requests[0].status, 'completed');
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.calls[0].body.reasoning_effort, sent);
+    const run = await loadRun(new Store(f.storage), final.requests[0].runId);
+    assert.equal(run.state.configuration.models[0].thinkingLevel, thinkingLevel ?? 'medium');
+  });
+}
+
 for (const adapter of ['openrouter', 'openai-responses', 'anthropic-messages', 'google-generative-ai']) {
   test(`real Pi uses the native ${adapter} protocol without transport replacement`, async t => {
     const f = await workshop(t, { providers: p => [{ ...p('p'), adapter,

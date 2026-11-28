@@ -15,7 +15,7 @@ import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import type { ScriptedResponses } from "./scenario.ts";
 import { resolveModelLimits } from "./model-limits.ts";
 import { ToolOnlyRounds, toolOnlyRoundInterval } from "./tool-only-rounds.ts";
-import { apiFor, bindingKey, modelBinding, type FrozenModel } from "./providers.ts";
+import { apiFor, bindingKey, defaultThinkingLevel, modelBinding, type FrozenModel } from "./providers.ts";
 import type { ProviderScheduler, ExecutionSlot, Priority, SchedulingEvent } from "./scheduler.ts";
 import { diagnosticFetch, observeRequest, observeFailure, observeStreamFailure,
   type ModelDiagnostics } from "./model-diagnostics.ts";
@@ -180,7 +180,7 @@ export class PiAdapter {
       };
       return { id: frozenModel.modelId, name: frozenModel.modelId,
         api: frozenModel.connection ? apiFor(frozenModel.connection.adapter) : "openai-completions" as const,
-        reasoning: frozenModel.reasoning ?? true,
+        reasoning: frozenModel.reasoning ?? entry?.supported_parameters?.includes("reasoning") ?? false,
         input: frozenModel.input ?? ["text" as const], contextWindow: limits.contextWindow,
         maxTokens: frozenModel.maxOutputTokens ?? limits.contextWindow,
         cost: { input: price("prompt", "input"), output: price("completion", "output"),
@@ -359,7 +359,7 @@ export class PiAdapter {
     // handling. Application extensions add workflow, skills, and opt-in host tools.
     const { session } = await createAgentSession({ cwd: this.workspace, agentDir, model,
       modelRuntime: this.runtime, sessionManager: manager, settingsManager, resourceLoader,
-      thinkingLevel: "off", tools: expected });
+      thinkingLevel: frozenModel.thinkingLevel ?? defaultThinkingLevel, tools: expected });
     await session.bindExtensions({});
     this.sessions.add(session);
     gate = binding.instanceId === "agent-001" && this.execution?.initialSlot && this.execution.initialSlot.phase !== "closed"
