@@ -39,10 +39,6 @@ test('v3 config declares only descriptions and grants host tools by name', async
   assert.deepEqual(config.extensions.map(extension => extension.name), ['workflow', 'skills', 'host-tools']);
   const flow = await testWorkflow(new Store(root), config, 'Check a host tool');
   validateAgentCheckpoint(flow.state);
-  const old = structuredClone(flow.state);
-  old.configuration.agents[0].availableTools.push('web_search', 'web_fetch');
-  old.configuration.extensions.push({ ...old.configuration.extensions[0], name: 'web-search' });
-  validateAgentCheckpoint(old); // Historical grants and frozen source remain readable.
   const workspace = join(root, 'workspace'); await mkdir(workspace);
   const registry = { current: { models: [{ id: 'test', context_length: 250000, supported_parameters: ['tools'] }] },
     reference: () => ({ registrySnapshotId: null, registryFreshness: 'fresh' }) };
@@ -53,7 +49,7 @@ test('v3 config declares only descriptions and grants host tools by name', async
   await adapter.initialize();
   const id = flow.state.rootAgentId, definition = config.agents[0];
   const agent = await adapter.create(definition, id, {
-    instanceId: id, root: true, allowedAgents: [], prompts: {}, lifecycle: definition.prompts,
+    instanceId: id, allowedAgents: [], lifecycle: definition.prompts,
     action: () => { throw new Error('Unexpected workflow action'); }, yielded: () => false,
   });
   t.after(() => agent.session.dispose());

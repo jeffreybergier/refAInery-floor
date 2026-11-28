@@ -144,8 +144,8 @@ test('real Pi HTTP failure persists diagnostics in inference and visible native 
   t.mock.method(globalThis, 'fetch', async (input, init) => {
     calls++; sent = JSON.parse(init.body);
     assert.match(String(input), /^https:\/\/openrouter.ai\//);
-    return Response.json({ error: { code: 'context_length_exceeded', param: 'messages',
-      message: 'Maximum context length is 1000 tokens; you requested 2000 tokens.' } },
+    return Response.json({ error: { code: 'invalid_request_error', param: 'messages',
+      message: 'Messages failed integrity check; retry with a fresh conversation.' } },
     { status: 400, headers: { 'x-request-id': 'req_offline-diagnostics' } });
   });
   await adapter.initialize();
@@ -159,7 +159,7 @@ test('real Pi HTTP failure persists diagnostics in inference and visible native 
   assert.equal(inference.revision, 2);
   assert.equal(inference.status, 'error');
   assert.equal(inference.diagnostics.http.status, 400);
-  assert.equal(inference.diagnostics.failure.category, 'context-limit');
+  assert.equal(inference.diagnostics.failure.category, 'invalid-request');
   assert.equal(inference.diagnostics.request.messages, sent.messages.length);
   assert.deepEqual(inference.diagnostics.request.outputLimits, {});
   const transcript = await readSession(store, flow.prefix, saved.sessions[0]);

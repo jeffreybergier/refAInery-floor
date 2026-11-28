@@ -95,9 +95,9 @@ and offline fixtures using the same YAML parser as production.
 - Unknown parents, cycles, invalid fields, missing skills and invalid delegation
   fail boot before the server starts and fail intake before accepting a request.
 - `model` inherits as one binding. If absent throughout the chain it uses
-  `providers.json`'s `defaultModel` (or the read-only legacy OpenRouter fallback).
-  Prefer `model: {provider: provider-id, model: model-id}`; a legacy string uses
-  the default provider. An explicit pair replaces the entire inherited pair.
+  `providers.json`'s `defaultModel`. Prefer
+  `model: {provider: provider-id, model: model-id}`; a bare string names a model
+  on the default provider. An explicit pair replaces the entire inherited pair.
   See [provider scheduling](../../../docs/provider-scheduling.md).
 
 `{{ SUPER }}` means the immediate parent's **already resolved value of the same
@@ -208,11 +208,7 @@ assigned goal. Child complete/blocked/paused outcomes all return to the parent;
 root outcomes close the request. Tool grants still come from configuration, not
 position. A non-submitting stop never fabricates completion at any depth.
 
-Migrate old configs by replacing `get_task` with `get_goal`, removing `context_get`
-and the two rollover prompts, granting `update_goal` to reporting workers, and
-updating instructions/scenarios to submit `{status, report}` instead of prose.
-Native Pi compaction replaces the continuation handover protocol.
-
-V2 execution retains its legacy behavior. Historical tool protocols through v13,
-including the six old prompt slots and retired getters, remain readable from
-frozen configuration without rewriting saved runs. See `docs/agent-trees.md`.
+Grant `update_goal` to every agent that must report an outcome; the root's
+submission closes the request and a child's submission returns to its parent.
+Native Pi compaction owns context handling; there are no rollover prompts.
+See `docs/agent-trees.md`.

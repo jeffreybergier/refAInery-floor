@@ -430,10 +430,10 @@ document for implementation limits and explicit unverified coverage.
 
 ### 5.4 Agent personalities and tool allowlists
 
-`schemas/config/v1/agent.schema.json` defines one self-contained JSON file per
-personality under `refAInery-config/prod/agents/<id>.json`. Required fields are
-`schemaVersion`, `id`, `name`, and `role`; optional `prompts` supplies literal
-additions to the harness-owned prompt slots, including `prompts.instructions`.
+`schemas/config/v3/agent.schema.json` defines one self-contained YAML file per
+agent under the configuration repository's `agents/<id>.yaml`. Required fields
+are `schemaVersion: 3` and `id`; agents resolve through `extends` and
+`{{ SUPER }}` composition.
 Roles are `orchestrator` and `subagent`; model selection and execution state
 remain separate. Unknown fields and duplicate tool IDs are rejected.
 Instructions may contain Markdown; no instruction-file link is needed.
@@ -512,9 +512,9 @@ controller; protection from agent modification is intentionally deferred.
 Publication failure halts further dispatch. Scripted checks use disposable Git
 repositories and no live credentials.
 
-`schemas/storage/v2/state.schema.json` defines materialized control state.
-`schemas/storage/v2/README.md` defines the journal protocol, layout, publication
-boundaries, Git policy and viewer API. Immutable intake retains its v1 schema;
+`schemas/storage/v3/state.schema.json` defines materialized control state.
+`schemas/storage/v1/README.md` documents the immutable intake record;
+`docs/job-timeline.md` covers the journal-backed viewer API.
 queue membership is derived from request/run linkage. No migration from old
 generated storage is required or implemented. Historical design fixtures remain
 separate regression inputs, not a runtime fallback.

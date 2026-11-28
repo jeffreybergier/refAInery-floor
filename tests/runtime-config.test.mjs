@@ -18,9 +18,6 @@ test('guidance is required, validated, and preserves authored whitespace', async
   const path = await root(t);
   await rm(join(path, 'guidance.json'));
   await assert.rejects(loadConfiguration(path), /guidance\.json/);
-  const { legacy, ...current } = fixtureGuidance;
-  await writeGuidance(path, current);
-  await assert.rejects(loadConfiguration(path), /guidance\.json.*legacy/);
   await writeGuidance(path, { ...fixtureGuidance, toolDescriptions: { ...fixtureGuidance.toolDescriptions, get_goal: ' ' } });
   await assert.rejects(loadConfiguration(path), /guidance\.json.*toolDescriptions\/get_goal/);
   await writeGuidance(path, { ...fixtureGuidance, misspelled: 'Unexpected text' });

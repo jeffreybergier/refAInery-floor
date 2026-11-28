@@ -182,8 +182,9 @@ runs/<run-id>/
 workspaces/<request-id>/...
 ```
 
-See [storage v2](../schemas/storage/v2/README.md) for event/commit-marker framing,
-session-prefix checksums, state deltas, virtual Markdown documents and Git policy.
+Event/commit-marker framing, session-prefix checksums, state deltas, virtual
+Markdown documents and Git policy now live in the storage v3 state schema and
+`source/backend/journal.ts`.
 There is no migration from numbered checkpoint storage. Configuration is frozen
 once; inference accounting and execution provenance live in the journal.
 Historical sandbox provenance remains readable without changing old runs.

@@ -515,5 +515,5 @@ v2 also requires the `legacy` section for its position and continuation prompts.
 V3 role instructions and lifecycle prompts still come from the resolved agent
 YAML, independently of the shared guidance. Generic prompt assembly lives in
 `source/backend/agent-prompts.ts`, not a second set of TypeScript agent configs.
-The existing [supervised milestone](docs/supervised-milestone.md) and
-[storage v2](schemas/storage/v2/README.md) documents describe that older protocol.
+The existing [supervised milestone](docs/supervised-milestone.md) document
+describes that older protocol.

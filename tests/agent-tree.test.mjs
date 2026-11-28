@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { writeFileSync } from 'node:fs';
+import { parse, stringify } from 'yaml';
 import { tmpdir } from 'node:os';
 import { loadAgentConfiguration } from '../source/backend/agent-config.ts';
 import { runOnce } from '../source/backend/runner.ts';
@@ -17,25 +18,29 @@ import { PiAdapter } from '../source/backend/pi.ts';
 import { ProviderScheduler } from '../source/backend/scheduler.ts';
 
 const json = (path, value) => writeFile(path, JSON.stringify(value));
+const yaml = (path, value) => writeFile(path, stringify(value));
+const readYAML = async path => parse(await readFile(path, 'utf8'));
 const goal = agent => ({ agent, tool: 'get_goal', arguments: {} });
 const spawn = (agent, child) => ({ agent, tool: 'spawn_agent', arguments: {
   kind: child, title: 'Delegation', goal: `Assignment for ${child}`,
 } });
-const done = agent => [{ agent, tool: 'update_goal', arguments: { status: 'complete' } }, { agent, text: 'Verified request.' }];
+const report = (agent, status, text) => ({ agent, tool: 'update_goal', arguments: { status, report: text } });
+const done = agent => [report(agent, 'complete', 'Verified request.')];
 const nested = [goal('coordinator'), spawn('coordinator', 'implementer'), goal('implementer'),
-  spawn('implementer', 'tester'), { agent: 'tester', text: 'Verification evidence.' },
-  { agent: 'implementer', text: 'Implementation and tests complete.' }, ...done('coordinator')];
+  spawn('implementer', 'tester'), goal('tester'), report('tester', 'complete', 'Verification evidence.'),
+  report('implementer', 'complete', 'Implementation and tests complete.'), ...done('coordinator')];
 async function setup(t) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-tree-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const config = join(root, 'config'), storage = join(root, 'storage');
   await mkdir(join(config, 'agents'), { recursive: true }); await mkdir(storage);
   await writeGuidance(config);
-  await json(join(config, 'agents.json'), { schemaVersion: 2, rootAgent: 'coordinator', agents: ['coordinator', 'implementer', 'tester'] });
+  await json(join(config, 'agents.json'), { schemaVersion: 3, rootAgent: 'coordinator', agents: ['coordinator', 'implementer', 'tester'] });
   for (const [id, allowedAgents] of [['coordinator', ['implementer', 'tester']], ['implementer', ['tester', 'implementer']], ['tester', []]]) {
-    await json(join(config, `agents/${id}.json`), { schemaVersion: 2, id, name: id,
+    await yaml(join(config, `agents/${id}.yaml`), { schemaVersion: 3, id, name: id, extends: 'builtin:agent',
       instructions: `Specialized ${id} instructions.`, allowedAgents,
-      availableTools: ['get_goal', 'update_goal', 'read', 'write', 'edit', 'bash', ...(allowedAgents.length ? ['spawn_agent'] : [])],
+      availableTools: ['get_goal', 'update_goal', 'read', 'write', 'edit', 'bash', 'skill_list', 'skill_read',
+        ...(allowedAgents.length ? ['spawn_agent'] : [])],
     });
   }
   const model = JSON.parse(await readFile('/app/tests/fixtures/config/model.json', 'utf8'));
@@ -69,18 +74,18 @@ test('catalog defines every agent, tools and delegation without reserved roles',
   assert.equal(value.rootAgent, 'coordinator');
   assert.equal(value.agents.some(agent => 'role' in agent), false);
   assert.deepEqual(value.agents[1].allowedAgents, ['tester', 'implementer']);
-  const path = join(config, 'agents/implementer.json');
-  const original = JSON.parse(await readFile(path, 'utf8'));
+  const path = join(config, 'agents/implementer.yaml');
+  const original = await readYAML(path);
   for (const mutate of [a => { a.role = 'orchestrator'; }, a => { a.allowedAgents = ['missing']; },
     a => { a.availableTools = ['unknown']; }, a => { a.availableTools.push('update_plan'); }, a => { a.availableTools = ['read']; },
     a => { a.allowedSkills = ['missing.md']; }, a => { a.id = 'different'; },
     a => { a.model = ''; }, a => { a.model = 'two models'; }, a => { a.model = 42; }]) {
-    const invalid = structuredClone(original); mutate(invalid); await json(path, invalid);
+    const invalid = structuredClone(original); mutate(invalid); await yaml(path, invalid);
     await assert.rejects(loadAgentConfiguration(config), /Invalid|missing/);
   }
-  await json(path, original);
+  await yaml(path, original);
   // Unlisted files are not implicit definitions.
-  await writeFile(join(config, 'agents/extra.json'), '{');
+  await writeFile(join(config, 'agents/extra.yaml'), '{');
   assert.equal((await loadAgentConfiguration(config)).agents.length, 3);
 });
 
@@ -107,7 +112,8 @@ test('nested delegation persists an ordered tree, parent reviews and native sess
   for (const agent of state.agents) {
     assert.equal(agent.sessions[0].transcript.state, 'saved');
     const native = (await readFile(store.path(`runs/${state.runId}/${agent.sessions[0].sessionPath}`), 'utf8')).trim().split('\n').map(JSON.parse);
-    const userText = native.filter(entry => entry.message?.role === 'user').map(entry => JSON.stringify(entry.message.content)).join('\n');
+    const userText = native.filter(entry => entry.message?.role === 'user' || entry.customType === 'refainery-child-result')
+      .map(entry => JSON.stringify(entry.message?.content ?? entry.data ?? entry)).join('\n');
     if (agent.agent === 'implementer') assert.match(userText, /Verification evidence/);
     if (agent.agent === 'coordinator') assert.match(userText, /Implementation and tests complete/);
     for (const entry of native.filter(entry => entry.message?.role === 'toolResult' && entry.message.toolName === 'spawn_agent')) {
@@ -117,7 +123,7 @@ test('nested delegation persists an ordered tree, parent reviews and native sess
       assert.deepEqual(entry.message.details, result);
     }
     const tools = native.filter(entry => entry.message?.role === 'system').flatMap(entry => entry.message.toolsAdded ?? []).map(tool => tool.name);
-    assert.equal(tools.includes('update_goal'), agent.parentId === null);
+    assert.equal(tools.includes('update_goal'), true);
   }
   const server = createAppServer(undefined, store, 'test');
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -131,28 +137,6 @@ test('nested delegation persists an ordered tree, parent reviews and native sess
   assert.equal((await loadRun(store, state.runId)).metadata.isArchived, true);
 });
 
-test('historical catalog plans and retired tool grants remain readable without execution', async t => {
-  const { config, storage } = await setup(t);
-  const value = await loadAgentConfiguration(config), store = new Store(storage);
-  const flow = new AgentWorkflow(store, await enqueue(store, 'Historical plan', 'coordinator'), {
-    ...value, id: 'historical-config', toolCatalogVersion: 'refainery-tools-v10',
-    models: [{ id: 'default', provider: 'faux', modelId: 'test', contextWindow: 250000 }],
-  });
-  flow.state.configuration.agents[0].availableTools.push('update_plan');
-  Object.assign(flow.state.agents[0], { plan: null, plans: [], parentPlan: null });
-  await flow.save();
-  const path = 'plans/agent-001-001.md';
-  await flow.document(path, '# Historical plan\n\n- [in_progress] Original work');
-  Object.assign(flow.state.agents[0], { plan: path, plans: [path], parentPlan: null });
-  await flow.save();
-  const saved = await loadRun(store, flow.state.runId);
-  assert.equal(saved.state.agents[0].plan, path);
-  assert.equal(saved.documents.find(document => document.path === path).text, '# Historical plan\n\n- [in_progress] Original work');
-  const invalid = structuredClone(saved.state);
-  invalid.agents[0].parentPlan = path;
-  assert.throws(() => validateAgentCheckpoint(invalid), /instance/);
-});
-
 test('agent definitions select frozen models for nested sessions and parent resumption', async t => {
   const { options, config, root } = await setup(t);
   const registry = JSON.parse(await readFile(options.registryURL, 'utf8'));
@@ -160,8 +144,8 @@ test('agent definitions select frozen models for nested sessions and parent resu
   options.registryURL = join(root, 'catalog.json'); await json(options.registryURL, registry);
   // Resolve each model's capacity independently rather than applying a shared override.
   delete options.contextWindow;
-  const path = join(config, 'agents/tester.json'), definition = JSON.parse(await readFile(path, 'utf8'));
-  definition.model = 'scripted-tester'; await json(path, definition);
+  const path = join(config, 'agents/tester.yaml'), definition = await readYAML(path);
+  definition.model = 'scripted-tester'; await yaml(path, definition);
   const { run } = await records(options);
   assert.equal(run.state.configuration.agents.find(agent => agent.id === 'tester').model, 'scripted-tester');
   assert.deepEqual(run.state.configuration.models.map(model => [model.modelId, model.contextWindow]),
@@ -185,13 +169,13 @@ test('agent definitions select frozen models for nested sessions and parent resu
 
 test('invalid agent model selections fail preflight before accepting intake', async t => {
   const { options, config, root, storage } = await setup(t);
-  const path = join(config, 'agents/tester.json'), definition = JSON.parse(await readFile(path, 'utf8'));
+  const path = join(config, 'agents/tester.yaml'), definition = await readYAML(path);
   const registry = JSON.parse(await readFile(options.registryURL, 'utf8'));
   registry.data.push({ ...registry.data[0], id: 'no-tools', supported_parameters: [] });
   registry.data.push({ ...registry.data[0], id: 'too-small', context_length: 1 });
   options.registryURL = join(root, 'catalog.json'); await json(options.registryURL, registry);
   for (const model of ['missing', 'no-tools', 'too-small']) {
-    await json(path, { ...definition, model });
+    await yaml(path, { ...definition, model });
     await assert.rejects(runOnce(options), /Configured model|contextWindow|compactionReserveTokens/);
     assert.equal((await loadProduction(new Store(storage))).requests.length, 0);
   }
@@ -200,8 +184,8 @@ test('invalid agent model selections fail preflight before accepting intake', as
 test('any capable definition can be selected as root, and recursion makes new instances', async t => {
   const { options } = await setup(t);
   const { run, data } = await records({ ...options, rootAgent: 'implementer', scenario: { prompt: options.prompt, responses: [
-    spawn('implementer', 'implementer'), spawn('implementer', 'tester'), { agent: 'tester', text: 'Tests passed' },
-    { agent: 'implementer', text: 'Child implementation complete' }, ...done('implementer'),
+    spawn('implementer', 'implementer'), spawn('implementer', 'tester'), report('tester', 'complete', 'Tests passed'),
+    report('implementer', 'complete', 'Child implementation complete'), ...done('implementer'),
   ] } });
   assert.equal(data.requests[0].rootAgent, 'implementer');
   assert.deepEqual(run.state.agents.map(agent => agent.agent), ['implementer', 'implementer', 'tester']);
@@ -213,8 +197,8 @@ test('any capable definition can be selected as root, and recursion makes new in
 test('unknown or incapable roots fail before accepting intake', async t => {
   const { options, config, storage } = await setup(t);
   await assert.rejects(runOnce({ ...options, rootAgent: 'missing' }), /Selected root/);
-  const path = join(config, 'agents/tester.json'), value = JSON.parse(await readFile(path, 'utf8'));
-  value.availableTools = ['read']; await json(path, value);
+  const path = join(config, 'agents/tester.yaml'), value = await readYAML(path);
+  value.availableTools = ['read']; await yaml(path, value);
   await assert.rejects(runOnce({ ...options, rootAgent: 'tester' }), /Selected root/);
   assert.equal((await loadProduction(new Store(storage))).requests.length, 0);
 });
@@ -224,7 +208,7 @@ test('scenario root selection supports a direct leaf request and failed/blocked 
   for (const status of ['complete', 'failed', 'blocked']) {
     const storage = join(options.storage, status); await mkdir(storage);
     const { run, data } = await records({ ...options, storage, scenario: { prompt: options.prompt, rootAgent: 'tester', responses: [
-      { agent: 'tester', tool: 'update_goal', arguments: { status } }, { agent: 'tester', text: 'Direct result.' },
+      report('tester', status, 'Direct result.'),
     ] } });
     assert.equal(data.requests[0].rootAgent, 'tester');
     assert.equal(run.state.agents.length, 1);
@@ -242,8 +226,6 @@ test('backend enforces frozen permissions, active identity, root authority and i
   await flow.save(); await flow.startSession('agent-001', 'session-root', 'sessions/root.jsonl');
   const action = spawn('coordinator', 'implementer').arguments;
   await assert.rejects(flow.action('agent-001', 'session-root', 'retired', 'update_plan', { plan: [] }), /authorized/);
-  assert(!Object.hasOwn(flow.context('agent-001'), 'plan'));
-  assert(!Object.hasOwn(flow.context('agent-001'), 'parentPlan'));
   await assert.rejects(flow.action('agent-001', 'wrong-session', 'bad', 'spawn_agent', action), /authorized/);
   await assert.rejects(flow.action('agent-001', 'session-root', 'bad', 'spawn_agent', { ...action, kind: 'missing' }), /allowlist/);
   for (const extra of [{ model: 'default' }, { assignment: 'Old input' }, { rationale: 'Old input' },
@@ -264,7 +246,7 @@ test('backend enforces frozen permissions, active identity, root authority and i
   // Directly exercise authorization with an active child; no fake session publication is saved.
   flow.state.activeAgentId = 'agent-002'; flow.state.pendingAction = null;
   await flow.startSession('agent-002', 'session-child', 'sessions/child.jsonl');
-  await assert.rejects(flow.action('agent-002', 'session-child', 'finish', 'update_goal', { status: 'complete' }), /Only the root/);
+  await assert.rejects(flow.action('agent-002', 'session-child', 'finish', 'update_goal', { status: 'complete' }), /Invalid goal submission/);
   await assert.rejects(flow.action('agent-002', 'session-child', 'spawn', 'spawn_agent', { ...action, kind: 'coordinator' }), /allowlist/);
   await assert.rejects(flow.action('agent-001', 'session-root', 'read', 'get_goal', {}), /authorized/);
 });
@@ -274,7 +256,6 @@ test('reader validation rejects changed parents, catalog, retired plans and conv
   const { run } = await records(options), state = run.state;
   for (const mutate of [s => { s.agents[1].parentId = 'agent-003'; },
     s => { s.agents[2].parentId = null; }, s => { s.agents[1].agent = 'missing'; },
-    s => { s.agents[2].parentPlan = s.agents[0].plan; },
     s => { s.agents[1].sessions[0].sessionId = s.agents[0].sessions[0].sessionId; },
     s => { s.agents[2].sessions[0].transcript.state = 'pending'; }]) {
     const invalid = structuredClone(state); mutate(invalid);
@@ -362,59 +343,9 @@ test('catalog edits during a run cannot grant tools or delegation choices', asyn
     if (stage === 'agent-executing' && !edited) {
       edited = true;
       // Synchronous source edit is deliberate: the active run must use its snapshot.
-      writeFileSync(join(config, 'agents/implementer.json'), '{}');
+      writeFileSync(join(config, 'agents/implementer.yaml'), '{}');
     }
   } });
   assert.equal(data.run.state.status, 'completed');
   assert.deepEqual(data.run.state.configuration.agents[1].allowedAgents, ['tester', 'implementer']);
-});
-
-test('managed legacy root rollover acquires a new slot instead of reusing its retired initial lease', async t => {
-  const { options, config, storage } = await setup(t);
-  const store = new Store(storage); await store.acquire();
-  const request = await enqueue(store, options.prompt, 'coordinator');
-  const scheduler = new ProviderScheduler({ faux: 1 });
-  const initialSlot = scheduler.session({ requestId: request.id, agentId: 'agent-001', provider: 'faux',
-    model: options.selectedModel, priority: 'user-initiated' });
-  await initialSlot.beforeWork();
-  const responses = [
-    { agent: 'coordinator', text: 'Preserved implementation progress. '.repeat(5000), tool: 'skill_list', arguments: {} },
-    { agent: 'coordinator', text: 'Continuation handover.' }, ...done('coordinator'),
-  ];
-  try {
-    const result = await runOnce({ ...options, scenario: { prompt: options.prompt, responses }, managed: {
-      request, configuration: await loadAgentConfiguration(config), models: [{ id: 'default', provider: 'faux',
-        modelId: options.selectedModel, contextWindow: 60000, compactionReserveTokens: 20000, pricing: null,
-        connection: { adapter: 'openai-completions', baseUrl: 'http://127.0.0.1:1', auth: { type: 'none' } } }],
-      execution: { scheduler, initialSlot, priority: 'user-initiated', credentials: {} },
-      onStorageFailure() { assert.fail('Unexpected storage failure'); },
-    } });
-    const run = await loadRun(store, result.runId);
-    assert.equal(run.state.status, 'completed');
-    assert.deepEqual(run.state.agents[0].sessions.map(s => s.stopReason), ['context-limit', 'final-response']);
-    assert.equal(run.inferences.length, responses.length); assert.equal(scheduler.snapshot()[0].occupiedSlots, 0);
-  } finally { await store.release(); }
-});
-
-test('child context rollover keeps its instance and definition model before returning to its parent', async t => {
-  const { options, config, root } = await setup(t);
-  const registry = JSON.parse(await readFile(options.registryURL, 'utf8'));
-  registry.data.push({ ...registry.data[0], id: 'scripted-implementer' });
-  options.registryURL = join(root, 'catalog.json'); await json(options.registryURL, registry);
-  const path = join(config, 'agents/implementer.json'), definition = JSON.parse(await readFile(path, 'utf8'));
-  await json(path, { ...definition, model: 'scripted-implementer' });
-  const responses = [spawn('coordinator', 'implementer'),
-    { agent: 'implementer', text: 'Preserved implementation progress. '.repeat(5000), tool: 'skill_list', arguments: {} },
-    { agent: 'implementer', text: 'Continuation handover.' },
-    spawn('implementer', 'tester'), { agent: 'tester', text: 'Verified after rollover.' },
-    { agent: 'implementer', text: 'Assignment finished.' }, ...done('coordinator')];
-  const { run } = await records({ ...options, contextWindow: 60000, compactionReserveTokens: 20000,
-    scenario: { prompt: options.prompt, responses } });
-  assert.equal(run.state.agents.length, 3);
-  assert.deepEqual(run.state.agents[1].sessions.map(session => session.stopReason), ['context-limit', 'final-response']);
-  assert.equal(run.sessions.length, 4);
-  assert.equal(run.inferences.length, responses.length);
-  for (const inference of run.inferences) {
-    assert.equal(inference.requestedModel, inference.agentId === 'implementer' ? 'scripted-implementer' : options.selectedModel);
-  }
 });

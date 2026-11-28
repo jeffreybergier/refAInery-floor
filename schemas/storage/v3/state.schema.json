@@ -1,110 +1,624 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Agent tree checkpoint v3",
-  "type": "object", "additionalProperties": false,
-  "required": ["schemaVersion", "runId", "requestId", "number", "savedAt", "startedAt", "endedAt", "status", "phase", "configuration", "goal", "rootAgentId", "activeAgentId", "agents", "receipts", "pendingAction", "failure", "resultSummary"],
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "runId",
+    "requestId",
+    "number",
+    "savedAt",
+    "startedAt",
+    "endedAt",
+    "status",
+    "phase",
+    "configuration",
+    "goal",
+    "rootAgentId",
+    "activeAgentId",
+    "agents",
+    "receipts",
+    "pendingAction",
+    "failure",
+    "resultSummary"
+  ],
   "properties": {
-    "schemaVersion": {"const": 3},
-    "runId": {"$ref": "legacy#/$defs/id"}, "requestId": {"$ref": "legacy#/$defs/id"},
-    "number": {"type": "integer", "minimum": 1},
-    "savedAt": {"$ref": "legacy#/$defs/time"}, "startedAt": {"$ref": "legacy#/$defs/time"},
-    "endedAt": {"anyOf": [{"$ref": "legacy#/$defs/time"}, {"type": "null"}]},
-    "status": {"enum": ["running", "completed", "failed", "blocked", "interrupted"]},
-    "phase": {"enum": ["created", "executing", "dispatching", "awaiting-review", "rotating-agent", "finalizing", "ended", "waiting-for-user", "recovery-required"]},
+    "schemaVersion": {
+      "const": 3
+    },
+    "runId": {
+      "$ref": "#/$defs/id"
+    },
+    "requestId": {
+      "$ref": "#/$defs/id"
+    },
+    "number": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "savedAt": {
+      "$ref": "#/$defs/time"
+    },
+    "startedAt": {
+      "$ref": "#/$defs/time"
+    },
+    "endedAt": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/time"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "status": {
+      "enum": [
+        "running",
+        "completed",
+        "failed",
+        "blocked",
+        "interrupted"
+      ]
+    },
+    "phase": {
+      "enum": [
+        "created",
+        "executing",
+        "dispatching",
+        "awaiting-review",
+        "finalizing",
+        "ended",
+        "waiting-for-user",
+        "recovery-required"
+      ]
+    },
     "configuration": {
-      "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "id", "rootAgent", "agents", "runtime", "skills", "extensions", "sdkVersion", "toolCatalogVersion", "models"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "id",
+        "rootAgent",
+        "agents",
+        "runtime",
+        "skills",
+        "extensions",
+        "sdkVersion",
+        "toolCatalogVersion",
+        "models"
+      ],
       "properties": {
-        "schemaVersion": {"enum": [2, 3]}, "id": {"$ref": "legacy#/$defs/id"},
-        "rootAgent": {"$ref": "legacy#/$defs/id"},
-        "agents": {"type": "array", "minItems": 1, "items": {"$ref": "agent-definition"}},
-        "runtime": {"$ref": "legacy#/properties/configuration/properties/runtime"},
-        "skills": {"$ref": "legacy#/properties/configuration/properties/skills"},
-        "guidance": {"$ref": "agent-guidance"},
-        "hostTools": {"$ref": "host-tools"},
-        "extensions": {"type": "array", "items": {
-          "type": "object", "additionalProperties": false, "required": ["name", "code", "sha256"],
-          "properties": {
-            "name": {"enum": ["workflow", "web-search", "skills", "host-tools"]},
-            "code": {"$ref": "legacy#/$defs/text"}, "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+        "schemaVersion": {
+          "const": 3
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "rootAgent": {
+          "$ref": "#/$defs/id"
+        },
+        "agents": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "agent-definition"
           }
-        }},
-        "models": {"type": "array", "minItems": 1, "items": {
-          "type": "object", "additionalProperties": false,
-          "required": ["id", "provider", "modelId", "contextWindow"],
-          "properties": {
-            "id": {"$ref": "legacy#/$defs/id"}, "provider": {"$ref": "providers#/$defs/id"},
-            "connection": {"type": "object", "additionalProperties": false, "required": ["adapter", "baseUrl", "auth"], "properties": {
-              "adapter": {"$ref": "providers#/$defs/provider/properties/adapter"},
-              "baseUrl": {"$ref": "providers#/$defs/provider/properties/baseUrl"}, "auth": {"$ref": "providers#/$defs/auth"}
-            }},
-            "pricing": {"anyOf": [{"$ref": "providers#/$defs/pricing"}, {"type": "null"}]},
-            "reasoning": {"type": "boolean"},
-            "thinkingLevel": {"$ref": "providers#/$defs/model/properties/thinkingLevel"},
-            "input": {"$ref": "providers#/$defs/model/properties/input"},
-            "tools": {"const": true},
-            "registrySnapshotId": {"type": "string"},
-            "registryPath": {"type": "string", "pattern": "^registry/providers/[A-Za-z0-9_-]+/snapshots/[A-Za-z0-9_.-]+\\.json$"},
-            "modelId": {"$ref": "legacy#/$defs/text"},
-            "contextWindow": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
-            "compactionReserveTokens": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
-            "maxOutputTokens": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+        },
+        "runtime": {
+          "$ref": "#/$defs/runtime"
+        },
+        "skills": {
+          "$ref": "#/$defs/skills"
+        },
+        "guidance": {
+          "$ref": "agent-guidance"
+        },
+        "hostTools": {
+          "$ref": "host-tools"
+        },
+        "extensions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "code",
+              "sha256"
+            ],
+            "properties": {
+              "name": {
+                "enum": [
+                  "workflow",
+                  "skills",
+                  "host-tools"
+                ]
+              },
+              "code": {
+                "$ref": "#/$defs/text"
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            }
           }
-        }},
-        "sdkVersion": {"const": "1.5.0"}, "toolCatalogVersion": {"enum": ["refainery-tools-v8", "refainery-tools-v9", "refainery-tools-v10", "refainery-tools-v11", "refainery-tools-v12", "refainery-tools-v13", "refainery-tools-v14"]}
+        },
+        "models": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "provider",
+              "modelId",
+              "contextWindow"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/id"
+              },
+              "provider": {
+                "$ref": "providers#/$defs/id"
+              },
+              "connection": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "adapter",
+                  "baseUrl",
+                  "auth"
+                ],
+                "properties": {
+                  "adapter": {
+                    "$ref": "providers#/$defs/provider/properties/adapter"
+                  },
+                  "baseUrl": {
+                    "$ref": "providers#/$defs/provider/properties/baseUrl"
+                  },
+                  "auth": {
+                    "$ref": "providers#/$defs/auth"
+                  }
+                }
+              },
+              "pricing": {
+                "anyOf": [
+                  {
+                    "$ref": "providers#/$defs/pricing"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "reasoning": {
+                "type": "boolean"
+              },
+              "thinkingLevel": {
+                "$ref": "providers#/$defs/model/properties/thinkingLevel"
+              },
+              "input": {
+                "$ref": "providers#/$defs/model/properties/input"
+              },
+              "tools": {
+                "const": true
+              },
+              "registrySnapshotId": {
+                "type": "string"
+              },
+              "registryPath": {
+                "type": "string",
+                "pattern": "^registry/providers/[A-Za-z0-9_-]+/snapshots/[A-Za-z0-9_.-]+\\.json$"
+              },
+              "modelId": {
+                "$ref": "#/$defs/text"
+              },
+              "contextWindow": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "compactionReserveTokens": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "maxOutputTokens": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            }
+          }
+        },
+        "sdkVersion": {
+          "const": "1.5.0"
+        },
+        "toolCatalogVersion": {
+          "const": "refainery-tools-v14"
+        }
       }
     },
     "goal": {
-      "type": "object", "additionalProperties": false,
-      "required": ["objective", "status"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "objective",
+        "status"
+      ],
       "properties": {
-        "objective": {"$ref": "legacy#/$defs/text"},
-        "status": {"enum": ["active", "complete", "failed", "blocked"]}
+        "objective": {
+          "$ref": "#/$defs/text"
+        },
+        "status": {
+          "enum": [
+            "active",
+            "complete",
+            "failed",
+            "blocked"
+          ]
+        }
       }
     },
-    "rootAgentId": {"$ref": "legacy#/$defs/id"},
-    "activeAgentId": {"anyOf": [{"$ref": "legacy#/$defs/id"}, {"type": "null"}]},
-    "agents": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/instance"}},
-    "receipts": {"$ref": "legacy#/properties/receipts"},
-    "pendingAction": {"anyOf": [{"type": "null"}, {
-      "type": "object", "additionalProperties": false, "required": ["kind", "parentId", "childId"],
-      "properties": {"kind": {"const": "assign"}, "parentId": {"$ref": "legacy#/$defs/id"}, "childId": {"$ref": "legacy#/$defs/id"}}
-    }, {
-      "type": "object", "additionalProperties": false, "required": ["kind", "outcome"],
-      "properties": {"kind": {"const": "finish"}, "outcome": {"enum": ["complete", "failed", "blocked"]}, "report": {"$ref": "legacy#/$defs/markdown"}}
-    }]},
-    "failure": {"type": ["string", "null"]}, "resultSummary": {"type": ["string", "null"]}
+    "rootAgentId": {
+      "$ref": "#/$defs/id"
+    },
+    "activeAgentId": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "agents": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/instance"
+      }
+    },
+    "receipts": {
+      "$ref": "#/$defs/receipts"
+    },
+    "pendingAction": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "parentId",
+            "childId"
+          ],
+          "properties": {
+            "kind": {
+              "const": "assign"
+            },
+            "parentId": {
+              "$ref": "#/$defs/id"
+            },
+            "childId": {
+              "$ref": "#/$defs/id"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "outcome"
+          ],
+          "properties": {
+            "kind": {
+              "const": "finish"
+            },
+            "outcome": {
+              "enum": [
+                "complete",
+                "failed",
+                "blocked"
+              ]
+            },
+            "report": {
+              "$ref": "#/$defs/markdown"
+            }
+          }
+        }
+      ]
+    },
+    "failure": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "resultSummary": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
   },
   "$defs": {
     "session": {
-      "type": "object", "additionalProperties": false,
-      "required": ["sessionId", "sessionPath", "transcript", "startedAt", "endedAt", "stopReason", "handover"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "sessionPath",
+        "transcript",
+        "startedAt",
+        "endedAt",
+        "stopReason",
+        "handover"
+      ],
       "properties": {
-        "sessionId": {"$ref": "legacy#/$defs/id"},
-        "sessionPath": {"type": "string", "pattern": "^sessions/[a-zA-Z0-9_-]+\\.jsonl$"},
-        "transcript": {"$ref": "legacy#/$defs/transcript"},
-        "startedAt": {"$ref": "legacy#/$defs/time"},
-        "endedAt": {"anyOf": [{"$ref": "legacy#/$defs/time"}, {"type": "null"}]},
-        "stopReason": {"enum": [null, "context-limit", "final-response", "interrupted", "goal-finalized", "goal-submitted"]},
-        "handover": {"$ref": "#/$defs/nullableDocument"}
+        "sessionId": {
+          "$ref": "#/$defs/id"
+        },
+        "sessionPath": {
+          "type": "string",
+          "pattern": "^sessions/[a-zA-Z0-9_-]+\\.jsonl$"
+        },
+        "transcript": {
+          "$ref": "#/$defs/transcript"
+        },
+        "startedAt": {
+          "$ref": "#/$defs/time"
+        },
+        "endedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stopReason": {
+          "enum": [
+            null,
+            "interrupted",
+            "goal-submitted"
+          ]
+        },
+        "handover": {
+          "$ref": "#/$defs/nullableDocument"
+        }
       }
     },
-    "nullableDocument": {"anyOf": [{"$ref": "legacy#/$defs/markdown"}, {"type": "null"}]},
+    "nullableDocument": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/markdown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "instance": {
-      "type": "object", "additionalProperties": false,
-      "required": ["id", "agent", "parentId", "title", "assignment", "status", "startedAt", "endedAt", "sessions", "result"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "agent",
+        "parentId",
+        "title",
+        "assignment",
+        "status",
+        "startedAt",
+        "endedAt",
+        "sessions",
+        "outcome",
+        "result"
+      ],
       "properties": {
-        "id": {"$ref": "legacy#/$defs/id"}, "agent": {"$ref": "legacy#/$defs/id"},
-        "parentId": {"anyOf": [{"$ref": "legacy#/$defs/id"}, {"type": "null"}]},
-        "title": {"$ref": "legacy#/$defs/text"}, "assignment": {"$ref": "legacy#/$defs/text"},
-        "status": {"enum": ["pending", "running", "waiting", "completed", "interrupted", "stopped"]},
-        "startedAt": {"$ref": "legacy#/$defs/time"},
-        "endedAt": {"anyOf": [{"$ref": "legacy#/$defs/time"}, {"type": "null"}]},
-        "sessions": {"type": "array", "items": {"$ref": "#/$defs/session"}},
-        "plan": {"$ref": "#/$defs/nullableDocument"}, "parentPlan": {"$ref": "#/$defs/nullableDocument"},
-        "result": {"$ref": "#/$defs/nullableDocument"},
-        "outcome": {"enum": [null, "complete", "failed", "blocked"]},
-        "plans": {"type": "array", "uniqueItems": true, "items": {"$ref": "legacy#/$defs/markdown"}}
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "agent": {
+          "$ref": "#/$defs/id"
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "$ref": "#/$defs/text"
+        },
+        "assignment": {
+          "$ref": "#/$defs/text"
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "running",
+            "waiting",
+            "completed",
+            "interrupted"
+          ]
+        },
+        "startedAt": {
+          "$ref": "#/$defs/time"
+        },
+        "endedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/session"
+          }
+        },
+        "result": {
+          "$ref": "#/$defs/nullableDocument"
+        },
+        "outcome": {
+          "enum": [
+            null,
+            "complete",
+            "failed",
+            "blocked"
+          ]
+        }
+      }
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*(?![\\s\\S])",
+      "maxLength": 128
+    },
+    "text": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "markdown": {
+      "type": "string",
+      "pattern": "^(plans|handovers)/[a-zA-Z0-9_-]+\\.md$"
+    },
+    "transcript": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "path",
+        "error"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "not-due",
+            "pending",
+            "saved",
+            "failed"
+          ]
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^sessions/[a-zA-Z0-9_-]+\\.jsonl$"
+            }
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "runtime": {
+      "description": "Frozen runtime limits.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "maxInferenceCalls",
+        "promptTimeoutMs"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "maxInferenceCalls": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "promptTimeoutMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        }
+      }
+    },
+    "skills": {
+      "description": "Complete frozen skill files.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "filename",
+          "title",
+          "description",
+          "content"
+        ],
+        "properties": {
+          "filename": {
+            "$ref": "#/$defs/text"
+          },
+          "title": {
+            "$ref": "#/$defs/text"
+          },
+          "description": {
+            "$ref": "#/$defs/text"
+          },
+          "content": {
+            "$ref": "#/$defs/text"
+          }
+        }
+      }
+    },
+    "receipts": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "action",
+          "argsHash",
+          "result"
+        ],
+        "properties": {
+          "action": {
+            "enum": [
+              "spawn_agent",
+              "update_goal"
+            ]
+          },
+          "argsHash": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "result": {}
+        }
       }
     }
   }

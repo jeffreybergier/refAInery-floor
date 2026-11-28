@@ -8,7 +8,7 @@ import { Registry } from "./registry.ts";
 import { ScriptedResponses } from "./scenario.ts";
 import { createWorkspace } from "./workspace.ts";
 import { PiAdapter, ContextCapacityError, type LifecycleInput } from "./pi.ts";
-import { resolveWorkspaceInstructions, instanceInstructions, agentMessage } from "./agent-prompts.ts";
+import { resolveWorkspaceInstructions } from "./agent-prompts.ts";
 import { resolveModelLimits, resolveOutputLimit, ModelConfigurationError } from "./model-limits.ts";
 import { GitPublisher } from "./git-publisher.ts";
 import { readJournal } from "./journal.ts";
@@ -43,10 +43,8 @@ export async function runAgentTree(options: RunOptions) {
     const config = options.managed ? structuredClone(options.managed.configuration) : await loadAgentConfiguration(options.config);
     const rootAgent = options.rootAgent ?? options.scenario?.rootAgent ?? config.rootAgent;
     const rootDefinition = config.agents.find(agent => agent.id === rootAgent);
-    if (!rootDefinition || (rootDefinition.schemaVersion === 2 && !rootDefinition.availableTools.includes("update_goal"))) {
-      throw new ModelConfigurationError(config.schemaVersion === 3
-        ? "Selected root agent must exist" : "Selected root agent must exist and have update_goal");
-    }
+    // The root owns the run boundary: without update_goal nothing can submit its outcome.
+    if (!rootDefinition || !rootDefinition.availableTools.includes("update_goal")) throw new ModelConfigurationError("Selected root agent must exist and have update_goal");
     if (!options.managed) await registry.start();
     if (!options.managed && (!registry.current || registry.reference().registryFreshness !== "fresh")) throw new Error("Fresh registry required");
     const modelIds = [...new Set([options.selectedModel, ...config.agents.map(agent =>
@@ -98,27 +96,21 @@ export async function runAgentTree(options: RunOptions) {
     await adapter.initialize(); options.apiKey = "";
     const workflow = flow;
     const prompts = new Map<string, string | LifecycleInput>();
-    const legacy = config.guidance.legacy!; // Required by the loader for v2 catalogs.
     // Preserve a phase's deadline across context rollover, but not across a child.
     const deadlines = new Map<string, number>();
     while (workflow.state.status === "running") {
       const id = workflow.state.activeAgentId!;
       const instance = workflow.instance(id);
       const definition = config.agents.find(agent => agent.id === instance.agent)!;
-      const root = instance.parentId === null;
       let conversation = conversations.get(id);
       if (!conversation) {
         stage("agent-starting");
-        const tools = definition.availableTools.filter(tool => definition.schemaVersion === 3 || root || tool !== "update_goal");
         conversation = await adapter.create({ id: definition.id,
-          instructions: definition.schemaVersion === 3 ? definition.instructions : instanceInstructions(definition, root, legacy),
-          availableTools: tools, allowedSkills: definition.allowedSkills },
+          instructions: definition.instructions,
+          availableTools: definition.availableTools, allowedSkills: definition.allowedSkills },
         `${id}-${String(instance.sessions.length + 1).padStart(3, "0")}`, {
-          instanceId: id, root, allowedAgents: definition.allowedAgents,
-          ...(definition.schemaVersion === 3
-            ? { prompts: {}, lifecycle: definition.prompts }
-            : { prompts: { ...definition.prompts, contextHandback: legacy.contextHandback,
-              finalAnswer: definition.prompts.finalAnswer || (root ? legacy.rootContinuation : legacy.emptyResult) } }),
+          instanceId: id, allowedAgents: definition.allowedAgents,
+          lifecycle: definition.prompts,
           action: (sessionId, callId, name, args) => workflow.action(id, sessionId, callId, name, args),
           injectedAction: (sessionId, callId, name, args) => workflow.action(id, sessionId, callId, name, args, true),
           yielded: () => !!workflow.state.pendingAction,
@@ -127,11 +119,9 @@ export async function runAgentTree(options: RunOptions) {
         await workflow.startSession(id, conversation.sessionId, conversation.path);
       }
       if (!deadlines.has(id) && config.runtime.promptTimeoutMs > 0) deadlines.set(id, Date.now() + config.runtime.promptTimeoutMs);
-      // v3: the assigned goal is the first user message; the authored
-      // firstPrompt slot is retired and ignored. Legacy v2 keeps its protocol.
-      const prompt = prompts.get(id) ?? (definition.schemaVersion === 3
-        ? { event: "firstPrompt" as const, message: { text: workflow.instance(id).assignment, tools: [] } }
-        : agentMessage(definition.prompts.firstPrompt, workflow.context(id), legacy));
+      // The assigned goal is the first user message.
+      const prompt = prompts.get(id) ?? { event: "firstPrompt" as const,
+        message: { text: instance.assignment, tools: [] } };
       prompts.delete(id);
       stage("agent-executing");
       const waitedBefore = conversation.schedulingWaitMs;
@@ -147,37 +137,24 @@ export async function runAgentTree(options: RunOptions) {
       }
       stage("saving-agent-session");
       if (!await adapter.persist(conversation.session)) throw new Error("Agent session missing");
-      if (workflow.scopedGoals) {
-        if (workflow.state.pendingAction?.kind !== "finish") throw new Error("Agent stopped without submitting its goal report");
-        const acknowledgment = conversation.session.messages.at(-1);
-        if (acknowledgment?.role !== "toolResult" || acknowledgment.toolName !== "update_goal" || acknowledgment.isError ||
-            JSON.stringify(acknowledgment.details) !== JSON.stringify(workflow.state.receipts[
-              `${conversation.sessionId}:${acknowledgment.toolCallId}`]?.result)) {
-          throw new Error("Goal submission was not acknowledged by its tool result");
-        }
-        if (root) scripted?.assertComplete();
-        await workflow.settleSubmission(id);
-      } else {
-        if (!reply.text?.trim()) throw new Error("Agent stopped without a final response");
-        if (workflow.state.pendingAction?.kind === "finish" && reply.stopReason === "final-response") scripted?.assertComplete();
-        await workflow.settle(id, reply.text, reply.stopReason);
+      if (workflow.state.pendingAction?.kind !== "finish") throw new Error("Agent stopped without submitting its goal report");
+      const acknowledgment = conversation.session.messages.at(-1);
+      if (acknowledgment?.role !== "toolResult" || acknowledgment.toolName !== "update_goal" || acknowledgment.isError ||
+          JSON.stringify(acknowledgment.details) !== JSON.stringify(workflow.state.receipts[
+            `${conversation.sessionId}:${acknowledgment.toolCallId}`]?.result)) {
+        throw new Error("Goal submission was not acknowledged by its tool result");
       }
+      if (instance.parentId === null) scripted?.assertComplete();
+      await workflow.settleSubmission(id);
       adapter.dispose(conversation.session); conversations.delete(id);
       if (workflow.state.status !== "running") break;
-      if (reply.stopReason === "context-limit") {
-        prompts.set(id, agentMessage(legacy.resumePrompt, { ...workflow.context(id), handover: reply.text }, legacy));
-      } else {
-        deadlines.delete(id);
-        const parentId = workflow.instance(id).parentId;
-        if (parentId) {
-          const parent = workflow.instance(parentId);
-          const parentDefinition = config.agents.find(agent => agent.id === parent.agent)!;
-          prompts.set(parentId, parentDefinition.schemaVersion === 3
-            ? { event: "spawnFinished", message: parentDefinition.prompts.spawnFinished,
-              data: { event: "spawnFinished", ...workflow.childResult(id) } }
-            : agentMessage(parentDefinition.prompts.childReview,
-              { child: { id, agent: definition.id, result: reply.text }, ...workflow.context(parentId) }, legacy));
-        }
+      deadlines.delete(id);
+      const parentId = workflow.instance(id).parentId;
+      if (parentId) {
+        const parent = workflow.instance(parentId);
+        const parentDefinition = config.agents.find(agent => agent.id === parent.agent)!;
+        prompts.set(parentId, { event: "spawnFinished", message: parentDefinition.prompts.spawnFinished,
+          data: { event: "spawnFinished", ...workflow.childResult(id) } });
       }
     }
     stage(flow.state.status);

@@ -11,10 +11,18 @@
     "toolDescriptions"
   ],
   "properties": {
-    "terminalCallRequired": {"$ref": "#/$defs/text"},
-    "goalSummaryRequired": {"$ref": "#/$defs/text"},
-    "toolOnlyLoopPrompt": {"$ref": "#/$defs/text"},
-    "childResultPrefix": {"$ref": "#/$defs/text"},
+    "terminalCallRequired": {
+      "$ref": "#/$defs/text"
+    },
+    "goalSummaryRequired": {
+      "$ref": "#/$defs/text"
+    },
+    "toolOnlyLoopPrompt": {
+      "$ref": "#/$defs/text"
+    },
+    "childResultPrefix": {
+      "$ref": "#/$defs/text"
+    },
     "toolDescriptions": {
       "type": "object",
       "additionalProperties": false,
@@ -27,44 +35,24 @@
         "skill_read"
       ],
       "properties": {
-        "get_goal": {"$ref": "#/$defs/text"},
-        "agent_type_list": {"$ref": "#/$defs/text"},
-        "update_goal": {"$ref": "#/$defs/text"},
-        "spawn_agent": {"$ref": "#/$defs/text"},
-        "skill_list": {"$ref": "#/$defs/text"},
-        "skill_read": {"$ref": "#/$defs/text"}
-      }
-    },
-    "legacy": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "instructions",
-        "contextHandback",
-        "rootContinuation",
-        "emptyResult",
-        "handbackRequired",
-        "rootInstructions",
-        "childInstructions",
-        "delegationInstructions",
-        "allowedAgentsPrefix",
-        "contextPrefix",
-        "resumePrompt",
-        "unavailableToolDescription"
-      ],
-      "properties": {
-        "instructions": {"$ref": "#/$defs/text"},
-        "contextHandback": {"$ref": "#/$defs/text"},
-        "rootContinuation": {"$ref": "#/$defs/text"},
-        "emptyResult": {"$ref": "#/$defs/text"},
-        "handbackRequired": {"$ref": "#/$defs/text"},
-        "rootInstructions": {"$ref": "#/$defs/text"},
-        "childInstructions": {"$ref": "#/$defs/text"},
-        "delegationInstructions": {"$ref": "#/$defs/text"},
-        "allowedAgentsPrefix": {"$ref": "#/$defs/text"},
-        "contextPrefix": {"$ref": "#/$defs/text"},
-        "resumePrompt": {"$ref": "#/$defs/text"},
-        "unavailableToolDescription": {"$ref": "#/$defs/text"}
+        "get_goal": {
+          "$ref": "#/$defs/text"
+        },
+        "agent_type_list": {
+          "$ref": "#/$defs/text"
+        },
+        "update_goal": {
+          "$ref": "#/$defs/text"
+        },
+        "spawn_agent": {
+          "$ref": "#/$defs/text"
+        },
+        "skill_list": {
+          "$ref": "#/$defs/text"
+        },
+        "skill_read": {
+          "$ref": "#/$defs/text"
+        }
       }
     }
   },

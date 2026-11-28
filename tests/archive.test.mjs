@@ -12,12 +12,7 @@ async function fixture(t, interrupted = true) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-archive-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const result = await jsonlFixture(root);
-  if (interrupted) {
-    result.flow.state.status = 'interrupted';
-    result.flow.state.phase = 'recovery-required';
-    result.flow.state.failure = 'Stopped for test';
-    await result.flow.save();
-  }
+  if (interrupted) await result.flow.interrupt('Stopped for test');
   return result;
 }
 

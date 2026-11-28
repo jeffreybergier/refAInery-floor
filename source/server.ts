@@ -155,7 +155,7 @@ export function createAppServer(_preview?: undefined, production?: Store,
           const scheduled = activity.get(request.id);
           const run = data.runs.find(run => run.requestId === request.id);
           const state = run?.checkpoints.at(-1);
-          const binding = state?.schemaVersion === 3 ? state.configuration.agents.find(agent => agent.id === request.rootAgent)?.model : undefined;
+          const binding = state?.configuration.agents.find(agent => agent.id === request.rootAgent)?.model;
           return { id: request.id, prompt: request.prompt, receivedAt: request.receivedAt,
             runId: run?.id ?? queuedItem?.runId ?? null, status: queuedItem?.status ?? state?.status ?? "not-started",
             priority: request.priority ?? "user-initiated", source: request.source,

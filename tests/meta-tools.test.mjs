@@ -317,20 +317,3 @@ test('an acknowledgment differing from the accepted report cannot settle or resu
   assert(saved.state.agents.every(a => a.result === null && a.outcome === null));
   assert.equal(saved.state.resultSummary, null);
 });
-
-test('pre-v14 frozen configuration and session endings remain readable', async t => {
-  const { run } = await setup(t);
-  const { saved } = await run();
-  const historical = structuredClone(saved.state);
-  historical.configuration.toolCatalogVersion = 'refainery-tools-v13';
-  for (const definition of historical.configuration.agents) {
-    definition.availableTools.push('get_task', 'context_get');
-    definition.prompts.contextLimit = { text: 'Write a handover.', tools: [] };
-    definition.prompts.contextResume = { text: 'Continue.', tools: ['context_get'] };
-  }
-  for (const agent of historical.agents) {
-    delete agent.outcome;
-    for (const session of agent.sessions) session.stopReason = 'final-response';
-  }
-  validateAgentCheckpoint(historical);
-});

@@ -5,10 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, names } from '../source/backend/storage.ts';
 import { Journal, parseJournal, readJournal, changes, applyChanges, digest } from '../source/backend/journal.ts';
-import { loadRun, loadProduction, queuedRequests } from '../source/backend/workflow.ts';
+import { loadRun } from '../source/backend/workflow.ts';
 import { readSession, parseSession, validatePublication } from '../source/backend/sessions.ts';
 import { createAppServer } from '../source/server.ts';
-import { validateCheckpoint } from '../source/backend/validation.ts';
 import { jsonlFixture, assistant } from './helpers/jsonl.mjs';
 async function directory(t) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-journal-'));
@@ -57,64 +56,19 @@ test('journal write failure poisons all later writes instead of continuing with 
   await assert.rejects(journal.append('document', { third: true }), /degraded/);
 });
 
-test('historical v2 plan journals remain readable without checkpoint/document files', async t => {
+test('execution provenance records the shared container exactly once', async t => {
   const { flow, store } = await jsonlFixture(await directory(t));
-  await flow.beginTurn();
-  // Reconstruct the old stored shape, without reviving the removed tool.
-  for (let i = 0; i < 5; i++) {
-    const path = `plans/00000${i + 1}.md`;
-    await flow.document(path, `# Plan\n\nPlan ${i}`);
-    flow.state.plan = path;
-    flow.state.plans.push({ path, turnId: flow.state.orchestrator.turns.at(-1).id, at: new Date().toISOString() });
-    await flow.save();
-  }
+  const data = { mode: 'shared-container', tools: 'pi-built-in', workspace: '/storage-repo/test/workspaces/request-test' };
+  await flow.journal.append('execution', data);
   const saved = await loadRun(store, flow.state.runId);
-  assert.deepEqual(saved.state, flow.state); assert.equal(saved.history.length, 7);
-  assert.equal(saved.documents.length, 5); assert.equal(saved.documents.find(document => document.path === saved.state.plan).text, '# Plan\n\nPlan 4');
-  for (const path of ['checkpoints', 'plans', 'handovers', 'inferences', 'exports']) assert.deepEqual(await names(store.path(flow.prefix, path)), []);
-  const log = await readFile(store.path(flow.prefix, 'workflow.jsonl'), 'utf8');
-  assert(!log.includes('"personalities"')); assert(!log.includes('"sdkVersion"'));
-  await writeFile(store.path(flow.prefix, 'config/frozen.json'), JSON.stringify({ ...flow.state.configuration, id: 'changed' }));
-  await assert.rejects(loadRun(store, flow.state.runId), /configuration changed/);
-});
-
-test('execution provenance supports native containers and historical sandbox records', async t => {
-  for (const type of ['execution', 'sandbox']) {
-    const { flow, store } = await jsonlFixture(await directory(t));
-    const data = type === 'execution'
-      ? { mode: 'shared-container', tools: 'pi-built-in', workspace: '/storage-repo/test/workspaces/request-test' }
-      : { image: 'historical-image', network: 'none', workspace: '/old/workspace' };
-    await flow.journal.append(type, data);
-    const saved = await loadRun(store, flow.state.runId);
-    assert.deepEqual(saved[type], data);
-    assert.equal(saved[type === 'execution' ? 'sandbox' : 'execution'], null);
-    await flow.journal.append(type === 'execution' ? 'sandbox' : 'execution', data);
-    await assert.rejects(loadRun(store, flow.state.runId), /execution record/);
-  }
-});
-
-test('control projections preserve session, assignment, receipt and decision identities', async t => {
-  const { flow } = await jsonlFixture(await directory(t));
-  await flow.beginTurn();
-  await flow.action('orchestrator', flow.state.orchestrator.sessionId, 'assign', 'spawn_agent', {
-    personality: 'worker', model: 'default', title: 'Task', assignment: 'Original assignment', rationale: 'Proceed',
-  });
-  const previous = structuredClone(flow.state);
-  for (const mutate of [
-    state => { state.orchestrator.sessionId = 'different'; },
-    state => { state.tasks[0].assignment = 'Changed assignment'; },
-    state => { state.tasks.push(structuredClone(state.tasks[0])); },
-    state => { state.decisions[0].summary = 'Rewritten history'; },
-    state => { Object.values(state.receipts)[0].argsHash = '0'.repeat(64); },
-  ]) {
-    const next = structuredClone(previous); next.number++; mutate(next);
-    assert.throws(() => validateCheckpoint(next, previous), /Changed|Duplicate|Lost/);
-  }
+  assert.deepEqual(saved.execution, data);
+  await flow.journal.append('execution', data);
+  await assert.rejects(loadRun(store, flow.state.runId), /execution record/);
 });
 
 test('unpublished partial native writes are invisible; published corruption is fatal', async t => {
   const { flow, store, session, publish, manager } = await jsonlFixture(await directory(t));
-  const first = flow.publications.get('sessions/orchestrator.jsonl');
+  const first = flow.publications.get('sessions/agent-001-001.jsonl');
   manager.appendMessage(assistant('Completed response'));
   assert.equal((await readSession(store, flow.prefix, first)).entries.length, 1);
   await publish();
@@ -125,22 +79,6 @@ test('unpublished partial native writes are invisible; published corruption is f
   const text = await readFile(session.sessionFile, 'utf8');
   await writeFile(session.sessionFile, text.replace('Completed response', 'Corrupted response'));
   await assert.rejects(loadRun(store, flow.state.runId), /Changed published session/);
-});
-
-test('incomplete journal tail is explicit and blocks dispatch; complete invalid records fail closed', async t => {
-  const { flow, store } = await jsonlFixture(await directory(t));
-  await flow.beginTurn();
-  await flow.action('orchestrator', flow.state.orchestrator.sessionId, 'finish', 'update_goal', { status: 'complete' });
-  await flow.endTurn();
-  flow.state.orchestrator.transcript = { state: 'saved', path: 'sessions/orchestrator.jsonl', error: null };
-  await flow.finishGoal('Done');
-  assert.deepEqual(await queuedRequests(store), []);
-  const path = store.path(flow.prefix, 'workflow.jsonl');
-  await appendFile(path, '{"sequence":');
-  assert.equal((await loadRun(store, flow.state.runId)).journal.incomplete, true);
-  await assert.rejects(queuedRequests(store), /recovery/);
-  await appendFile(path, '\n');
-  await assert.rejects(loadProduction(store));
 });
 
 test('native full-tree history retains abandoned branches and opaque custom entries', async t => {
@@ -162,7 +100,7 @@ test('native full-tree history retains abandoned branches and opaque custom entr
 
 test('publication validation rejects truncated files, symlinks, malformed trees and pending messages', async t => {
   const { flow, store, session } = await jsonlFixture(await directory(t));
-  const publication = flow.publications.get('sessions/orchestrator.jsonl');
+  const publication = flow.publications.get('sessions/agent-001-001.jsonl');
   for (const value of [{ ...publication, bytes: -1 }, { ...publication, path: '../secret.jsonl' }, { ...publication, sha256: 'bad' }]) assert.throws(() => validatePublication(value));
   await writeFile(session.sessionFile, '');
   await assert.rejects(readSession(store, flow.prefix, publication), /Truncated/);
@@ -184,7 +122,7 @@ test('HTTP pagination is bounded and revision-pinned while a live session grows'
   const server = createAppServer(undefined, store, 'test');
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
-  const url = `http://127.0.0.1:${server.address().port}/api/v2/sessions/${flow.state.runId}/${flow.state.orchestrator.sessionId}`;
+  const url = `http://127.0.0.1:${server.address().port}/api/v2/sessions/${flow.state.runId}/${flow.state.agents[0].sessions[0].sessionId}`;
   const first = await (await fetch(url)).json();
   assert.equal(first.entries.length, 100); assert.equal(first.nextOffset, 100);
   const second = await (await fetch(`${url}?offset=100&revision=${first.publication.sha256}`)).json();

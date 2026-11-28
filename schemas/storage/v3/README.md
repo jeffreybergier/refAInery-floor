@@ -21,7 +21,7 @@ runs/<run-id>/
   metadata.json                       # Optional archive metadata
 ```
 
-`schemaVersion: 3` replaces the v2 `orchestrator`/`tasks` split with:
+`schemaVersion: 3` (tool protocol v14) models execution as an agent tree:
 
 - `rootAgentId`: immutable root instance identity.
 - `activeAgentId`: instance currently executing/dispatching, or null when stopped.
@@ -62,13 +62,12 @@ source hashes. V14 records scoped goal submission and native compaction. Tool
 grants remain configured, but goal ownership determines whether submission returns
 to a parent or closes the request. There is no latest-response cache. Mandatory
 `refainery-child-result` custom messages preserve exact child identity/outcome/report
-independently of configured `spawnFinished` text and tools. Historical config v2/v3
-and tool protocols v8–v13 remain readable through their legacy inspection paths
-without resolving current files. Definitions may select provider/model pairs;
+independently of configured `spawnFinished` text and tools. Definitions may select
+provider/model pairs;
 `models` contains the default plus each distinct pair, with frozen limits,
 capabilities, nullable pricing, endpoint/auth references (never credential values),
-and optional registry snapshot identity/path. Legacy string selections remain
-readable. Provider concurrency limits are central, not per-run frozen settings.
+and optional registry snapshot identity/path. Provider concurrency limits are
+central, not per-run frozen settings.
 Optional `maxOutputTokens` freezes a valid provider-advertised output capacity
 for native summarization; omission means unknown, not a configured output cap.
 The tool's `task` input remains stored as `assignment`. Every checkpoint
@@ -124,8 +123,7 @@ publication retains the writer lock even if a terminal checkpoint reached the
 journal; failed registry publication retains its snapshot for recovery and
 records a registry status error. See [registry publication](../../../docs/registry-snapshots.md).
 
-No migration of existing runs is required. The saved-record API can still read
-v2 records through the existing validator; new v3 records never synthesize a
-legacy orchestrator/task projection. See [agent trees](../../../docs/agent-trees.md)
-for execution semantics and [v2 storage](../v2/README.md) for the shared journal,
-session-publication and HTTP reader contracts.
+Only v3/v14 runs are readable; earlier generated storage is neither migrated nor
+fallback-read. See [agent trees](../../../docs/agent-trees.md) for execution
+semantics, and `source/backend/journal.ts` / `source/backend/sessions.ts` for the
+shared journal and session-publication contracts behind the HTTP readers.

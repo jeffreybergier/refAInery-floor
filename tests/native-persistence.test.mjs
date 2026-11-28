@@ -86,7 +86,7 @@ test('inference result persistence failure prevents the requested workflow tool 
 test('checkpoint Git publication failure poisons the workflow before a subsequent dispatch', async t => {
   const { flow } = await setup(t);
   flow.publishCheckpoint = async () => { throw new Error('injected Git failure'); };
-  await assert.rejects(flow.action(flow.state.rootAgentId, flow.state.agents[0].sessions[0].sessionId, 'finish', 'update_goal', { status: 'complete' }), /Git failure/);
+  await assert.rejects(flow.action(flow.state.rootAgentId, flow.state.agents[0].sessions[0].sessionId, 'finish', 'update_goal', { status: 'complete', report: 'Fixture report.' }), /Git failure/);
   await assert.rejects(flow.action(flow.state.rootAgentId, flow.state.agents[0].sessions[0].sessionId, 'assign', 'spawn_agent', {
     kind: 'worker', title: 'Task', goal: 'Task',
   }), /degraded/);

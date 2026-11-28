@@ -15,23 +15,22 @@ type Host = (callId: string, name: Action, args: Record<string, unknown>) => Pro
  */
 export function createWorkflowExtension(
   Type: typeof SchemaType, availableTools: readonly string[], host: Host,
-  allowedAgents: readonly string[], descriptions: Partial<Record<Action, string>>, legacyDescription?: string,
+  allowedAgents: readonly string[], descriptions: Partial<Record<Action, string>>,
 ): (pi: ExtensionAPI) => void {
-  const scopedGoals = legacyDescription === undefined;
   const text = () => Type.String({ minLength: 1, maxLength: 65536 });
   const definitions = [
-    { name: "get_goal", description: legacyDescription ?? descriptions.get_goal ?? "",
-      parameters: Type.Object(scopedGoals ? {
+    { name: "get_goal", description: descriptions.get_goal ?? "",
+      parameters: Type.Object({
         childOffset: Type.Optional(Type.Integer({ minimum: 0 })),
         childLimit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
-      } : {}, { additionalProperties: false }) },
+      }, { additionalProperties: false }) },
     { name: "agent_type_list", description: descriptions.agent_type_list ?? "",
       parameters: Type.Object({}, { additionalProperties: false }) },
-    { name: "update_goal", description: legacyDescription ?? descriptions.update_goal ?? "",
+    { name: "update_goal", description: descriptions.update_goal ?? "",
       parameters: Type.Object({ status: Type.Union([
         Type.Literal("complete"), Type.Literal("failed"), Type.Literal("blocked"),
-      ]), ...(scopedGoals ? { report: Type.String({ minLength: 1, pattern: "\\S" }) } : {}) }, { additionalProperties: false }) },
-    { name: "spawn_agent", description: legacyDescription ?? descriptions.spawn_agent ?? "",
+      ]), report: Type.String({ minLength: 1, pattern: "\\S" }) }, { additionalProperties: false }) },
+    { name: "spawn_agent", description: descriptions.spawn_agent ?? "",
       parameters: Type.Object({ kind: allowedAgents.length
         ? Type.Union(allowedAgents.map((id) => Type.Literal(id))) : Type.Never(),
         title: Type.String({ minLength: 1, maxLength: 128 }), goal: text(),
@@ -45,7 +44,7 @@ export function createWorkflowExtension(
           // Every schema above is a closed object; Pi validates it before execute.
           const saved = await host(callId, tool.name, args as Record<string, unknown>);
           return { content: [{ type: "text", text: typeof saved === "string" ? saved : JSON.stringify(saved) }],
-            details: saved, terminate: tool.name === "spawn_agent" || (scopedGoals && tool.name === "update_goal") };
+            details: saved, terminate: tool.name === "spawn_agent" || tool.name === "update_goal" };
         },
       });
     }

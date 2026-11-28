@@ -25,10 +25,8 @@ export interface LifecycleInput { event: LifecycleName; message: LifecycleMessag
 
 export interface AgentSessionBinding {
   instanceId: string;
-  root: boolean;
   allowedAgents: string[];
-  prompts: Record<string, string>;
-  lifecycle?: LifecyclePrompts;
+  lifecycle: LifecyclePrompts;
   action: (sessionId: string, callId: string, name: string, args: Record<string, unknown>) => Promise<unknown>;
   injectedAction?: (sessionId: string, callId: string, name: string, args: Record<string, unknown>) => Promise<unknown>;
   yielded: () => boolean;
@@ -37,9 +35,8 @@ export interface AgentSessionBinding {
 type Raw = Record<string, unknown>;
 type AgentMessage = AgentSession["messages"][number];
 export interface Inference {
-  schemaVersion: 1 | 2; id: string; runId: string; sessionId: string;
-  /** v1 compatibility only. Catalog runs use agentId and agentInstanceId. */
-  personalityId?: string; agentId?: string; agentInstanceId?: string;
+  schemaVersion: 2; id: string; runId: string; sessionId: string;
+  agentId: string; agentInstanceId: string;
   revision: number; startedAt: string; endedAt: string | null; status: string;
   provider: string; requestedModel: string; actualModel: string | null;
   actualModelSource: string | null; providerResponseId: string | null;
@@ -216,17 +213,8 @@ export class PiAdapter {
   }
   async create(personality: Pick<AgentDefinition, "id" | "instructions" | "availableTools" | "allowedSkills">,
     name: string, binding: AgentSessionBinding) {
-    if (this.workflow.state.schemaVersion !== 3 || !binding) throw new Error("Catalog agent binding required");
-    const scoped = this.workflow.scopedGoals;
-    const root = binding.root;
-    const text = binding.prompts;
+    if (!binding) throw new Error("Catalog agent binding required");
     const lifecycle = binding.lifecycle;
-    // In current configs continuation is explicit guidance, not a root privilege.
-    const continuesAfterFinal = lifecycle ? hasMessage(lifecycle.finalAnswer) : root;
-    const firstReply = text.firstReply ?? "";
-    const finalAnswer = text.finalAnswer ?? "";
-    const contextHandbackPrompt = text.contextHandback ?? "";
-    let contextHandback = false;
     let summarizing = false;
     let contextFailure: ContextCapacityError | undefined;
     const yielded = binding.yielded;
@@ -259,10 +247,8 @@ export class PiAdapter {
     const outputCapacity = frozenModel.maxOutputTokens;
     let gate: ExecutionSlot | undefined;
     const settingsManager = SettingsManager.inMemory({
-      // Current agents use Pi's native compaction and retained tail. Only v2
-      // compatibility runs use detection plus conversation rollover.
-      compaction: { enabled: true, reserveTokens: limits.compactionReserveTokens,
-        ...(!scoped ? { keepRecentTokens: 0 } : {}) },
+      // Agents use Pi's native compaction and retained tail.
+      compaction: { enabled: true, reserveTokens: limits.compactionReserveTokens },
       cacheWarming: "off", defaultTools: [],
       retry: { enabled: false, provider: { maxRetries: 0 } },
       enableInstallTelemetry: false, enableAnalytics: false,
@@ -282,7 +268,7 @@ export class PiAdapter {
               const result = await action(sessionId, callId, name, args);
               // No inference (including post-run compaction) after a terminal
               // action. A suspended parent reenables compaction when resumed.
-              if (scoped && this.workflow.state.pendingAction) settingsManager.setCompactionEnabled(false);
+              if (this.workflow.state.pendingAction) settingsManager.setCompactionEnabled(false);
               if (name === "update_goal") session.setActiveToolsByName([]);
               return result;
             } catch (error) {
@@ -292,62 +278,30 @@ export class PiAdapter {
               }
               throw error;
             }
-          }, binding.allowedAgents, guidance.toolDescriptions, scoped ? undefined : guidance.legacy!.unavailableToolDescription),
+          }, binding.allowedAgents, guidance.toolDescriptions),
         (pi: ExtensionAPI) => {
           pi.on("tool_call", event => {
             // Default only the argument; Pi still enforces the timeout and owns cancellation.
             if (isToolCallEventType("bash", event)) event.input.timeout ??= 30;
           });
-          if (lifecycle) pi.on("before_agent_start", event => {
+          pi.on("before_agent_start", event => {
             // An explicitly empty base must not trigger Pi's default personality.
             event.systemPromptOptions.forceSystemPrompt = personality.instructions;
           });
           pi.on("session_compact", async () => {
-            if (!scoped) return;
             summarizing = false;
             try { await this.persist(session); }
             catch { this.fatal = true; void session.abort(); }
           });
           pi.on("session_compact_failed", event => {
-            if (!scoped) return;
             summarizing = false;
             contextFailure = new ContextCapacityError(event.errorMessage ?? "Context compaction was aborted.");
             this.fatal = true; void session.abort();
           });
-          pi.on("session_before_compact", async (event) => {
-            if (scoped) {
-              if (this.fatal) return { cancel: true };
-              summarizing = true;
-              return; // Pi owns summary generation, context rebuilding and overflow recovery.
-            }
-            try {
-              if (event.reason === "manual" || this.fatal || contextHandback || yielded() ||
-                  (!continuesAfterFinal && finalText(session.messages.at(-1))?.trim())) return { cancel: true };
-              // Latch once so the reserve can be used for handoff, not repeated
-              // compaction notifications. Never prompt recursively in this hook.
-              settingsManager.setCompactionEnabled(false);
-              if (event.reason !== "threshold") {
-                contextFailure = new ContextCapacityError("Provider context overflow reached before a safe handoff.");
-                this.fatal = true;
-                session.agent.abort();
-              } else {
-                contextHandback = true;
-                session.sessionManager.appendCustomEntry("refainery-context-handback", {
-                  reason: event.reason, tokensBefore: event.preparation.tokensBefore, ...limits,
-                });
-                session.setActiveToolsByName([]);
-                // Pi persists system-role steering as application/developer
-                // instructions. Its provider adapter chooses developer/system
-                // wire roles; custom messages would instead become user text.
-                session.agent.steer({ role: "system", content: contextHandbackPrompt, timestamp: Date.now() });
-              }
-            } catch {
-              // Extension errors must never fall through to Pi's compactor.
-              contextFailure = new ContextCapacityError("Could not prepare the context-limit handoff.");
-              this.fatal = true;
-              session.agent.abort();
-            }
-            return { cancel: true };
+          pi.on("session_before_compact", async () => {
+            if (this.fatal) return { cancel: true };
+            summarizing = true;
+            // Pi owns summary generation, context rebuilding and overflow recovery.
           });
         },
       ],
@@ -372,15 +326,15 @@ export class PiAdapter {
       gate.onEvent(event => entries.push({ ...event }));
     }
     session.agent.toolExecution = "sequential";
-    if (lifecycle) session.agent.steeringMode = "all";
+    session.agent.steeringMode = "all";
     // Operator-configured calls use frozen extension/native Pi executors, not
     // the model's active-tool set. Never activate a tool just to inject it.
-    const injectionTools = lifecycle ? lifecycleTools(this.workspace, async (callId, name, args) => {
+    const injectionTools = lifecycleTools(this.workspace, async (callId, name, args) => {
       if (!binding?.injectedAction) throw new Error("No harness tool host configured");
       return binding.injectedAction(sessionId, callId, name, args);
     }, configuration.skills ?? [], personality.allowedSkills ?? [], {
       workflow: workflow.createWorkflowExtension, skills: skills.createSkillsExtension,
-    }) : undefined;
+    });
     const injectionAbort = new AbortController();
     const originalAbort = session.agent.abort.bind(session.agent);
     session.agent.abort = () => { injectionAbort.abort(); originalAbort(); };
@@ -423,9 +377,8 @@ export class PiAdapter {
     // Add the seed to that first message batch so Pi persists it in order and
     // sends it as assistant history, not as a custom (user-role) message.
     const agentPrompt = session.agent.prompt.bind(session.agent);
-    let seedPending = root || !!firstReply.trim();
     session.agent.prompt = async (input, images?: ImageContent[]) => {
-      if (lifecycle && Array.isArray(input) && pendingLifecycle) {
+      if (Array.isArray(input) && pendingLifecycle) {
         const pending = pendingLifecycle;
         pendingLifecycle = undefined;
         const extra: AgentMessage[] = [];
@@ -438,27 +391,6 @@ export class PiAdapter {
           extra.push(...await injectedMessages("firstReply", lifecycle.firstReply, "assistant"));
         }
         await agentPrompt([...input, ...extra]);
-      } else if (!lifecycle && seedPending && Array.isArray(input) && input.some((message) => message.role === "user")) {
-        const seed: AgentMessage[] = [];
-        const metadata = {
-          api: model.api, provider: "refainery", timestamp: Date.now(),
-          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-        };
-        if (firstReply.trim()) seed.push({ ...metadata, role: "assistant", model: "firstReply",
-          content: [{ type: "text", text: firstReply }], stopReason: "stop" });
-        if (root && personality.availableTools.includes("get_goal")) {
-          const callId = identity("seed-goal");
-          const goal = await action(sessionId, callId, "get_goal", {});
-          seed.push({ ...metadata, role: "assistant", model: "seeded-get-goal", stopReason: "toolUse",
-            content: [{ type: "toolCall", id: callId, name: "get_goal", arguments: {} }] },
-          { role: "toolResult", toolCallId: callId, toolName: "get_goal", isError: false,
-            content: [{ type: "text", text: JSON.stringify(goal) }],
-            details: { source: "harness-startup" }, timestamp: Date.now() });
-          manager.appendCustomEntry("refainery-seeded-get-goal", { callId, source: "harness-startup" });
-        }
-        seedPending = false;
-        await agentPrompt([...input, ...seed]);
       } else if (typeof input === "string") {
         await agentPrompt(input, images);
       } else {
@@ -476,11 +408,11 @@ export class PiAdapter {
       this.dispose(session); throw new Error("Unexpected active tool set");
     }
     // Key by instance, not definition/session: siblings are independent, and
-    // compaction, child handoff, or legacy rollover cannot erase the streak.
+    // compaction or child handoff cannot erase the streak.
     const toolOnlyRounds = this.toolOnlyRounds.get(binding.instanceId) ?? new ToolOnlyRounds();
     this.toolOnlyRounds.set(binding.instanceId, toolOnlyRounds);
     const queueToolLoopCheck = () => {
-      if (!toolOnlyRounds.due || this.fatal || contextHandback || injectionAbort.signal.aborted || yielded() ||
+      if (!toolOnlyRounds.due || this.fatal || injectionAbort.signal.aborted || yielded() ||
           this.workflow.state.status !== "running" || this.workflow.state.activeAgentId !== binding.instanceId ||
           this.workflow.instance(binding.instanceId).status !== "running") return;
       try {
@@ -505,7 +437,6 @@ export class PiAdapter {
       if (calls.some((c) => terminal.includes(c.name)) && calls.length !== 1) {
         return { block: true, reason: guidance.terminalCallRequired };
       }
-      if (contextHandback) return { block: true, reason: guidance.legacy!.handbackRequired };
       if (this.workflow.state.pendingAction?.kind === "finish") return { block: true, reason: guidance.goalSummaryRequired };
       return oldBefore?.(context, signal);
     };
@@ -551,7 +482,7 @@ export class PiAdapter {
       }
       this.calls++;
       const record: Inference = { schemaVersion: 2, id: identity("call"), runId: this.workflow.state.runId,
-        ...(scoped ? { purpose: summarizing ? "compaction" as const : "agent" as const } : {}),
+        purpose: summarizing ? "compaction" as const : "agent" as const,
         sessionId, agentId: personality.id, agentInstanceId: binding.instanceId,
         revision: 1, startedAt: now(), endedAt: null,
         status: "started", provider: requested.provider, requestedModel: requested.id,
@@ -635,9 +566,8 @@ export class PiAdapter {
         return;
       }
       if (event.type !== "message_end" || event.message.role !== "assistant") return;
-      // Legacy rollover cannot recover an overflow. Current native compaction
-      // may omit an attempt from model context; raw history remains durable.
-      if (!scoped && ["error", "aborted", "length"].includes(event.message.stopReason)) settingsManager.setCompactionEnabled(false);
+      // Native compaction may omit an attempt from model context; raw history
+      // remains durable.
       if (!current) return;
       const record = current; current = null;
       // Free/reassign execution ownership at the streaming boundary, before
@@ -650,7 +580,7 @@ export class PiAdapter {
       get schedulingWaitMs() { return gate?.waitingMs ?? 0; },
       prompt: async (prompt: string | LifecycleInput, deadline?: number) => {
         if (this.scripted) this.scripted.agent = personality.id;
-        if (scoped && !this.fatal) settingsManager.setCompactionEnabled(true);
+        if (!this.fatal) settingsManager.setCompactionEnabled(true);
         const timeout = deadline === undefined ? this.promptTimeoutMs : deadline - Date.now();
         if (deadline !== undefined && timeout <= 0) throw new Error("Prompt deadline expired during agent execution");
         let remaining = timeout, started = performance.now();
@@ -677,18 +607,13 @@ export class PiAdapter {
           // prompted phase; the child's text/tools must not reset its counter.
           queueToolLoopCheck();
           await send(prompt);
-          const reminder = lifecycle?.finalAnswer;
-          if (!this.fatal && (reminder ? hasMessage(reminder) : finalAnswer.trim())) {
-            if (lifecycle || root) {
-              // Any configured v3 reminder requests another turn, at any depth.
-              // The v14 scheduler still requires explicit submission when the
-              // reminder is empty; a plain response cannot complete a goal.
-              while (!this.fatal && !contextHandback && !yielded() && finalText(session.messages.at(-1)) !== null) {
-                await send(reminder ? { event: "finalAnswer", message: reminder } : finalAnswer);
-              }
-            } else if (finalText(session.messages.at(-1))?.trim() === "") {
-              // Workers need no completion ceremony; only retry an empty reply.
-              await send(reminder ? { event: "finalAnswer", message: reminder } : finalAnswer);
+          const reminder = lifecycle.finalAnswer;
+          // A configured reminder requests another turn, at any depth. The
+          // scheduler still requires explicit submission when the reminder is
+          // empty; a plain response cannot complete a goal.
+          if (!this.fatal && hasMessage(reminder)) {
+            while (!this.fatal && !yielded() && finalText(session.messages.at(-1)) !== null) {
+              await send({ event: "finalAnswer", message: reminder });
             }
           }
           if (contextFailure) throw contextFailure;
@@ -697,8 +622,7 @@ export class PiAdapter {
           if (last?.role === "assistant" && ["error", "aborted", "length"].includes(last.stopReason)) {
             throw new Error("Pi turn did not finish successfully", { cause: last.errorMessage });
           }
-          return { text: finalText(session.messages.at(-1)),
-            stopReason: contextHandback ? "context-limit" as const : "final-response" as const };
+          return { text: finalText(session.messages.at(-1)), stopReason: "final-response" as const };
         } finally {
           unwatch?.();
           if (timer !== undefined) clearTimeout(timer);

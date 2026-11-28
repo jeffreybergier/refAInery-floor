@@ -7,8 +7,8 @@ import { Store, requestIdentity, localIdentity } from '../source/backend/storage
 import { enqueue } from '../source/backend/workflow.ts';
 import { createWorkspace } from '../source/backend/workspace.ts';
 import { resolveWorkspaceInstructions } from '../source/backend/agent-prompts.ts';
-import { fixtureGuidance } from './helpers/guidance.mjs';
-const { instructions } = fixtureGuidance.legacy;
+const instructions = `Work only inside {{ CURRENT WORKING DIRECTORY }}.
+Your workspace is {{ CURRENT WORKING DIRECTORY }}.`;
 
 async function setup(t) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-workspace-'));

@@ -1,27 +1,31 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { stringify } from 'yaml';
 import { loadAgentConfiguration } from '../../source/backend/agent-config.ts';
 import { AgentWorkflow } from '../../source/backend/agent-workflow.ts';
 import { enqueue } from '../../source/backend/workflow.ts';
 import { writeGuidance } from './guidance.mjs';
 
-/** Explicit JSON catalog fixtures, never implicit two-role runtime defaults. */
+/** Explicit YAML catalog fixtures, never implicit runtime defaults. */
 export async function writeCatalog(root) {
   await mkdir(join(root, 'agents'), { recursive: true });
   await writeGuidance(root);
   await writeFile(join(root, 'agents.json'), JSON.stringify({
-    schemaVersion: 2, rootAgent: 'orchestrator', agents: ['orchestrator', 'worker'],
+    schemaVersion: 3, rootAgent: 'orchestrator', agents: ['orchestrator', 'worker'],
   }));
-  for (const id of ['orchestrator', 'worker']) {
-    const rootAgent = id === 'orchestrator';
-    await writeFile(join(root, 'agents', `${id}.json`), JSON.stringify({
-      schemaVersion: 2, id, name: id, instructions: `Offline ${id} fixture.`,
-      availableTools: ['get_goal', 'read', 'write', 'edit', 'bash',
-        ...(rootAgent ? ['update_goal', 'spawn_agent'] : [])],
-      allowedAgents: rootAgent ? ['worker'] : [], allowedSkills: [],
-      prompts: { firstPrompt: '', firstReply: '', finalAnswer: '', childReview: '' },
-    }));
-  }
+  await writeFile(join(root, 'agents', 'orchestrator.yaml'), stringify({
+    schemaVersion: 3, id: 'orchestrator', name: 'Orchestrator', extends: 'builtin:agent',
+    instructions: 'Offline orchestrator fixture.',
+    availableTools: ['get_goal', 'update_goal', 'spawn_agent', 'agent_type_list',
+      'read', 'write', 'edit', 'bash', 'skill_list', 'skill_read'],
+    allowedAgents: ['worker'], allowedSkills: [],
+  }));
+  await writeFile(join(root, 'agents', 'worker.yaml'), stringify({
+    schemaVersion: 3, id: 'worker', name: 'Worker', extends: 'builtin:agent',
+    instructions: 'Offline worker fixture.',
+    availableTools: ['get_goal', 'update_goal', 'read', 'write', 'edit', 'bash', 'skill_list', 'skill_read'],
+    allowedAgents: [], allowedSkills: [],
+  }));
 }
 export async function testConfiguration(root) {
   await writeCatalog(root);
@@ -37,7 +41,7 @@ export async function testWorkflow(store, config, objective, modelId = 'test', l
   }
   return flow;
 }
-export async function boundAgent(adapter, flow, definition, root = true, prompts = definition.prompts) {
+export async function boundAgent(adapter, flow, definition, root = true) {
   if (!root) {
     const parentDefinition = flow.state.configuration.agents.find(a => a.id === flow.instance(flow.state.rootAgentId).agent);
     const parent = await boundAgent(adapter, flow, parentDefinition);
@@ -51,8 +55,7 @@ export async function boundAgent(adapter, flow, definition, root = true, prompts
   }
   const id = flow.state.activeAgentId;
   const agent = await adapter.create(definition, id, {
-    instanceId: id, root, allowedAgents: definition.allowedAgents,
-    prompts: { ...prompts, contextHandback: flow.state.configuration.guidance.legacy.contextHandback },
+    instanceId: id, allowedAgents: definition.allowedAgents, lifecycle: definition.prompts,
     action: (sessionId, callId, name, args) => flow.action(id, sessionId, callId, name, args),
     yielded: () => !!flow.state.pendingAction,
   });

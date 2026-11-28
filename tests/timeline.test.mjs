@@ -134,14 +134,6 @@ test('only durable native prefixes and committed journal entries are visible; co
   await writeFile(path, changed);
   await assert.rejects(loadTimeline(store, flow.state.runId), /Changed published session|Invalid/);
 });
-test('legacy two-role runs are rejected instead of adapted to a current tree', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'refainery-legacy-timeline-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const fixture = await jsonlFixture(root);
-  fixture.manager.appendMessage(assistant('Legacy reply')); await fixture.publish();
-  await assert.rejects(loadTimeline(fixture.store, fixture.flow.state.runId),
-    { status: 422, message: /Unsupported run format/ });
-});
 test('archived interrupted jobs keep errors inside their assistant record and unpaired calls inside content', async t => {
   const { store, flow } = await fixture(t, { interrupted: true });
   const data = await loadTimeline(store, flow.state.runId);

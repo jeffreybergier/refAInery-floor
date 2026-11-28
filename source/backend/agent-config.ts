@@ -16,21 +16,16 @@ interface AgentFields {
   id: string; name: string; instructions: string; model?: string | ModelBinding;
   availableTools: string[]; allowedAgents: string[]; allowedSkills: string[];
 }
-export interface LegacyAgentDefinition extends AgentFields {
-  schemaVersion: 2;
-  prompts: { firstPrompt: string; firstReply: string; finalAnswer: string; childReview: string };
-}
-export interface InheritedAgentDefinition extends AgentFields {
+export interface AgentDefinition extends AgentFields {
   schemaVersion: 3;
   prompts: LifecyclePrompts;
   sources: { reference: string; sha256: string }[];
 }
-export type AgentDefinition = LegacyAgentDefinition | InheritedAgentDefinition;
 export const agentTools = ["get_goal", "update_goal", "spawn_agent", "agent_type_list",
   "read", "write", "edit", "bash", "skill_list", "skill_read"];
 export const retiredWebTools = ["web_search", "web_fetch"];
 export interface AgentConfiguration {
-  schemaVersion: 2 | 3; rootAgent: string; agents: AgentDefinition[];
+  schemaVersion: 3; rootAgent: string; agents: AgentDefinition[];
   runtime: { schemaVersion: 1; maxInferenceCalls: number; promptTimeoutMs: number };
   skills: Awaited<ReturnType<typeof loadSkills>>;
   guidance: AgentGuidance;
@@ -63,9 +58,9 @@ function inheritList(value: string[] | undefined, parent: string[], hasParent: b
  */
 function inheritedResolver(root: string, validate: ReturnType<Ajv2020["compile"]>) {
   const builtin = fileURLToPath(new URL("../../config/agents/", import.meta.url));
-  const cache = new Map<string, InheritedAgentDefinition>();
+  const cache = new Map<string, AgentDefinition>();
   const visiting = new Set<string>();
-  const resolve = async (reference: string): Promise<InheritedAgentDefinition> => {
+  const resolve = async (reference: string): Promise<AgentDefinition> => {
     if (!/^(builtin|config):[A-Za-z0-9][A-Za-z0-9_-]*$/.test(reference)) throw new Error(`Invalid parent ${reference}`);
     if (visiting.has(reference)) throw new Error(`Inheritance cycle: ${[...visiting, reference].join(" -> ")}`);
     if (cache.has(reference)) return structuredClone(cache.get(reference)!);
@@ -94,7 +89,7 @@ function inheritedResolver(root: string, validate: ReturnType<Ajv2020["compile"]
         tools: inheritList(value.prompts?.[name]?.tools, base.prompts[name].tools, hasParent),
       };
     }
-    const result: InheritedAgentDefinition = {
+    const result: AgentDefinition = {
       ...base, ...value, schemaVersion: 3, id: value.id, name: value.name ?? "",
       instructions: inheritText(value.instructions, base.instructions, hasParent),
       availableTools: inheritList(value.availableTools, base.availableTools, hasParent, true),
@@ -118,45 +113,32 @@ export async function loadAgentConfiguration(root: string): Promise<AgentConfigu
 async function load(root: string): Promise<AgentConfiguration> {
   const ajv = new Ajv2020({ strict: true });
   const manifest = JSON.parse(await safeRead(root, "agents.json"));
-  const version = manifest.schemaVersion === 3 ? 3 : 2;
   const compile = async (name: string) => ajv.compile<any>(JSON.parse(await readFile(
-    new URL(`../../schemas/config/v${version}/${name}.schema.json`, import.meta.url), "utf8")));
+    new URL(`../../schemas/config/v3/${name}.schema.json`, import.meta.url), "utf8")));
   const validateCatalog = await compile("catalog");
   if (!validateCatalog(manifest)) throw new Error(`Invalid agent catalog: ${ajv.errorsText(validateCatalog.errors)}`);
   const validateAgent = await compile("agent");
   const resolve = inheritedResolver(root, validateAgent);
   const skills = await loadSkills(root);
-  const guidance = await loadAgentGuidance(root, version === 2);
+  const guidance = await loadAgentGuidance(root);
   let hostTools: Record<string, HostTool> | undefined;
-  if (version === 3) {
-    const exists = await lstat(join(root, "tools.json")).then(() => true, error => {
-      if (error.code !== "ENOENT") throw error;
-      return false;
-    });
-    if (exists) {
-      const validate = await compile("host-tools");
-      const value = JSON.parse(await safeRead(root, "tools.json"));
-      if (!validate(value) || Object.keys(value).some(name => agentTools.includes(name) || retiredWebTools.includes(name))) {
-        throw new Error("Invalid tools.json: expected host tool descriptions with non-reserved names");
-      }
-      hostTools = value;
+  const hasToolsFile = await lstat(join(root, "tools.json")).then(() => true, error => {
+    if (error.code !== "ENOENT") throw error;
+    return false;
+  });
+  if (hasToolsFile) {
+    const validate = await compile("host-tools");
+    const value = JSON.parse(await safeRead(root, "tools.json"));
+    if (!validate(value) || Object.keys(value).some(name => agentTools.includes(name) || retiredWebTools.includes(name))) {
+      throw new Error("Invalid tools.json: expected host tool descriptions with non-reserved names");
     }
+    hostTools = value;
   }
   const agents: AgentDefinition[] = [];
   for (const id of manifest.agents) {
-    let agent: AgentDefinition;
-    if (version === 3) {
-      agent = await resolve(`config:${id}`);
-      if (!agent.name.trim()) throw new Error(`agents/${id}.yaml: concrete agent requires its own name`);
-      validateLifecycleTools(agent.prompts, `agents/${id}.yaml`);
-    } else {
-      const value = JSON.parse(await safeRead(root, `agents/${id}.json`));
-      if (!validateAgent(value) || value.id !== id) throw new Error(`Invalid agent: ${id}`);
-      agent = { ...value, availableTools: [...new Set([...value.availableTools, "skill_list", "skill_read"])],
-        allowedAgents: value.allowedAgents ?? [], allowedSkills: value.allowedSkills ?? [],
-        instructions: [value.instructions, guidance.legacy!.instructions].join("\n\n"),
-        prompts: { firstPrompt: "", firstReply: "", finalAnswer: "", childReview: "", ...value.prompts } };
-    }
+    const agent = await resolve(`config:${id}`);
+    if (!agent.name.trim()) throw new Error(`agents/${id}.yaml: concrete agent requires its own name`);
+    validateLifecycleTools(agent.prompts, `agents/${id}.yaml`);
     // Older catalogs still load after retirement; only the host pw tool can
     // browse in new runs. Keep old grants readable in frozen run histories.
     agent.availableTools = agent.availableTools.filter(tool => !retiredWebTools.includes(tool));
@@ -171,10 +153,7 @@ async function load(root: string): Promise<AgentConfiguration> {
     }
     agents.push(agent);
   }
-  if (!agents.some(agent => agent.id === manifest.rootAgent &&
-      (version === 3 || agent.availableTools.includes("update_goal")))) {
-    throw new Error(version === 3 ? "Default root agent must exist" : "Default root agent must exist and have update_goal");
-  }
+  if (!agents.some(agent => agent.id === manifest.rootAgent)) throw new Error("Default root agent must exist");
   let runtime = { schemaVersion: 1 as const, maxInferenceCalls: 0, promptTimeoutMs: 0 };
   let hasRuntime = true;
   try { await lstat(join(root, "runtime.json")); }
@@ -191,7 +170,7 @@ async function load(root: string): Promise<AgentConfiguration> {
     const code = await readFile(new URL(`../extensions/${name}.ts`, import.meta.url), "utf8");
     extensions.push({ name, code, sha256: hash(code) });
   }
-  return { schemaVersion: version, rootAgent: manifest.rootAgent, agents, runtime, skills, guidance,
+  return { schemaVersion: 3, rootAgent: manifest.rootAgent, agents, runtime, skills, guidance,
     ...(hostTools ? { hostTools } : {}),
-    extensions, sdkVersion: "1.5.0", toolCatalogVersion: version === 3 ? "refainery-tools-v14" : "refainery-tools-v11" };
+    extensions, sdkVersion: "1.5.0", toolCatalogVersion: "refainery-tools-v14" };
 }

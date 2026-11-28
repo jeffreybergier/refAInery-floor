@@ -57,18 +57,17 @@ test('schema validates protocol metadata, bindings, prices and credential-free U
   for (const api of ['openai-responses', 'anthropic-messages', 'google-generative-ai']) assert.equal(apiFor(api), api);
 });
 
-test('legacy operator model configuration migrates read-only and new providers take precedence', async t => {
+test('providers.json is the only operator configuration source', async t => {
   const root = await mkdtemp(join(tmpdir(), 'refainery-provider-config-'));
   t.after(() => rm(root, { recursive: true, force: true }));
+  await assert.rejects(providerConfiguration(root)); // missing providers.json is fatal
   await writeFile(join(root, 'model.json'), JSON.stringify({ provider: 'openrouter', model: 'existing/model',
-    registry: 'https://openrouter.ai/api/v1/models', compactionReserveTokens: 2048 }));
-  const migrated = await providerConfiguration(root);
-  assert.equal(migrated.providers[0].allowedSimultaneousSessions, 1);
-  assert.equal(migrated.defaultModel.model, 'existing/model'); assert.equal(migrated.compactionReserveTokens, 2048);
+    registry: 'https://openrouter.ai/api/v1/models' }));
+  await assert.rejects(providerConfiguration(root)); // model.json is not a configuration source
   await writeFile(join(root, 'providers.json'), JSON.stringify(config()));
   assert.equal((await providerConfiguration(root)).defaultModel.provider, 'one');
   await writeFile(join(root, 'providers.json'), '{}');
-  await assert.rejects(providerConfiguration(root), /Invalid providers/); // invalid new config never silently falls back
+  await assert.rejects(providerConfiguration(root), /Invalid providers/);
 });
 
 test('catalog freezes provider/model pairs, explicit limits and nullable pricing without discovering static offerings', async t => {

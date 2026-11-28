@@ -73,22 +73,8 @@ export function validateProviders(value: unknown): ProviderConfiguration {
   return config;
 }
 
-/** Read-only best-effort migration: existing operator model.json remains usable.
- * New installations author providers.json. Nothing rewrites the mounted config.
- */
 export async function providerConfiguration(root: string): Promise<ProviderConfiguration> {
-  try { return validateProviders(await readJSON(`${root}/providers.json`)); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-  const old = await readJSON<{ provider: string; model: string; registry: string } & ModelLimits>(`${root}/model.json`);
-  if (old.provider !== "openrouter" || old.registry !== "https://openrouter.ai/api/v1/models" ||
-      Object.keys(old).some(key => !["provider", "model", "registry", "contextWindow", "compactionReserveTokens"].includes(key))) {
-    throw new Error("Cannot migrate model.json; author providers.json explicitly");
-  }
-  return validateProviders({ schemaVersion: 1, defaultModel: { provider: "openrouter", model: old.model },
-    ...(old.contextWindow === undefined ? {} : { contextWindow: old.contextWindow }),
-    ...(old.compactionReserveTokens === undefined ? {} : { compactionReserveTokens: old.compactionReserveTokens }),
-    providers: [{ id: "openrouter", name: "OpenRouter", adapter: "openrouter", baseUrl: "https://openrouter.ai/api/v1",
-      auth: { type: "api-key", credentialRef: "OPENROUTER_API_KEY" }, allowedSimultaneousSessions: 1 }] });
+  return validateProviders(await readJSON(`${root}/providers.json`));
 }
 
 export function requiredCredentials(config: ProviderConfiguration) {

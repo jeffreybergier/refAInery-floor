@@ -7,8 +7,10 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAppServer } from '../source/server.ts';
-import { Store, identity } from '../source/backend/storage.ts';
-import { enqueue, Workflow } from '../source/backend/workflow.ts';
+import { Store } from '../source/backend/storage.ts';
+import { enqueue } from '../source/backend/workflow.ts';
+import { AgentWorkflow } from '../source/backend/agent-workflow.ts';
+import { currentConfiguration } from './helpers/current-run.mjs';
 import { SubmissionError } from '../source/backend/web-dispatch.ts';
 import { webConfig } from './helpers/web-config.mjs';
 
@@ -32,11 +34,10 @@ async function setup(t, dispatch) {
 test('history reads saved requests newest first, without dispatch or frozen config disclosure', async t => {
   let calls = 0;
   const { store, origin } = await setup(t, { enabled: () => true, busy: () => false, submit: () => { calls++; } });
-  const old = await enqueue(store, 'first <script>prompt</script>');
-  const config = { id: identity('config'), personalities: [], extensions: [], sdkVersion: '1.4.0',
-    toolCatalogVersion: 'refainery-tools-v3', models: [{ id: 'default', provider: 'faux', modelId: 'test-model', contextWindow: 250000 }], orchestratorModel: 'default' };
-  const flow = new Workflow(store, old, config);
-  flow.state.plan = null; flow.state.plans = []; // Historical catalog fixture.
+  const old = await enqueue(store, 'first <script>prompt</script>', 'orchestrator');
+  const config = currentConfiguration();
+  config.models[0] = { ...config.models[0], modelId: 'test-model' };
+  const flow = new AgentWorkflow(store, old, config);
   await flow.save();
   await new Promise(resolve => setTimeout(resolve, 5));
   const newer = await enqueue(store, 'second');
@@ -48,7 +49,7 @@ test('history reads saved requests newest first, without dispatch or frozen conf
   assert.equal(data.requests[1].model, 'test-model');
   assert.equal(data.requests[1].runId, flow.state.runId);
   assert.equal(data.requests[1].prompt, old.prompt);
-  assert(!JSON.stringify(data).includes('personalities'));
+  assert(!JSON.stringify(data).includes('agents'));
   assert.equal(calls, 0);
   assert.equal((await fetch(origin + '/api/requests', { method: 'HEAD' })).status, 200);
   await writeFile(store.path(`requests/${newer.id}.json`), 'broken');

@@ -39,7 +39,6 @@ assert(!(await readdir(storage)).includes('workspaces'));
 assert.equal(await readFile(join(workspace, 'hello.txt'), 'utf8'), 'Hello from refAInery.\n');
 assert.deepEqual((await loadRun(store, result.runId)).execution,
   { mode: 'shared-container', tools: 'pi-built-in', workspace });
-assert.equal((await loadRun(store, result.runId)).sandbox, null);
 const sessions = await readdir(store.path('runs', result.runId, 'sessions'));
 assert.equal(sessions.length, 2);
 const entries = (await Promise.all(sessions.map(file => readFile(store.path('runs', result.runId, 'sessions', file), 'utf8'))))
