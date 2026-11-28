@@ -127,8 +127,10 @@ export async function runAgentTree(options: RunOptions) {
         await workflow.startSession(id, conversation.sessionId, conversation.path);
       }
       if (!deadlines.has(id) && config.runtime.promptTimeoutMs > 0) deadlines.set(id, Date.now() + config.runtime.promptTimeoutMs);
+      // v3: the assigned goal is the first user message; the authored
+      // firstPrompt slot is retired and ignored. Legacy v2 keeps its protocol.
       const prompt = prompts.get(id) ?? (definition.schemaVersion === 3
-        ? { event: "firstPrompt" as const, message: definition.prompts.firstPrompt }
+        ? { event: "firstPrompt" as const, message: { text: workflow.instance(id).assignment, tools: [] } }
         : agentMessage(definition.prompts.firstPrompt, workflow.context(id), legacy));
       prompts.delete(id);
       stage("agent-executing");

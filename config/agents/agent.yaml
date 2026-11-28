@@ -15,9 +15,6 @@ availableTools:
 allowedAgents: []
 allowedSkills: []
 prompts:
-  firstPrompt:
-    text: ""
-    tools: []
   firstReply:
     text: ""
     tools: []

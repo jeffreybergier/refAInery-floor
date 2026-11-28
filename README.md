@@ -156,8 +156,9 @@ injections execute repeatedly. Resolved definitions and source hashes are frozen
 See [inheritance and lifecycle messages](schemas/config/v3/README.md).
 
 Each prompt is `{ "text": "...", "tools": ["get_goal"] }`. Current message names
-are `firstPrompt`, `firstReply`, `finalAnswer`, and `spawnFinished`.
-`contextLimit` and `contextResume` are retired. Configured tools execute with `{}`
+are `firstReply`, `finalAnswer`, and `spawnFinished`. The assigned goal itself is
+the first user message; the former `firstPrompt` slot is retired and rejected in
+new configuration. `contextLimit` and `contextResume` are retired. Configured tools execute with `{}`
 independently of model permissions; boot/intake validate their actual schemas.
 Paired calls and real results are saved as harness injections. The orchestrator
 injects `get_goal` and `agent_type_list` at startup; the worker injects `get_goal`

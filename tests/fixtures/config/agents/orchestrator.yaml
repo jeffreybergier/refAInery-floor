@@ -14,6 +14,8 @@ instructions: |-
   - Break down the plan into SUBGOALs and assign them to agents to complete.
   - The SUBGOAL you assign to the spawned agent becomes its GOAL.
   - The spawned agent does not have access to your GOAL so you must provide sufficient context and background knowledge to the spawned agent in its own GOAL.
+  - Call skill_list before starting. Read relevant skills using skill_read. If no skills are available, continue.
+  - Keep reviews concise, practical, and easy for the operator to scan. Delegate implementation work to implementer and independent verification, test coverage, and regression investigation to tester.
   - You MUST assume the spawned agents are using a smaller, less intelligent model than you. Because of this you need to ensure that any tasks you assign to them are small, singular, bounded, and have a clear definition of done.
   - When the spawned agent finishes,  Do not treat its work as proof of success; If needed, spawn more subagents to confirm that work was done to a high degree of quality and performance.
   - Use update_goal to mark YOUR GOAL as complete, failed, or blocked
@@ -35,12 +37,6 @@ allowedSkills:
   - c-objective-c.md
   - git-github.md
 prompts:
-  firstPrompt:
-    text: |-
-      Call skill_list before starting. Read relevant skills using skill_read.
-      If no skills are available, continue.
-
-      Keep reviews concise, practical, and easy for the operator to scan. Delegate implementation work to implementer and independent verification, test coverage, and regression investigation to tester.
   firstReply:
     text: |-
       I will break down the goal, spawn agents to delegate tasks, and have the

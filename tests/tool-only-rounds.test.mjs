@@ -44,7 +44,6 @@ async function setup(t, responses, mutate = message => message) {
       extends: 'builtin:agent', availableTools: ['get_goal', 'update_goal', ...(id === 'root' ? ['spawn_agent'] : [])],
       allowedAgents: id === 'root' ? ['worker'] : [],
       prompts: {
-        firstPrompt: { text: 'Do the assigned work.', tools: ['get_goal', 'get_goal'] },
         firstReply: { text: 'Harness seed, not model output.', tools: ['get_goal'] },
         spawnFinished: { text: 'Review the child report.', tools: ['get_goal'] },
       } }));

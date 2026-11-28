@@ -154,12 +154,12 @@ Each entry is `{ "text": "...", "tools": ["get_goal"] }`:
 
 | Name | Delivery |
 | --- | --- |
-| `firstPrompt` | Initial user message |
 | `firstReply` | Synthetic assistant message once per conversation |
 | `finalAnswer` | Requests another turn after unsubmitted clean text, at any depth |
 | `spawnFinished` | Configured guidance plus mandatory child-result event data |
 
-There are exactly four current slots. `contextLimit` and `contextResume` are
+The assigned goal itself is the initial user message, so there are exactly three
+current slots. The former `firstPrompt` slot, like `contextLimit` and `contextResume`, is
 rejected: native Pi compaction continues the same session instead. `firstReply`
 does not repeat after compaction or a child return. Empty text/tools disable
 optional guidance/injections, not mandatory child-result delivery. Empty
@@ -183,7 +183,7 @@ hardcoded class of injection-only tools. A `get_goal` injection uses its default
 result page and does not grant model-callable access.
 
 Injected tools run with `{}`, in array order, after the associated text.
-`firstPrompt` injections precede `firstReply`. The harness
+The harness
 inserts matching assistant tool calls and real tool results, with fresh call IDs
 and `refainery-tool-injection` metadata. Results identify `harness-injection` and
 the lifecycle event. These exchanges do not count as model inference.

@@ -199,7 +199,6 @@ test('empty base stays empty and does not inject Pi defaults, skill guidance or 
 test('configured calls bypass model permissions, repeat in order, persist and do not add inference', async t => {
   const { definitions, save, options } = await setup(t);
   definitions.root.prompts = {
-    firstPrompt: { text: '', tools: ['skill_list'] },
     firstReply: { tools: ['get_goal', 'ls', 'get_goal'] },
     finalAnswer: { text: '', tools: ['get_goal'] },
     spawnFinished: { text: 'Review the result', tools: ['get_goal'] },
@@ -217,8 +216,8 @@ test('configured calls bypass model permissions, repeat in order, persist and do
   assert.equal(saved.state.status, 'completed');
   assert.equal(saved.inferences.length, options.scenario.responses.length);
   const rootCalls = injected(contexts[0].messages);
-  assert.deepEqual(rootCalls.map(m => m.toolName), ['skill_list', 'get_goal', 'ls', 'get_goal']);
-  assert.equal(rootCalls[0].details.event, 'firstPrompt');
+  assert.deepEqual(rootCalls.map(m => m.toolName), ['get_goal', 'ls', 'get_goal']);
+  assert.equal(rootCalls[0].details.event, 'firstReply');
   assert(rootCalls.every(m => !m.isError));
   assert(injected(messages).some(m => m.details.event === 'spawnFinished'));
   assert(injected(messages).some(m => m.details.event === 'finalAnswer'));

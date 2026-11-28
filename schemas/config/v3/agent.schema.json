@@ -16,7 +16,6 @@
     "prompts": {
       "type": "object", "additionalProperties": false,
       "properties": {
-        "firstPrompt": {"$ref": "#/$defs/message"},
         "firstReply": {"$ref": "#/$defs/message"},
         "finalAnswer": {"$ref": "#/$defs/message"},
         "spawnFinished": {"$ref": "#/$defs/message"}

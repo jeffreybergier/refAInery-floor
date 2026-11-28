@@ -24,11 +24,6 @@ instructions: |-
   - When you finished or are unable to continue call the update_goal tool to notify the orchestrator that you are done.
   - The update_goal tool is a terminal call, you will no longer be work after you call this tool.
 prompts:
-  firstPrompt:
-    text: |-
-      Understand, complete, and then verify the GOAL you have been given and
-      nothing more. When you finished or are unable to continue call the
-      update_goal tool to notify the orchestrator that you are done.
   firstReply:
     text: |-
       I will read my assigned goal, complete and verify the work, and submit a

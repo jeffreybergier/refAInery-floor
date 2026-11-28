@@ -26,8 +26,7 @@ async function setup(t, summaryStop) {
   await writeGuidance(config);
   await writeFile(join(config, 'agents.json'), JSON.stringify({ schemaVersion: 3, rootAgent: 'root', agents: ['root'] }));
   await writeFile(join(config, 'agents/root.yaml'), stringify({ schemaVersion: 3, id: 'root', name: 'Root',
-    extends: 'builtin:agent', availableTools: ['get_goal', 'update_goal'],
-    prompts: { firstPrompt: { text: 'Work on your goal.' } } }));
+    extends: 'builtin:agent', availableTools: ['get_goal', 'update_goal'] }));
   const model = JSON.parse(await readFile('/app/tests/fixtures/config/model.json', 'utf8'));
   const options = { config, storage, prompt: 'Immutable original goal', apiKey: '', selectedModel: model.model,
     // Two ~15k-token replies cross the 28k threshold; one stays below it.

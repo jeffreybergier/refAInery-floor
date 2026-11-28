@@ -82,17 +82,18 @@ card, persisted document, and parent event all use the same accepted text.
 
 ## Configurable lifecycle
 
-There are four current prompt slots, each `{ "text": "...", "tools": [] }`:
+There are three current prompt slots, each `{ "text": "...", "tools": [] }`:
 
 | Prompt | Meaning |
 | --- | --- |
-| `firstPrompt` | Initial user guidance |
 | `firstReply` | Synthetic assistant history and optional tools, once per session |
 | `finalAnswer` | Reminder after an unsubmitted, clean text response |
 | `spawnFinished` | Parent review guidance accompanying mandatory child-result data |
 
-`firstReply` does not repeat after a child returns or after compaction.
-`contextLimit` and `contextResume` are retired and rejected in new configuration.
+The assigned goal is the first user message; the retired `firstPrompt` slot is
+rejected in new configuration. `firstReply` does not repeat after a child returns
+or after compaction. `contextLimit` and `contextResume` are retired and rejected
+in new configuration.
 The worker and orchestrator templates both inject `get_goal` at startup and
 both remind the model to submit an outcome and full report. The empty base stays
 empty: it does not silently seed a goal or supply reminder prose. Automatic

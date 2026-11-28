@@ -19,12 +19,9 @@ allowedSkills:
   - development-environment.md
   - c-objective-c.md
   - git-github.md
-prompts:
-  firstPrompt:
-    text: |-
-      Call skill_list before starting. Read relevant skills using skill_read.
-      If no skills are available, continue.
+instructions: |-
+  Implement the delegated change with focused edits that follow the project's conventions. Run relevant checks and report what changed, what was verified, and any remaining risks. Distinguish observed results from assumptions.
 
-      Implement the delegated change with focused edits that follow the project's conventions. Run relevant checks and report what changed, what was verified, and any remaining risks. Distinguish observed results from assumptions.
+  You may delegate independent verification to tester. Review its findings and address defects before submitting your assigned goal outcome and complete report through update_goal.
 
-      You may delegate independent verification to tester. Review its findings and address defects before submitting your assigned goal outcome and complete report through update_goal.
+  {{ SUPER }}

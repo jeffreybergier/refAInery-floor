@@ -110,7 +110,7 @@ export async function workshop(t, options = {}) {
     await writeFile(join(config, 'agents', `${definition.id}.yaml`), stringify({ schemaVersion: 3,
       id: definition.id, name: definition.id, extends: 'builtin:agent', instructions: `You are ${definition.id}.`,
       availableTools: ['get_goal', 'update_goal', 'read', 'write', 'bash', ...(definition.allowedAgents?.length ? ['spawn_agent'] : [])],
-      prompts: { firstPrompt: { text: 'Complete the assigned goal.', tools: ['get_goal'] } }, ...definition }));
+      prompts: {}, ...definition }));
   }
   const errors = [];
   const dispatcherOptions = { config, storage, workspace, git: false, configureTools: false,

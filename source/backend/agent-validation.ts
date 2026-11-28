@@ -25,6 +25,9 @@ const formerGetters = ["assignment_get", "task_get", "get_task", "context_get"];
 for (const name of ["contextLimit", "contextResume"]) {
   resolvedDefinition.properties.prompts.properties[name] = { $ref: "#/$defs/message" };
 }
+// firstPrompt is retired from authored config (the assigned goal is the first
+// user message); frozen definitions historically carry the resolved slot.
+resolvedDefinition.properties.prompts.properties.firstPrompt = { $ref: "#/$defs/message" };
 resolvedDefinition.required = ["schemaVersion", "id", "name", "instructions", "availableTools", "allowedAgents", "allowedSkills", "prompts", "sources"];
 resolvedDefinition.properties.prompts.required = ["firstPrompt", "firstReply", "finalAnswer", "spawnFinished"];
 resolvedDefinition.$defs.message.required = ["text", "tools"];
