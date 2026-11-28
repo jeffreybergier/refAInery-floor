@@ -84,7 +84,7 @@ python3 refinery.py test check
 python3 refinery.py test serve
 ```
 
-Open `http://127.0.0.1:8080`. `serve` attaches without dispatching anything;
+Open `http://127.0.0.1:8000`. `serve` attaches without dispatching anything;
 `--detach` leaves it running in the background. Test mode cannot submit, execute,
 or archive requests. It reads saved registry data without refreshing or writing
 it. Live execution requires explicit authorization below. Use the same `--port`

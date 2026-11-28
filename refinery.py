@@ -168,7 +168,7 @@ def main(argv=None):
     check = sub.add_parser("check", help="Run type, unit, integration and browser checks in Docker")
     sub.add_parser("stop", help="Stop the service and remove its disposable dependency volume")
     for action in (serve, run, archive, check):
-        action.add_argument("--port", type=int, default=8080,
+        action.add_argument("--port", type=int, default=8000,
                             help="Host UI port (use the same value for all service commands)")
         action.add_argument("--bind", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1",
                             help="Host IPv4 listen address (use the same value for all service commands)")
@@ -195,7 +195,7 @@ def main(argv=None):
     bind = getattr(args, "bind", "127.0.0.1")
     env.update(REFAINERY_ENV=args.environment,
                REFAINERY_SDK_ARCHIVES=str(sdk_archives()),
-               REFAINERY_PORT=str(getattr(args, "port", 8080)),
+               REFAINERY_PORT=str(getattr(args, "port", 8000)),
                REFAINERY_BIND=bind,
                REFAINERY_NETWORK_HOSTNAMES=network_hostnames() if bind == "0.0.0.0" else "",
                OPENROUTER_API_KEY="", GITHUB_TOKEN="", GH_TOKEN="")
