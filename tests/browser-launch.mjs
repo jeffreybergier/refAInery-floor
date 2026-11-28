@@ -11,6 +11,9 @@ import { webConfig } from './helpers/web-config.mjs';
 const submitted = [], cancelled = [];
 const config = await mkdtemp(join(tmpdir(), 'refainery-browser-config-'));
 await webConfig(config);
+const networkHost = 'refainery-network.test';
+process.env.REFAINERY_BIND = '0.0.0.0';
+process.env.REFAINERY_NETWORK_HOSTNAMES = networkHost;
 const server = createAppServer(undefined, undefined, 'test', {
   enabled: () => true, busy: () => true,
   cancel: async id => { cancelled.push(id); },
@@ -20,7 +23,9 @@ let browser;
 try {
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch({ headless: true });
+  browser = await chromium.launch({ headless: true, args: [
+    '--no-proxy-server', `--host-resolver-rules=MAP ${networkHost} 127.0.0.1`,
+  ] });
   const page = await browser.newPage();
   const errors = [], requests = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -140,6 +145,19 @@ try {
   assert(await chooser.isDisabled());
   assert.match(await page.locator('#submit-status').textContent(), /saved requests can be loaded/);
   assert(await submit.isDisabled());
+  // Unlike loopback HTTP, the network URL is not a secure browser context.
+  const networkPage = await browser.newPage();
+  await networkPage.goto(`http://${networkHost}:${server.address().port}`);
+  assert.equal(await networkPage.evaluate(() => isSecureContext), false);
+  assert.equal(await networkPage.evaluate(() => typeof crypto.randomUUID), 'undefined');
+  await networkPage.locator('#request').fill('Goal over network HTTP');
+  await networkPage.locator('#submit-request').click({ timeout: 5000 });
+  await networkPage.getByText('Accepted request-new into the queue.', { exact: false }).waitFor({ timeout: 5000 });
+  assert.equal(submitted.length, 3);
+  assert.equal(submitted[2].prompt, 'Goal over network HTTP');
+  assert.match(submitted[2].sourceRequestId, /^[a-f0-9]{32}$/);
+  assert.notEqual(submitted[2].sourceRequestId, submitted[0].sourceRequestId);
+  await networkPage.close();
   const viewer = await browser.newPage();
   await viewer.route('**/api/requests', route => route.fulfill({ json: {
     enabled: false, busy: false, environment: 'prod', asOf: new Date().toISOString(), requests: [],

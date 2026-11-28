@@ -114,7 +114,13 @@ form.addEventListener('submit', async event => {
   if (!rootAgent.value || !form.reportValidity()) return;
   const body = { prompt: prompt.value, rootAgent: rootAgent.value, priority: priority.value };
   const unchanged = retry && ['prompt', 'rootAgent', 'priority'].every(key => retry[key] === body[key]);
-  body.sourceRequestId = unchanged ? retry.sourceRequestId : crypto.randomUUID();
+  try {
+    // getRandomValues is also available on plain HTTP network addresses.
+    body.sourceRequestId = unchanged ? retry.sourceRequestId :
+      Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+  } catch {
+    showStatus('Could not create a request ID. Your goal was not sent.'); return;
+  }
   storeRetry(body);
   pending = true; rootAgent.disabled = priority.disabled = submit.disabled = true; prompt.readOnly = true;
   submit.textContent = 'Queuing…'; showStatus('Saving your goal to the durable queue…');
