@@ -3,7 +3,7 @@ import { relative, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { InMemoryCredentialStore, InMemoryModelsStore, type ImageContent } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { createAgentSession, DefaultResourceLoader, isToolCallEventType, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { AgentSession, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Store, now, identity, publish, syncDirectory } from "./storage.ts";
 import type { Registry } from "./registry.ts";
@@ -294,6 +294,10 @@ export class PiAdapter {
             }
           }, binding.allowedAgents, guidance.toolDescriptions, scoped ? undefined : guidance.legacy!.unavailableToolDescription),
         (pi: ExtensionAPI) => {
+          pi.on("tool_call", event => {
+            // Default only the argument; Pi still enforces the timeout and owns cancellation.
+            if (isToolCallEventType("bash", event)) event.input.timeout ??= 30;
+          });
           if (lifecycle) pi.on("before_agent_start", event => {
             // An explicitly empty base must not trigger Pi's default personality.
             event.systemPromptOptions.forceSystemPrompt = personality.instructions;

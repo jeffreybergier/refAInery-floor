@@ -66,6 +66,27 @@ for (const capacity of [1, 2, 0]) {
   });
 }
 
+test('agent bash calls use the 30-second native default and preserve explicit timeouts', { timeout: 45000 }, async t => {
+  const f = await workshop(t, { respond: call => {
+    if (!hasCall(call.body, 'bash')) return tool('bash', {
+      command: 'sleep 60', ...(call.text.includes('explicit timeout') ? { timeout: 0.1 } : {}),
+    });
+    return complete('done');
+  } });
+  for (const [label, seconds] of [['explicit timeout', 0.1], ['default timeout', 30]]) {
+    const { requestId } = await f.dispatcher.submit(label);
+    await until(() => !f.dispatcher.busy(), 38000);
+    const snapshot = await f.settle();
+    const request = snapshot.requests.find(r => r.request.id === requestId);
+    assert.equal(request.status, 'completed');
+    const raw = await readFile(join(f.storage, `runs/${request.runId}/sessions/agent-001-001.jsonl`), 'utf8');
+    const result = raw.trimEnd().split('\n').map(line => JSON.parse(line).message)
+      .find(message => message?.role === 'toolResult' && message.toolName === 'bash');
+    assert.equal(result?.isError, true);
+    assert(result.content.some(block => block.text?.includes(`Command timed out after ${seconds} seconds`)));
+  }
+});
+
 test('native bash wait yields; interactive completion waits for borrowed response, then resumes its original session', async t => {
   const background = deferred(); let releasePath;
   const f = await workshop(t, { respond: async call => {

@@ -25,7 +25,9 @@ The server, controller, Pi sessions, Node/npm, browsers and Altivec toolchain ru
 in the same Compose app service. `run` uses Compose `exec`, not another container.
 Both modes use the single `refainery` Compose project. Agents use Pi's built-in
 `read`, `write`, `edit`, and `bash` directly; no tool proxy or nested sandbox is
-involved. See [architecture policy](AGENTS.md).
+involved. Agent `bash` calls default to 30 seconds. Agents can set `timeout`
+(in seconds) per call for commands that need a different limit. See
+[architecture policy](AGENTS.md).
 
 The host needs Python 3 and Docker Compose. Production execution additionally
 needs the 1Password CLI. Node/npm/Pi/browser dependencies are image-installed;
