@@ -161,8 +161,8 @@ the first user message; the former `firstPrompt` slot is retired and rejected in
 new configuration. `contextLimit` and `contextResume` are retired. Configured tools execute with `{}`
 independently of model permissions; boot/intake validate their actual schemas.
 Paired calls and real results are saved as harness injections. The orchestrator
-injects `get_goal` and `agent_type_list` at startup; the worker injects `get_goal`
-and `skill_list`. The empty base seeds nothing. Overrides replace injections
+injects `agent_type_list` at startup; the worker injects `skill_list`. The empty
+base seeds nothing. Overrides replace injections
 unless they include `{{ SUPER }}`.
 
 `get_goal` returns **the caller's assigned goal**, original user request,

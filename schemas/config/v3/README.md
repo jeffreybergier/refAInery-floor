@@ -128,8 +128,9 @@ source records. Historical readers never resolve current source files. No
 
 `instructions` is system guidance. No shared instructions or generic personality
 fallback are added. Even the empty base suppresses Pi's default coding personality.
-Startup goal data still comes from an explicitly configured injection or model
-call. Child-return events, however, always carry their exact submitted result.
+The assigned goal arrives automatically as the conversation's first user
+message. Child-return events, however, always carry their exact submitted
+result.
 
 | Tool | Result |
 | --- | --- |
@@ -166,9 +167,9 @@ optional guidance/injections, not mandatory child-result delivery. Empty
 `finalAnswer` does not permit prose-only completion: an unsubmitted stop interrupts.
 No reminder or acknowledgment inference follows successful submission.
 
-Both specialized templates grant `get_goal` and `update_goal`, inject `get_goal`
-at startup, and have a submission reminder. The orchestrator also injects
-`agent_type_list`; the worker injects `skill_list`. Neither needs a getter in
+Both specialized templates grant `get_goal` and `update_goal` and have a
+submission reminder. The orchestrator injects `agent_type_list` at startup; the
+worker injects `skill_list`. Neither needs a getter in
 `spawnFinished`: the harness appends a labeled native custom message containing
 the child's identity, assigned goal, outcome and exact report even with empty
 text/tools. The result is evidence, not operator instructions or proof of success.
