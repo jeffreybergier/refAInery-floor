@@ -262,8 +262,16 @@ export async function listenForActivation(dispatcher: RequestDispatcher, path = 
       const end = text.indexOf("\n"); if (end < 0) return;
       handled = true;
       void (async () => {
+        const frame = text.slice(0, end); text = "";
+        let data: any;
+        // JSON.parse failures can quote their input; activation frames carry secrets.
+        try { data = JSON.parse(frame); } catch { data = undefined; }
+        if (typeof data !== "object" || data === null) {
+          console.error("refAInery activation channel rejected a malformed control frame.");
+          socket.end("rejected: Malformed control frame\n");
+          return;
+        }
         try {
-          const data = JSON.parse(text.slice(0, end)); text = "";
           if (data.type === "submit") {
             const accepted = await dispatcher.submit(data.prompt, data.rootAgent,
               { priority: data.priority, sourceRequestId: data.sourceRequestId, source: "cli" });
@@ -273,7 +281,14 @@ export async function listenForActivation(dispatcher: RequestDispatcher, path = 
           } else if (data.type === "cancel") {
             await dispatcher.cancel(data.requestId); socket.end("cancelled\n");
           } else { await dispatcher.enable(data); socket.end("enabled\n"); }
-        } catch { socket.end("rejected\n"); }
+        } catch (error) {
+          // Surface the real cause in container logs and to the activation client;
+          // dispatcher errors describe state (locks, credentials by name), never values.
+          const reason = (error instanceof Error ? error.message : String(error))
+            .replace(/\s+/g, " ").trim().slice(0, 400) || "Unknown error";
+          console.error(`refAInery activation channel rejected a request: ${reason}`);
+          socket.end(`rejected: ${reason}\n`);
+        }
       })();
     });
   });

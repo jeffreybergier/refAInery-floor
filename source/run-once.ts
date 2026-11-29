@@ -28,7 +28,10 @@ try {
   console.log(`refAInery intake key: ${sourceRequestId}`);
   const reply = await controlRequest({ type: "submit", prompt, rootAgent: values["root-agent"],
     priority: values.priority, sourceRequestId });
-  if (reply === "rejected") throw new Error("Submission rejected. Verify authorization/configuration or retry with the same key after inspecting storage.");
+  if (reply.startsWith("rejected")) {
+    const reason = reply.slice("rejected".length).replace(/^:\s*/, "");
+    throw new Error(`Submission rejected${reason ? `: ${reason}` : ""}. Verify authorization/configuration or retry with the same key after inspecting storage.`);
+  }
   let accepted;
   try { accepted = JSON.parse(reply); } catch { /* Lost acknowledgment is not success. */ }
   if (!accepted || !/^request-[A-Za-z0-9-]+$/.test(accepted.requestId ?? "") ||

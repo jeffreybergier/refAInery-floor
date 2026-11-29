@@ -139,13 +139,21 @@ test('private socket authorizes memory-only credentials and provides common CLI 
   const file = join(f.root, 'not-a-socket'); await writeFile(file, 'operator file');
   await assert.rejects(listenForActivation(f.dispatcher, file), /non-socket/);
   assert.equal(await readFile(file, 'utf8'), 'operator file');
-  assert.equal(await socketMessage(path, { type: 'submit', prompt: 'not authorized' }), 'rejected');
+  assert.match(await socketMessage(path, { type: 'submit', prompt: 'not authorized' }), /^rejected: .*disabled/);
+  // Rejection reasons reach the client, and a malformed frame never echoes its payload.
+  const rawFrame = await new Promise((resolve, reject) => {
+    const probe = connect(path); let response = '';
+    probe.on('connect', () => probe.write('{"GITHUB_TOKEN":"do-not-echo-me"\n'));
+    probe.on('data', chunk => { response += chunk; if (response.includes('\n')) { probe.end(); resolve(response.trim()); } });
+    probe.on('error', reject);
+  });
+  assert.equal(rawFrame, 'rejected: Malformed control frame');
   assert.deepEqual(await Promise.all([socketMessage(path, { GITHUB_TOKEN: 'offline-github' }),
     socketMessage(path, { GITHUB_TOKEN: 'offline-github' })]), ['enabled', 'enabled']);
   assert.equal(f.calls.length, 0); assert.equal(process.env.GITHUB_TOKEN, original);
   // Repeated activation with the same values is idempotent; replacing them is not hot reload.
   assert.equal(await socketMessage(path, { GITHUB_TOKEN: 'offline-github' }), 'enabled');
-  assert.equal(await socketMessage(path, { GITHUB_TOKEN: 'different' }), 'rejected');
+  assert.match(await socketMessage(path, { GITHUB_TOKEN: 'different' }), /^rejected: Restart before replacing execution credentials$/);
   const accepted = await socketMessage(path, { type: 'submit', prompt: 'CLI queued', priority: 'background', sourceRequestId: 'cli-retry' });
   assert.match(accepted.requestId, /^request-/); assert.equal(accepted.status, 'queued');
   await f.settle();

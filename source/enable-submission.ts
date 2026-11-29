@@ -13,7 +13,8 @@ async function activate() {
     socket.on("connect", () => socket.write(input + "\n"));
     let response = "";
     socket.on("data", chunk => { response += chunk; });
-    socket.on("end", () => response === "enabled\n" ? resolve() : reject(new Error("Rejected")));
+    socket.on("end", () => response === "enabled\n" ? resolve()
+      : reject(new Error(response.trim() || "The server closed the control channel without a decision")));
     socket.on("error", reject);
   });
 }
@@ -26,7 +27,7 @@ for (let attempt = 0; ; attempt++) {
     if (attempt < 59 && ["ENOENT", "ECONNREFUSED"].includes((error as NodeJS.ErrnoException).code ?? "")) {
       await setTimeout(1000); continue;
     }
-    console.error("Could not enable web submission. Check server readiness.");
+    console.error(`Could not enable web submission: ${(error as Error).message || "no reason reported by the server"}`);
     process.exitCode = 1;
     break;
   }
