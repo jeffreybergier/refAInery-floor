@@ -12,15 +12,15 @@ async function main() {
   validateExecution();
   const host = hostExecution ? process.env.REFAINERY_BIND ?? "127.0.0.1" : "0.0.0.0";
   const port = hostExecution ? Number(process.env.REFAINERY_PORT ?? 8000) : 8080;
-  if ((hostExecution && host !== "127.0.0.1") || !Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error("Host refAInery requires a loopback bind (127.0.0.1) and a valid port");
+  if (!["127.0.0.1", "0.0.0.0"].includes(host) || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error("refAInery requires a bind of 127.0.0.1 or 0.0.0.0 and a valid port");
   }
   // Startup only validates configuration. Never query providers or drain the queue on boot.
   await loadAgentConfiguration(configRoot);
   await (hostExecution ? hostPolicy(configRoot) : providerConfiguration(configRoot));
   const store = new Store(storageRoot);
   const dispatcher = new RequestDispatcher(mode, hostExecution ? { host: {} } : {});
-  const server = createAppServer(undefined, store, mode, dispatcher, configRoot, cacheRoot);
+  const server = createAppServer(undefined, store, mode, dispatcher, configRoot, cacheRoot, hostExecution);
   server.listen(port, host);
   await once(server, "listening");
   let activation: Awaited<ReturnType<typeof listenForActivation>> | undefined;

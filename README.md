@@ -26,8 +26,9 @@ npm run submit -- --prompt-file request.md
 
 Use your normal Pi credentials, model configuration, and host CLIs. A model can
 incur charges and a shell-capable agent runs with your user's host access. There
-is no browser login; the native server binds to loopback only. An interrupted
-run is not replayed. Use Pi's resume picker to continue a stopped conversation
+is no browser login. The native server binds to loopback by default; an
+explicit network bind shares saved runs read-only with other devices. An
+interrupted run is not replayed. Use Pi's resume picker to continue a stopped conversation
 without changing the saved workflow. See [host operation](docs/host-pi.md) for
 configuration, user service setup, and cutover/rollback.
 

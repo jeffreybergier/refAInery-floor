@@ -53,7 +53,12 @@ reaction still asks for a structured submission after plain prose.
   unless `REFAINERY_CACHE_DIR` overrides it. The private control socket is under
   `$XDG_RUNTIME_DIR/refainery-native/` with an XDG-state fallback; clients need
   the same runtime directory. `REFAINERY_PORT` defaults to `8000`; native HTTP
-  accepts only `127.0.0.1` as its bind. It has no browser login.
+  defaults to `127.0.0.1`. An explicit `REFAINERY_BIND=0.0.0.0` shares the viewer
+  on IPv4. There is no browser login: anyone who can reach that port can read
+  saved requests and transcripts. Native HTTP writes always require an actual
+  loopback connection and a local Host, even in Writer + This Network mode.
+  Use `127.0.0.1` for submissions or cancellations; do not publish the local
+  writer through an unauthenticated reverse proxy.
 - A provider's seat is held through the whole prompt phase, including tools,
   compaction, and a configured final-answer reaction. Admission remains
   priority-aware; a delegated parent releases its seat before starting its
@@ -109,8 +114,11 @@ if a CLI depends on them. Avoid copying auth tokens into the unit.
    resumed. On restart the native unit always needs explicit reauthorization.
    Logs: `journalctl --user -u refainery-native.service`.
 
-On machines with the native Quickshell panel, **Start Viewer** starts the user
-unit and **Enable Submissions** authorizes it separately. The old
+On machines with the native Quickshell panel, choose **Viewer** or **Writer**
+and **This Computer** or **This Network** before starting. The unit itself
+always boots as a viewer; the launcher authorizes only when you explicitly
+choose Writer and start it. An existing viewer can switch to Writer without
+restarting if the bind is unchanged. The old
 `refainery-start@`/1Password unit is only for legacy Compose rollback. Timers or
 other intake clients can call `npm run submit -- --prompt-file ... --request-key ...`
 while the native service is authorized. A timer does not itself authorize or

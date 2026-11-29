@@ -36,7 +36,7 @@ async function rootAgentCatalog(root: string) {
 // Historical design-fixture serving has been retired.
 export function createAppServer(_preview?: undefined, production?: Store,
   environment: "test" | "prod" = "prod", dispatch?: WebDispatch,
-  configurationRoot = configRoot, cacheDirectory?: string) {
+  configurationRoot = configRoot, cacheDirectory?: string, nativeHost = true) {
   const network = process.env.REFAINERY_BIND === "0.0.0.0";
   const hostnames = new Set((process.env.REFAINERY_NETWORK_HOSTNAMES ?? "")
     .toLowerCase().split(",").filter(Boolean));
@@ -55,14 +55,18 @@ export function createAppServer(_preview?: undefined, production?: Store,
     const sendJSON = (status: number, data: unknown) => {
       void sendBytes(request, response, status, Buffer.from(JSON.stringify(data)), "application/json; charset=utf-8");
     };
+    const host = request.headers.host ?? "";
+    const name = /^([\w.-]+)(?::\d+)?$/.exec(host)?.[1].toLowerCase() ?? "";
+    const localName = name === "127.0.0.1" || name === "localhost";
+    // Even with an opt-in network listener, a native writer is loopback only.
+    // Host/Origin alone are spoofable; never use forwarded client headers here.
+    const localWriter = localName && ["127.0.0.1", "::ffff:127.0.0.1", "::1"].includes(request.socket.remoteAddress ?? "");
+    const networkReadOnly = nativeHost && !localWriter;
     const cancellation = /^\/api\/requests\/(request-[A-Za-z0-9-]+)\/cancel$/.exec(pathname);
     if ((pathname === "/api/requests" || cancellation) && request.method === "POST") {
-      // Keep cross-site requests and arbitrary DNS Host headers out even when
-      // any directly connected client may use the enabled app.
-      const host = request.headers.host ?? "";
-      const name = /^([\w.-]+)(?::\d+)?$/.exec(host)?.[1].toLowerCase() ?? "";
-      const validHost = name === "127.0.0.1" || name === "localhost" ||
-        (network && (isIPv4(name) || hostnames.has(name)));
+      if (networkReadOnly) { sendJSON(403, { error: "Native submissions and cancellations require a local connection." }); return; }
+      // Keep cross-site requests and arbitrary DNS Host headers out.
+      const validHost = localName || (network && (isIPv4(name) || hostnames.has(name)));
       if (!validHost ||
           request.headers.origin !== `http://${host}` ||
           request.headers["x-refainery-request"] !== "submit" ||
@@ -127,6 +131,11 @@ export function createAppServer(_preview?: undefined, production?: Store,
       return;
     }
 
+    if (pathname === "/api/status") {
+      sendJSON(200, { environment, access: network ? "network" : "local", enabled: !networkReadOnly && !!dispatch?.enabled(),
+        busy: dispatch?.busy() ?? false, halted: dispatch?.snapshot?.().halted ?? false });
+      return;
+    }
     // Expose only chooser metadata, not instructions, skills or configuration sources.
     if (pathname === "/api/agents") {
       try {
@@ -163,7 +172,7 @@ export function createAppServer(_preview?: undefined, production?: Store,
             provider: scheduled?.provider ?? (typeof binding === "object" ? binding.provider : undefined) ?? state?.configuration.models[0]?.provider ?? null,
             summary: state?.resultSummary ?? queuedItem?.error ?? null };
         }).sort((a, b) => b.receivedAt.localeCompare(a.receivedAt) || b.id.localeCompare(a.id));
-        sendJSON(200, { environment, asOf: data.asOf, enabled: dispatch?.enabled() ?? false,
+        sendJSON(200, { environment, asOf: data.asOf, enabled: !networkReadOnly && !!dispatch?.enabled(), networkReadOnly,
           busy: dispatch?.busy() ?? false, providers: runtime?.providers ?? [], halted: runtime?.halted ?? false, requests });
       } catch { sendJSON(503, { error: "Saved requests are unavailable or invalid. No work was resumed. Inspect storage before submitting." }); }
       return;

@@ -23,8 +23,10 @@
   session storage. Agent tool/skill grants select model capabilities, not OS
   permissions. Do not inherit unreviewed ambient extensions, MCP servers or
   skills for unattended jobs. Do not add `bash` to restricted agents implicitly.
-- Keep host HTTP on `127.0.0.1`, the control socket private, and submission
-  disabled on boot. Preserve Host and same-origin checks, rendered-content
+- Default host HTTP to `127.0.0.1`. An explicit network bind shares only the
+  viewer: native HTTP submissions and cancellations require a loopback peer
+  and local Host. Keep the control socket private and submission disabled on
+  boot. Preserve Host and same-origin checks, rendered-content
   sandboxing, and scoped local Git commits. One coordinator owns the storage
   writer lock. Never auto-replay interrupted work, including during a cutover.
 - In the legacy Compose backend, keep one service; do not mount the engine
