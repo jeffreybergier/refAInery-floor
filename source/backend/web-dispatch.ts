@@ -6,7 +6,7 @@ import { GitPublisher } from "./git-publisher.ts";
 import { RequestQueue, IntakeConflict, type QueueItem, type QueueStatus } from "./request-queue.ts";
 import { ProviderScheduler, priorityRank, type Priority, type SchedulingEvent } from "./scheduler.ts";
 import { providerConfiguration, ProviderCatalogs, validateCredentials, modelBinding, type ProviderConfiguration } from "./providers.ts";
-import { loadAgentConfiguration, type AgentConfiguration } from "./agent-config.ts";
+import { loadAgentConfiguration, selectableRootCatalog, type AgentConfiguration } from "./agent-config.ts";
 import { runOnce, type RunOptions } from "./runner.ts";
 import { configureGitHubEnvironment } from "./credentials.ts";
 import { configRoot, storageRoot, workspaceRoot } from "../environment.ts";
@@ -65,10 +65,7 @@ export class RequestDispatcher implements WebDispatch {
   enabled() { return this.mode === "prod" && !!this.credentials && !this.stopping && !this.failed; }
   busy() { return this.active.size > 0; }
   catalog() {
-    if (!this.agents) return undefined;
-    const agents = this.agents.agents.filter(a => ["get_goal", "update_goal"].every(t => a.availableTools.includes(t)))
-      .map(({ id, name }) => ({ id, name }));
-    return { rootAgent: agents.some(a => a.id === this.agents!.rootAgent) ? this.agents.rootAgent : agents[0]?.id ?? null, agents };
+    return this.agents && selectableRootCatalog(this.agents);
   }
   snapshot() {
     return { providers: this.scheduler?.snapshot() ?? [], requests: this.queue?.snapshot() ?? [],
@@ -140,13 +137,13 @@ export class RequestDispatcher implements WebDispatch {
   }
   async submit(prompt: string, rootAgent?: string, options: SubmitOptions = {}): Promise<Acceptance> {
     if (!this.enabled()) throw new SubmissionError(503, "Submission is disabled. Explicit execution authorization is required.");
-    rootAgent ??= this.catalog()?.rootAgent ?? undefined;
-    const definition = this.agents!.agents.find(a => a.id === rootAgent);
-    if (!definition || !["get_goal", "update_goal"].every(t => definition.availableTools.includes(t))) {
-      throw new SubmissionError(400, "Choose a root agent with get_goal and update_goal access.");
+    const catalog = this.catalog()!;
+    rootAgent ??= catalog.rootAgent ?? undefined;
+    if (!rootAgent || !catalog.agents.some(agent => agent.id === rootAgent)) {
+      throw new SubmissionError(400, "Choose a selectable root agent from the current catalog.");
     }
     try {
-      const item = await this.queue!.submit({ prompt, rootAgent: definition.id, source: options.source ?? "web",
+      const item = await this.queue!.submit({ prompt, rootAgent, source: options.source ?? "web",
         priority: options.priority, sourceRequestId: options.sourceRequestId });
       if (item.status === "queued") this.launch(item);
       return { requestId: item.request.id, runId: item.runId, status: item.status };

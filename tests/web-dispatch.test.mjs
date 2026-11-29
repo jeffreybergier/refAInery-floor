@@ -8,7 +8,7 @@ import { Store } from '../source/backend/storage.ts';
 import { Journal } from '../source/backend/journal.ts';
 import { readQueue } from '../source/backend/request-queue.ts';
 import { loadRun } from '../source/backend/workflow.ts';
-import { workshop, deferred, until, complete } from './helpers/scheduled-workshop.mjs';
+import { workshop, deferred, until, complete, tool, hasCall } from './helpers/scheduled-workshop.mjs';
 
 function socketMessage(path, message) {
   return new Promise((resolve, reject) => {
@@ -47,6 +47,26 @@ test('intake selects non-default root agent without rewriting the goal', async t
   const run = await loadRun(new Store(f.storage), final.requests[0].runId);
   assert.equal(final.requests[0].request.prompt, prompt); assert.equal(final.requests[0].request.id, accepted.requestId);
   assert.equal(run.state.agents[0].agent, 'tester');
+  assert.equal(run.state.status, 'completed');
+});
+
+test('CLI intake cannot start an unlisted root, but a listed root can delegate to it', async t => {
+  const f = await workshop(t, {
+    rootAgents: ['tester', 'orchestrator'],
+    agents: [{ id: 'orchestrator', allowedAgents: ['worker'] }, { id: 'worker' }, { id: 'tester' }],
+    respond: call => call.body.messages[0].content.includes('You are worker.') || hasCall(call.body, 'spawn_agent')
+      ? complete('Verified.') : tool('spawn_agent', { kind: 'worker', title: 'Check', goal: 'Check the result.' }),
+  });
+  assert.deepEqual(f.dispatcher.catalog(), { rootAgent: 'orchestrator', agents: [
+    { id: 'tester', name: 'tester' }, { id: 'orchestrator', name: 'orchestrator' },
+  ] });
+  await assert.rejects(f.dispatcher.submit('No direct worker runs', 'worker', { source: 'cli' }),
+    error => error.status === 400 && /selectable root agent/.test(error.message));
+  await f.dispatcher.submit('Delegate to worker', undefined, { source: 'cli' });
+  const final = await f.settle();
+  assert.equal(final.requests.length, 1);
+  const run = await loadRun(new Store(f.storage), final.requests[0].runId);
+  assert.deepEqual(run.state.agents.map(a => a.agent), ['orchestrator', 'worker']);
   assert.equal(run.state.status, 'completed');
 });
 

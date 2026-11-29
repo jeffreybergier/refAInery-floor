@@ -133,7 +133,7 @@ test('actual server boot rejects invalid catalogs before model setup', async t =
     [definition('orchestrator', ['missing.md']), /orchestrator allows missing skill/],
     [definition('worker', ['missing.md']), /worker allows missing skill/],
     [{ ...definition('worker'), availableTools: ['unknown_tool', 'get_goal'] }, /Invalid agent/],
-    [{ ...definition('worker'), availableTools: ['spawn_agent', 'get_goal'] }, /Invalid tools or delegation/],
+    [{ ...definition('worker'), availableTools: ['spawn_agent', 'get_goal'] }, /agents\/worker\.yaml: spawn_agent requires at least one allowedAgents entry/],
   ]) {
     for (const id of ['orchestrator', 'worker']) await save(root, id, definition(id));
     await save(root, value.id, value);

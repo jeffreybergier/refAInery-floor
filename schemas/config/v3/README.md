@@ -8,8 +8,15 @@ messages, independently of agent inheritance. Its text is frozen for each run.
 Environment catalogs list concrete definitions in `agents.json`:
 
 ```json
-{"schemaVersion":3,"rootAgent":"orchestrator","agents":["orchestrator","tester"]}
+{"schemaVersion":3,"rootAgent":"orchestrator","rootAgents":["orchestrator"],"agents":["orchestrator","tester"]}
 ```
+
+`agents` lists all runnable definitions, including delegation targets.
+`rootAgents` optionally limits new web and CLI requests to the listed agents,
+ordered as written in the web picker. It must include the default `rootAgent`;
+every entry must also be in `agents` and grant `get_goal` and `update_goal`.
+Omit `rootAgents` to expose all eligible agents. This setting does not change
+which agents can be delegated to or affect already accepted requests.
 
 A concrete `agents/orchestrator.yaml` can inherit from an optional
 `agents/orchestrator-template.yaml` in the same config repository:

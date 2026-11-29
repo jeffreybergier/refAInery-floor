@@ -105,7 +105,8 @@ export async function workshop(t, options = {}) {
   await writeFile(join(config, 'providers.json'), JSON.stringify(providerConfig));
   const definitions = options.agents ?? [{ id: 'orchestrator', allowedAgents: [] }];
   await writeGuidance(config);
-  await writeFile(join(config, 'agents.json'), JSON.stringify({ schemaVersion: 3, rootAgent: 'orchestrator', agents: definitions.map(a => a.id) }));
+  await writeFile(join(config, 'agents.json'), JSON.stringify({ schemaVersion: 3, rootAgent: 'orchestrator',
+    rootAgents: options.rootAgents, agents: definitions.map(a => a.id) }));
   for (const definition of definitions) {
     await writeFile(join(config, 'agents', `${definition.id}.yaml`), stringify({ schemaVersion: 3,
       id: definition.id, name: definition.id, extends: 'builtin:agent', instructions: `You are ${definition.id}.`,

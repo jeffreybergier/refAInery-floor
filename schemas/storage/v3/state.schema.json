@@ -99,6 +99,10 @@
         "rootAgent": {
           "$ref": "#/$defs/id"
         },
+        "rootAgents": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": { "$ref": "#/$defs/id" }
+        },
         "agents": {
           "type": "array",
           "minItems": 1,

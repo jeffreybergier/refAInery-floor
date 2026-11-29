@@ -81,7 +81,7 @@ test('catalog defines every agent, tools and delegation without reserved roles',
     a => { a.allowedSkills = ['missing.md']; }, a => { a.id = 'different'; },
     a => { a.model = ''; }, a => { a.model = 'two models'; }, a => { a.model = 42; }]) {
     const invalid = structuredClone(original); mutate(invalid); await yaml(path, invalid);
-    await assert.rejects(loadAgentConfiguration(config), /Invalid|missing/);
+    await assert.rejects(loadAgentConfiguration(config), /Invalid|missing|allowedAgents requires spawn_agent/);
   }
   await yaml(path, original);
   // Unlisted files are not implicit definitions.

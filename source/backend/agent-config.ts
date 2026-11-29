@@ -25,7 +25,7 @@ export const agentTools = ["get_goal", "update_goal", "spawn_agent", "agent_type
   "read", "write", "edit", "bash", "skill_list", "skill_read"];
 export const retiredWebTools = ["web_search", "web_fetch"];
 export interface AgentConfiguration {
-  schemaVersion: 3; rootAgent: string; agents: AgentDefinition[];
+  schemaVersion: 3; rootAgent: string; rootAgents?: string[]; agents: AgentDefinition[];
   runtime: { schemaVersion: 1; maxInferenceCalls: number; promptTimeoutMs: number };
   skills: Awaited<ReturnType<typeof loadSkills>>;
   guidance: AgentGuidance;
@@ -33,6 +33,17 @@ export interface AgentConfiguration {
   extensions: { name: string; code: string; sha256: string }[];
   sdkVersion: string; toolCatalogVersion: string;
 }
+const requiredRootTools = ["get_goal", "update_goal"];
+const canStart = (agent: AgentDefinition) => requiredRootTools.every(tool => agent.availableTools.includes(tool));
+
+export function selectableRootCatalog(configuration: AgentConfiguration) {
+  const agents = (configuration.rootAgents
+    ? configuration.rootAgents.map(id => configuration.agents.find(agent => agent.id === id)!)
+    : configuration.agents.filter(canStart)).map(({ id, name }) => ({ id, name }));
+  return { rootAgent: agents.some(agent => agent.id === configuration.rootAgent)
+    ? configuration.rootAgent : agents[0]?.id ?? null, agents };
+}
+
 export class AgentConfigurationError extends Error {}
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -135,6 +146,7 @@ async function load(root: string): Promise<AgentConfiguration> {
     hostTools = value;
   }
   const agents: AgentDefinition[] = [];
+  const delegationErrors: string[] = [];
   for (const id of manifest.agents) {
     const agent = await resolve(`config:${id}`);
     if (!agent.name.trim()) throw new Error(`agents/${id}.yaml: concrete agent requires its own name`);
@@ -144,16 +156,38 @@ async function load(root: string): Promise<AgentConfiguration> {
     agent.availableTools = agent.availableTools.filter(tool => !retiredWebTools.includes(tool));
     const unknown = agent.availableTools.find(tool => !agentTools.includes(tool) && !Object.hasOwn(hostTools ?? {}, tool));
     if (unknown) throw new Error(`Invalid agent ${id}: undeclared tool ${unknown}`);
-    if (agent.allowedAgents.some(child => !manifest.agents.includes(child)) ||
-        (agent.availableTools.includes("spawn_agent") !== (agent.allowedAgents.length > 0))) {
-      throw new Error(`Invalid tools or delegation for agent: ${id}`);
+    const missing = agent.allowedAgents.filter(child => !manifest.agents.includes(child));
+    if (missing.length) {
+      delegationErrors.push(`agents/${id}.yaml: allowedAgents references ${missing.map(child => JSON.stringify(child)).join(", ")}, not listed in the agents array in agents.json`);
+    }
+    const canSpawn = agent.availableTools.includes("spawn_agent");
+    if (canSpawn && !agent.allowedAgents.length) {
+      delegationErrors.push(`agents/${id}.yaml: spawn_agent requires at least one allowedAgents entry`);
+    } else if (!canSpawn && agent.allowedAgents.length) {
+      delegationErrors.push(`agents/${id}.yaml: allowedAgents requires spawn_agent in availableTools`);
     }
     if (agent.allowedSkills.some(file => !skills.some(skill => skill.filename === file))) {
       throw new Error(`Agent ${id} allows missing skill`);
     }
     agents.push(agent);
   }
-  if (!agents.some(agent => agent.id === manifest.rootAgent)) throw new Error("Default root agent must exist");
+  if (delegationErrors.length) throw new Error(delegationErrors.join("; "));
+  if (!agents.some(agent => agent.id === manifest.rootAgent)) {
+    throw new Error(`agents.json: rootAgent ${JSON.stringify(manifest.rootAgent)} is not listed in agents`);
+  }
+  if (manifest.rootAgents) {
+    if (!manifest.rootAgents.includes(manifest.rootAgent)) {
+      throw new Error(`agents.json: rootAgents must include the default rootAgent ${JSON.stringify(manifest.rootAgent)}`);
+    }
+    for (const id of manifest.rootAgents) {
+      const agent = agents.find(agent => agent.id === id);
+      if (!agent) throw new Error(`agents.json: rootAgents entry ${JSON.stringify(id)} is not listed in agents`);
+      if (!canStart(agent)) {
+        const missing = requiredRootTools.filter(tool => !agent.availableTools.includes(tool));
+        throw new Error(`agents.json: rootAgents entry ${JSON.stringify(id)} is missing ${missing.join(", ")} in availableTools`);
+      }
+    }
+  }
   let runtime = { schemaVersion: 1 as const, maxInferenceCalls: 0, promptTimeoutMs: 0 };
   let hasRuntime = true;
   try { await lstat(join(root, "runtime.json")); }
@@ -170,7 +204,8 @@ async function load(root: string): Promise<AgentConfiguration> {
     const code = await readFile(new URL(`../extensions/${name}.ts`, import.meta.url), "utf8");
     extensions.push({ name, code, sha256: hash(code) });
   }
-  return { schemaVersion: 3, rootAgent: manifest.rootAgent, agents, runtime, skills, guidance,
+  return { schemaVersion: 3, rootAgent: manifest.rootAgent,
+    ...(manifest.rootAgents ? { rootAgents: manifest.rootAgents } : {}), agents, runtime, skills, guidance,
     ...(hostTools ? { hostTools } : {}),
     extensions, sdkVersion: "1.5.0", toolCatalogVersion: "refainery-tools-v14" };
 }

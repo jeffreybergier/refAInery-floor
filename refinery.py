@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import sys
@@ -218,8 +219,18 @@ def main(argv=None):
                                     "source/enable-submission.ts"], cwd=ROOT, env=env,
                                     input=json.dumps(credentials), text=True)
             credentials.clear()
-            if result.returncode or getattr(args, "detach", False):
+            if result.returncode:
+                # Podman Compose can report success from up --wait even if the
+                # app exits. Surface its final config error after the failed exec.
+                logs = subprocess.run(compose(args) + ["logs", "--no-color", "--no-log-prefix", "--tail", "1", "app"],
+                                      cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                for line in logs.stdout.splitlines():
+                    line = re.sub(r"\x1b\[[0-9;]*m", "", line)
+                    if line.startswith("Configuration error ("):
+                        print(line, file=sys.stderr)
                 return result.returncode
+            if getattr(args, "detach", False):
+                return 0
             if args.action == "serve":
                 return subprocess.call(compose(args) + ["logs", "--follow", "app"], cwd=ROOT, env=env)
         if args.action == "serve" and args.detach:

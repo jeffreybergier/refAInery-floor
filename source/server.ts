@@ -7,7 +7,7 @@ import { readSession } from "./backend/sessions.ts";
 import { SCRIPT_FREE_DOCUMENT_POLICY } from "./backend/pi-export.ts";
 import { SubmissionError, type WebDispatch } from "./backend/web-dispatch.ts";
 import { loadTimeline, timelinePage } from "./backend/timeline.ts";
-import { loadAgentConfiguration } from "./backend/agent-config.ts";
+import { loadAgentConfiguration, selectableRootCatalog } from "./backend/agent-config.ts";
 import { configRoot } from "./environment.ts";
 import { TimelineReader } from "./backend/timeline-reader.ts";
 import { parseTimelineQuery, TimelineQueryError } from "./backend/timeline-index.ts";
@@ -29,13 +29,7 @@ const assets = new Map([
 ]);
 
 async function rootAgentCatalog(root: string) {
-  const configuration = await loadAgentConfiguration(root);
-  const agents = configuration.agents
-    .filter(agent => ["get_goal", "update_goal"].every(tool => agent.availableTools.includes(tool)))
-    .map(({ id, name }) => ({ id, name }));
-  const rootAgent = agents.some(agent => agent.id === configuration.rootAgent)
-    ? configuration.rootAgent : agents[0]?.id ?? null;
-  return { rootAgent, agents };
+  return selectableRootCatalog(await loadAgentConfiguration(root));
 }
 
 // Preserve the saved-record API and existing caller argument positions.
@@ -118,7 +112,7 @@ export function createAppServer(_preview?: undefined, production?: Store,
         const catalog = dispatch?.catalog?.() ?? await rootAgentCatalog(configurationRoot);
         rootAgent ??= catalog.rootAgent ?? undefined;
         if (!rootAgent || !catalog.agents.some(agent => agent.id === rootAgent)) {
-          sendJSON(400, { error: "Choose a root agent with get_goal and update_goal access from the current catalog." }); return;
+          sendJSON(400, { error: "Choose a selectable root agent from the current catalog." }); return;
         }
         sendJSON(202, await dispatch.submit(prompt, rootAgent, { priority, sourceRequestId }));
       } catch (error) {

@@ -1,5 +1,8 @@
 """Launcher construction tests. No real Docker or 1Password calls here."""
+import io
 import json
+from contextlib import redirect_stderr
+from types import SimpleNamespace
 import socket
 import tempfile
 from pathlib import Path
@@ -71,7 +74,6 @@ class CredentialTests(unittest.TestCase):
 
 class DependencyRefreshTests(unittest.TestCase):
     def test_startup_or_same_image_reuses_service_but_a_new_image_renews_dependencies(self):
-        from types import SimpleNamespace
         for responses, expected in [([""], False), (["container", "sha256:same", "sha256:same"], False),
                                     (["container", "sha256:old", "sha256:new"], True)]:
             with self.subTest(responses=responses), patch.object(refinery.subprocess, "run") as run:
@@ -183,6 +185,18 @@ class LauncherTests(unittest.TestCase):
             "OPENROUTER_API_KEY": "test-secret", "GITHUB_TOKEN": "test-github-secret"})
         self.assertEqual(invocation.kwargs["env"]["OPENROUTER_API_KEY"], "")
         self.assertNotIn("test-secret", " ".join(invocation.args[0]))
+
+    def test_failed_activation_surfaces_the_last_app_configuration_error(self):
+        error = 'Configuration error (/config-repo): agents/programmer.yaml: missing worker'
+        self.run.side_effect = [SimpleNamespace(returncode=255),
+                                SimpleNamespace(stdout=f'Other output\n\x1b[0m{error}\n')]
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            self.assertEqual(refinery.main(["prod", "serve", "--enable-submit", "--detach"]), 255)
+        self.assertEqual(stderr.getvalue(), error + "\n")
+        invocation = self.run.call_args
+        self.assertEqual(invocation.args[0][-6:], ["logs", "--no-color", "--no-log-prefix", "--tail", "1", "app"])
+        self.assertNotIn("input", invocation.kwargs)
 
     def test_test_web_cannot_request_production_credentials(self):
         with self.assertRaises(SystemExit):

@@ -13,6 +13,7 @@ import { AgentWorkflow } from '../source/backend/agent-workflow.ts';
 import { currentConfiguration } from './helpers/current-run.mjs';
 import { SubmissionError } from '../source/backend/web-dispatch.ts';
 import { webConfig } from './helpers/web-config.mjs';
+import { loadAgentConfiguration } from '../source/backend/agent-config.ts';
 
 async function setup(t, dispatch) {
   const directory = await mkdtemp(join(tmpdir(), 'refainery-web-'));
@@ -152,6 +153,50 @@ test('root chooser exposes only eligible identities and revalidates current perm
   assert.equal((await post({ prompt: 'Invalid config', rootAgent: 'alternate' })).status, 503);
   assert.equal(calls, 0);
 });
+test('explicit root list filters the viewer catalog and web intake', async t => {
+  const { config, origin, post } = await setup(t, { enabled: () => true, busy: () => false,
+    submit: async (_prompt, rootAgent) => ({ requestId: rootAgent, runId: null }) });
+  await writeFile(join(config, 'agents.json'), JSON.stringify({ schemaVersion: 3,
+    agents: ['orchestrator', 'alternate'], rootAgent: 'alternate', rootAgents: ['alternate'] }));
+  const response = await fetch(origin + '/api/agents');
+  assert.deepEqual(await response.json(), { rootAgent: 'alternate', agents: [
+    { id: 'alternate', name: '<script>Alternate</script>' },
+  ] });
+  assert.equal((await post({ prompt: 'Hidden', rootAgent: 'orchestrator' })).status, 400);
+  const accepted = await post({ prompt: 'Use the default' });
+  assert.equal(accepted.status, 202);
+  assert.equal((await accepted.json()).requestId, 'alternate');
+});
+
+test('explicit root lists and broken delegation get actionable preflight errors', async t => {
+  const { config } = await setup(t);
+  const save = (rootAgents) => writeFile(join(config, 'agents.json'), JSON.stringify({ schemaVersion: 3,
+    agents: ['orchestrator', 'alternate', 'reader'], rootAgent: 'orchestrator', rootAgents }));
+  for (const [roots, reason] of [
+    [['alternate'], /rootAgents must include the default rootAgent "orchestrator"/],
+    [['orchestrator', 'unknown'], /rootAgents entry "unknown" is not listed in agents/],
+    [['orchestrator', 'reader'], /rootAgents entry "reader" is missing update_goal in availableTools/],
+    [[], /rootAgents must NOT have fewer than 1 items/],
+  ]) {
+    await save(roots);
+    await assert.rejects(loadAgentConfiguration(config), reason);
+  }
+  await save(undefined);
+  for (const [id, availableTools, allowedAgents] of [
+    ['orchestrator', ['get_goal', 'update_goal', 'spawn_agent'], ['worker']],
+    ['alternate', ['get_goal', 'update_goal'], ['helper']],
+  ]) {
+    await writeFile(join(config, `agents/${id}.yaml`), stringify({ schemaVersion: 3,
+      id, name: id, extends: 'builtin:agent', availableTools, allowedAgents }));
+  }
+  await assert.rejects(loadAgentConfiguration(config), error => {
+    assert.match(error.message, /agents\/orchestrator\.yaml: allowedAgents references "worker", not listed/);
+    assert.match(error.message, /agents\/alternate\.yaml: allowedAgents references "helper", not listed/);
+    assert.match(error.message, /agents\/alternate\.yaml: allowedAgents requires spawn_agent in availableTools/);
+    return true;
+  });
+});
+
 test('busy HTTP intake forwards priority/retry identity and cancellation has the same origin protections', async t => {
   const submitted = [], cancelled = [];
   const { origin, headers, post } = await setup(t, { enabled: () => true, busy: () => true,
