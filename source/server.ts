@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { isIPv4 } from "node:net";
+import { hostname } from "node:os";
 import { Store, requireText } from "./backend/storage.ts";
 import { loadProduction, loadRun, UnsupportedRunError } from "./backend/workflow.ts";
 import { readSession } from "./backend/sessions.ts";
@@ -36,10 +37,11 @@ async function rootAgentCatalog(root: string) {
 // Historical design-fixture serving has been retired.
 export function createAppServer(_preview?: undefined, production?: Store,
   environment: "test" | "prod" = "prod", dispatch?: WebDispatch,
-  configurationRoot = configRoot, cacheDirectory?: string, nativeHost = true) {
+  configurationRoot = configRoot, cacheDirectory?: string) {
   const network = process.env.REFAINERY_BIND === "0.0.0.0";
-  const hostnames = new Set((process.env.REFAINERY_NETWORK_HOSTNAMES ?? "")
-    .toLowerCase().split(",").filter(Boolean));
+  const machine = hostname().toLowerCase();
+  const hostnames = new Set([machine, `${machine.split(".")[0]}.local`,
+    ...(process.env.REFAINERY_NETWORK_HOSTNAMES ?? "").toLowerCase().split(",").map(name => name.trim()).filter(Boolean)]);
   const viewer = production ? new TimelineReader(production, cacheDirectory) : undefined;
   const assetResponses = new AssetResponses(assets);
   const server = createServer(async (request, response) => {
@@ -58,13 +60,8 @@ export function createAppServer(_preview?: undefined, production?: Store,
     const host = request.headers.host ?? "";
     const name = /^([\w.-]+)(?::\d+)?$/.exec(host)?.[1].toLowerCase() ?? "";
     const localName = name === "127.0.0.1" || name === "localhost";
-    // Even with an opt-in network listener, a native writer is loopback only.
-    // Host/Origin alone are spoofable; never use forwarded client headers here.
-    const localWriter = localName && ["127.0.0.1", "::ffff:127.0.0.1", "::1"].includes(request.socket.remoteAddress ?? "");
-    const networkReadOnly = nativeHost && !localWriter;
     const cancellation = /^\/api\/requests\/(request-[A-Za-z0-9-]+)\/cancel$/.exec(pathname);
     if ((pathname === "/api/requests" || cancellation) && request.method === "POST") {
-      if (networkReadOnly) { sendJSON(403, { error: "Native submissions and cancellations require a local connection." }); return; }
       // Keep cross-site requests and arbitrary DNS Host headers out.
       const validHost = localName || (network && (isIPv4(name) || hostnames.has(name)));
       if (!validHost ||
@@ -78,7 +75,7 @@ export function createAppServer(_preview?: undefined, production?: Store,
       }
       // @relation(RF-SW-FLOOR-001, scope=range_start, role=Implementation)
       if (!dispatch?.enabled()) {
-        sendJSON(503, { error: "Submission is disabled. Authorize execution from the local CLI." }); return;
+        sendJSON(503, { error: "Submission is unavailable. Check the server status." }); return;
       }
       // @relation(RF-SW-FLOOR-001, scope=range_end)
       try {
@@ -132,7 +129,7 @@ export function createAppServer(_preview?: undefined, production?: Store,
     }
 
     if (pathname === "/api/status") {
-      sendJSON(200, { environment, access: network ? "network" : "local", enabled: !networkReadOnly && !!dispatch?.enabled(),
+      sendJSON(200, { environment, access: network ? "network" : "local", enabled: !!dispatch?.enabled(),
         busy: dispatch?.busy() ?? false, halted: dispatch?.snapshot?.().halted ?? false });
       return;
     }
@@ -172,7 +169,7 @@ export function createAppServer(_preview?: undefined, production?: Store,
             provider: scheduled?.provider ?? (typeof binding === "object" ? binding.provider : undefined) ?? state?.configuration.models[0]?.provider ?? null,
             summary: state?.resultSummary ?? queuedItem?.error ?? null };
         }).sort((a, b) => b.receivedAt.localeCompare(a.receivedAt) || b.id.localeCompare(a.id));
-        sendJSON(200, { environment, asOf: data.asOf, enabled: !networkReadOnly && !!dispatch?.enabled(), networkReadOnly,
+        sendJSON(200, { environment, asOf: data.asOf, enabled: !!dispatch?.enabled(),
           busy: dispatch?.busy() ?? false, providers: runtime?.providers ?? [], halted: runtime?.halted ?? false, requests });
       } catch { sendJSON(503, { error: "Saved requests are unavailable or invalid. No work was resumed. Inspect storage before submitting." }); }
       return;

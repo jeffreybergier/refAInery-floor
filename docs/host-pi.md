@@ -38,7 +38,7 @@ reaction still asks for a structured submission after plain prose.
   model pair and pool capacities; endpoints, transport settings, credential refs,
   and model metadata aren't copied into the host runtime. Without either file,
   the default is Pi's startup model. Sign in or configure endpoints in Pi as you
-  normally do; `npm run authorize` accepts no credential values.
+  normally do; the native server needs no separate activation or credential hand-off.
 - Native `bash`, `read`, `write`, and `edit` use the host directly. Where an
   existing agent grants a named tool such as `pw` or `pim` from `tools.json`, the
   server reuses the machine's `~/.config/refainery/host-tools.json` mapping from
@@ -53,19 +53,19 @@ reaction still asks for a structured submission after plain prose.
   unless `REFAINERY_CACHE_DIR` overrides it. The private control socket is under
   `$XDG_RUNTIME_DIR/refainery-native/` with an XDG-state fallback; clients need
   the same runtime directory. `REFAINERY_PORT` defaults to `8000`; native HTTP
-  defaults to `127.0.0.1`. An explicit `REFAINERY_BIND=0.0.0.0` shares the viewer
-  on IPv4. There is no browser login: anyone who can reach that port can read
-  saved requests and transcripts. Native HTTP writes always require an actual
-  loopback connection and a local Host, even in Writer + This Network mode.
-  Use `127.0.0.1` for submissions or cancellations; do not publish the local
-  writer through an unauthenticated reverse proxy.
+  defaults to `127.0.0.1`. With `REFAINERY_BIND=0.0.0.0`, the full UI and API
+  listen on all IPv4 interfaces. There is no browser login: anyone who can
+  reach the port can view saved runs, submit jobs, or cancel them. The server
+  keeps its same-origin checks. Use the machine's IPv4 address, hostname, or
+  `.local` name; set `REFAINERY_NETWORK_HOSTNAMES` to a comma-separated list
+  of additional names (such as a full Tailscale DNS name) if needed.
 - A provider's seat is held through the whole prompt phase, including tools,
   compaction, and a configured final-answer reaction. Admission remains
   priority-aware; a delegated parent releases its seat before starting its
   child. The host backend does not yet support mid-turn tool-wait yielding or
   the SDK's raw provider diagnostics. The timeline uses Pi's native usage and
   timing. Prompt deadlines and cancellation work; a nonzero `maxInferenceCalls`
-  is rejected at authorization rather than silently ignored.
+  is rejected at startup rather than silently ignored.
 
 ## Sessions and privacy
 
@@ -86,8 +86,8 @@ Host execution grants every shell-capable agent the access of the user account.
 Tool and skill selections are not containment. Keep unattended prompts and
 inputs appropriately scoped. Data returned by tools can appear in the live Pi
 history, local storage Git history and the provider conversation. Nothing pushes
-by default. The host only accepts an explicit local authorization, not tokens
-from the web API. Losing the coordinator never causes tool or request replay.
+by default. The web API does not take Pi credential values. Losing the
+coordinator never causes interrupted tool or request replay.
 
 ## User service and cutover
 
@@ -101,28 +101,24 @@ if a CLI depends on them. Avoid copying auth tokens into the unit.
 1. Run the offline checks. Inspect the current queue. Stop the old coordinator
    cleanly using its existing launcher if it is running; never share a writer
    checkout or start two servers on port 8000. Do not remove an uncertain lock.
-2. Link and start the native unit (no jobs run yet):
+2. When ready for queued work to start, link and start the native unit:
 
    ```sh
    systemctl --user link "$PWD/examples/systemd/refainery-native.service"
    systemctl --user start refainery-native.service
-   curl --noproxy '*' -fsS -o /dev/null http://127.0.0.1:8000/
+   curl --noproxy '*' -fsS http://127.0.0.1:8000/api/status
    ```
 
-3. Only when ready for any queued work to start, run `npm run authorize`. Jobs
-   previously claimed by a stopped coordinator are marked interrupted, not
-   resumed. On restart the native unit always needs explicit reauthorization.
-   Logs: `journalctl --user -u refainery-native.service`.
+3. Check that the status reports `enabled: true`. Jobs previously claimed by a
+   stopped coordinator are marked interrupted, not resumed. Logs:
+   `journalctl --user -u refainery-native.service`.
 
-On machines with the native Quickshell panel, choose **Viewer** or **Writer**
-and **This Computer** or **This Network** before starting. The unit itself
-always boots as a viewer; the launcher authorizes only when you explicitly
-choose Writer and start it. An existing viewer can switch to Writer without
-restarting if the bind is unchanged. The old
-`refainery-start@`/1Password unit is only for legacy Compose rollback. Timers or
-other intake clients can call `npm run submit -- --prompt-file ... --request-key ...`
-while the native service is authorized. A timer does not itself authorize or
-start the service.
+In the native Quickshell panel, choose **This Computer** or **This Network**,
+then **Start** (or **Restart** to change the bind on a running instance). The
+old `refainery-start@`/1Password unit is only for legacy Compose rollback.
+Timers or other local intake clients can call
+`npm run submit -- --prompt-file ... --request-key ...` while the native service
+is running. A timer does not itself start the service.
 
 ## Legacy rollback
 

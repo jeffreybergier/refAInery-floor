@@ -103,10 +103,9 @@ async function loadRequests() {
   }
   if (!data) return;
   if (data.halted) showStatus('Scheduling halted after a storage failure. Inspect saved records before restarting.');
-  else if (data.networkReadOnly) showStatus('Network access is view-only. Submit or cancel from the refAInery computer.');
-  else if (!data.enabled) showStatus('Viewing only. Select Writer in Quickshell or authorize execution from the local CLI.');
+  else if (!data.enabled) showStatus(data.environment === 'test' ? 'Viewing only. Execution is disabled in test mode.' : 'Submission is unavailable. Check the server status.');
   else if (retry) showStatus('An earlier submission was not confirmed. Submit unchanged to retry safely with the same request ID.');
-  else showStatus('Goals are queued by priority. Authorized execution may incur charges and modify shared storage and workspaces.');
+  else showStatus('Goals are queued by priority. Runs may incur charges and modify shared storage and workspaces.');
 }
 form.addEventListener('submit', async event => {
   event.preventDefault();

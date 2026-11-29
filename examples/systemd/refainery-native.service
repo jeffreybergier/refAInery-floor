@@ -1,5 +1,5 @@
 [Unit]
-Description=refAInery native Pi coordinator (starts with submission disabled)
+Description=refAInery native Pi coordinator
 
 [Service]
 Type=simple
@@ -7,7 +7,7 @@ WorkingDirectory=%h/Developer/refAInery/refAInery
 Environment=REFAINERY_MODE=prod
 Environment=REFAINERY_EXECUTION=host
 Environment=REFAINERY_BIND=127.0.0.1 REFAINERY_PORT=8000
-# Per-launch bind choice written by Quickshell; never stores authorization or credentials.
+# One-launch bind choice written by Quickshell.
 EnvironmentFile=-%t/refainery-native/launch.env
 Environment=XDG_RUNTIME_DIR=%t
 Environment=PATH=%h/.local/bin:%h/.pi/agent/bin:/usr/local/bin:/usr/bin

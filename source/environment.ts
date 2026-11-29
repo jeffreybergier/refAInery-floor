@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
 import { validateModelLimits, type ModelLimits } from "./backend/model-limits.ts";
 
 export type Environment = "test" | "prod";
-export function environment(): Environment {
-  const mode = process.env.REFAINERY_MODE ?? "test";
+export function environment(defaultMode: Environment = "test"): Environment {
+  const mode = process.env.REFAINERY_MODE ?? defaultMode;
   if (mode !== "test" && mode !== "prod") throw new Error("Unknown environment");
   return mode;
 }

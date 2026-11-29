@@ -12,23 +12,20 @@ Use Node 22.19+ and Pi 1.7.x. Run from the application checkout, next to `../con
 
 ```sh
 npm ci
-npm start                       # read-only viewer, http://127.0.0.1:8000
+npm start                       # http://127.0.0.1:8000; may start queued work
 ```
 
-For execution, stop the read-only instance first and start a production server.
-Production still starts with submission disabled:
+Submit from the browser or run `npm run submit -- --prompt-file request.md` in
+another terminal. To listen on the network instead, start the server with:
 
 ```sh
-REFAINERY_MODE=prod npm start    # server, in a separate terminal
-npm run authorize               # explicit opt-in; may start previously queued work
-npm run submit -- --prompt-file request.md
+REFAINERY_BIND=0.0.0.0 npm start
 ```
 
 Use your normal Pi credentials, model configuration, and host CLIs. A model can
 incur charges and a shell-capable agent runs with your user's host access. There
-is no browser login. The native server binds to loopback by default; an
-explicit network bind shares saved runs read-only with other devices. An
-interrupted run is not replayed. Use Pi's resume picker to continue a stopped conversation
+is no browser login. Anyone who can reach the server can view runs, submit
+jobs, and cancel them, on either bind. An interrupted run is not replayed. Use Pi's resume picker to continue a stopped conversation
 without changing the saved workflow. See [host operation](docs/host-pi.md) for
 configuration, user service setup, and cutover/rollback.
 

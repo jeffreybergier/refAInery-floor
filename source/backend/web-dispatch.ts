@@ -40,7 +40,8 @@ export interface DispatcherOptions {
 
 /** One service owns storage and all provider pools. Intake is transport-neutral;
  * web and the existing CLI are clients, never independent execution workers.
- * Authorization is explicit and memory-only. No startup or viewer path calls it.
+ * Native production initializes execution on startup; the legacy SDK waits for
+ * a credential hand-off. Test mode never starts execution.
  */
 export class RequestDispatcher implements WebDispatch {
   private credentials?: Record<string, string>;
@@ -150,7 +151,8 @@ export class RequestDispatcher implements WebDispatch {
     for (const task of this.active.values()) task.controller.abort();
   }
   async submit(prompt: string, rootAgent?: string, options: SubmitOptions = {}): Promise<Acceptance> {
-    if (!this.enabled()) throw new SubmissionError(503, "Submission is disabled. Explicit execution authorization is required.");
+    if (!this.enabled()) throw new SubmissionError(503, this.usesHostPi() ? "The native coordinator is not ready to accept submissions."
+      : "Submission is disabled. Explicit execution authorization is required.");
     const catalog = this.catalog()!;
     rootAgent ??= catalog.rootAgent ?? undefined;
     if (!rootAgent || !catalog.agents.some(agent => agent.id === rootAgent)) {
@@ -223,7 +225,8 @@ export class RequestDispatcher implements WebDispatch {
     }
   }
   async cancel(requestId: string) {
-    if (!this.enabled()) throw new SubmissionError(503, "Execution is not authorized.");
+    if (!this.enabled()) throw new SubmissionError(503, this.usesHostPi() ? "The native coordinator is not ready to cancel jobs."
+      : "Execution is not authorized.");
     const item = this.queue!.item(requestId);
     if (!item) throw new SubmissionError(404, "Unknown request.");
     this.active.get(requestId)?.controller.abort();

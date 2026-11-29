@@ -18,7 +18,7 @@ const server = createAppServer(undefined, undefined, 'test', {
   enabled: () => true, busy: () => true,
   cancel: async id => { cancelled.push(id); },
   submit: async (prompt, rootAgent, options) => { submitted.push({ prompt, rootAgent, ...options }); return { requestId: 'request-new', runId: null, status: 'queued' }; },
-}, config, undefined, false); // Explicitly exercise legacy network submissions.
+}, config);
 let browser;
 try {
   server.listen(0, '127.0.0.1'); await once(server, 'listening');

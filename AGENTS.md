@@ -23,10 +23,10 @@
   session storage. Agent tool/skill grants select model capabilities, not OS
   permissions. Do not inherit unreviewed ambient extensions, MCP servers or
   skills for unattended jobs. Do not add `bash` to restricted agents implicitly.
-- Default host HTTP to `127.0.0.1`. An explicit network bind shares only the
-  viewer: native HTTP submissions and cancellations require a loopback peer
-  and local Host. Keep the control socket private and submission disabled on
-  boot. Preserve Host and same-origin checks, rendered-content
+- Default host HTTP to `127.0.0.1`. A network bind makes the same unauthenticated
+  API available on IPv4. Native production accepts submissions at startup;
+  do not add a separate write mode or client-location rules. Keep the control
+  socket private. Preserve Host and same-origin checks, rendered-content
   sandboxing, and scoped local Git commits. One coordinator owns the storage
   writer lock. Never auto-replay interrupted work, including during a cutover.
 - In the legacy Compose backend, keep one service; do not mount the engine
@@ -44,8 +44,8 @@
 
 ## Deployment
 
-See [native operation and cutover](docs/host-pi.md) for the systemd unit and
-credential-free activation. Use temporary storage and a fake provider for
+See [native operation and cutover](docs/host-pi.md) for the systemd unit.
+Use temporary storage and a fake provider for
 service checks. The native Quickshell panel (where installed) manages the
 native unit; the old 1Password unit is for legacy rollback. Do not silently run
 both against the same storage checkout.

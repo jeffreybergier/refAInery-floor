@@ -4,7 +4,7 @@ import { stringify } from 'yaml';
 import { once } from 'node:events';
 import { request } from 'node:http';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAppServer } from '../source/server.ts';
 import { Store } from '../source/backend/storage.ts';
@@ -15,12 +15,12 @@ import { SubmissionError } from '../source/backend/web-dispatch.ts';
 import { webConfig } from './helpers/web-config.mjs';
 import { loadAgentConfiguration } from '../source/backend/agent-config.ts';
 
-async function setup(t, dispatch, nativeHost = true) {
+async function setup(t, dispatch) {
   const directory = await mkdtemp(join(tmpdir(), 'refainery-web-'));
   const store = new Store(directory);
   const config = join(directory, 'config');
   await webConfig(config);
-  const server = createAppServer(undefined, store, 'test', dispatch, config, undefined, nativeHost);
+  const server = createAppServer(undefined, store, 'test', dispatch, config);
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(async () => {
     await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
@@ -87,7 +87,7 @@ test('submission accepts only explicit same-origin JSON and preserves prompt', a
   assert.equal((await post({ prompt, rootAgent: 'alternate' })).status, 202);
   assert.deepEqual(prompts.at(-1), { prompt, rootAgent: 'alternate' });
 });
-test('legacy network clients can submit and cancel without a login only after authorization', async t => {
+test('network clients can read, submit and cancel without login when the server is ready', async t => {
   for (const [key, value] of Object.entries({ REFAINERY_BIND: '0.0.0.0',
     REFAINERY_NETWORK_HOSTNAMES: 'refainery,refainery.local,refainery.example.ts.net' })) {
     const previous = process.env[key];
@@ -99,71 +99,39 @@ test('legacy network clients can submit and cancel without a login only after au
     enabled: () => enabled, busy: () => false,
     submit: async () => { submissions++; return { requestId: 'request-test', runId: 'run-test' }; },
     cancel: async () => { cancellations++; },
-  }, false);
-  // Dial loopback while supplying the Host and Origin seen from a LAN client.
-  const post = (host, path = '/api/requests', site = `http://${host}`) => new Promise((resolve, reject) => {
-    const req = request(origin + path, { method: 'POST',
-      headers: { ...headers, Host: host, Origin: site } }, response => {
-      response.resume();
-      resolve(response.statusCode);
+  });
+  // A separate source address and LAN-style Host headers, without binding the test to a LAN interface.
+  const network = (host, path, method, site = `http://${host}`) => new Promise((resolve, reject) => {
+    const req = request(origin + path, { localAddress: '127.0.0.2', method,
+      headers: { ...headers, Host: host, Origin: site } }, async response => {
+      let body = ''; for await (const chunk of response) body += chunk;
+      resolve({ status: response.statusCode, json: JSON.parse(body) });
     });
     req.on('error', reject);
-    req.end(JSON.stringify({ prompt: 'Hello' }));
+    req.end(method === 'POST' ? JSON.stringify({ prompt: 'Hello' }) : undefined);
   });
+  const post = (host, path = '/api/requests', site) => network(host, path, 'POST', site).then(r => r.status);
   const ip = '192.168.0.118:8000', cancel = '/api/requests/request-test/cancel';
   assert.equal(await post(ip), 503);
   assert.equal(await post(ip, cancel), 503);
   assert.equal(submissions, 0);
   assert.equal(cancellations, 0);
   enabled = true;
-  for (const host of [ip, 'refainery.local:8000', 'refainery.example.ts.net:8000']) {
+  for (const host of [ip, 'refainery.local:8000', 'refainery.example.ts.net:8000', `${hostname()}:8000`]) {
     assert.equal(await post(host), 202);
   }
   assert.equal(await post(ip, cancel), 200);
   assert.equal(await post(ip, '/api/requests', 'http://evil.example'), 403);
   assert.equal(await post('evil.example'), 403);
   assert.equal(await post('evil.example', cancel), 403);
-  assert.equal(submissions, 3);
-  assert.equal(cancellations, 1);
-});
-test('native network readers cannot write even with forged localhost and forwarded headers', async t => {
-  const previous = process.env.REFAINERY_BIND;
-  process.env.REFAINERY_BIND = '0.0.0.0';
-  t.after(() => { if (previous === undefined) delete process.env.REFAINERY_BIND; else process.env.REFAINERY_BIND = previous; });
-  let submissions = 0, cancellations = 0;
-  const { origin, headers, post } = await setup(t, {
-    enabled: () => true, busy: () => false,
-    submit: async () => { submissions++; return { requestId: 'request-test', runId: null }; },
-    cancel: async () => { cancellations++; },
-  });
-  // Use an alternate source address while dialing the disposable server on loopback.
-  const reader = (path, method = 'GET') => new Promise((resolve, reject) => {
-    const req = request(origin + path, { localAddress: '127.0.0.2', method,
-      headers: { ...headers, 'X-Forwarded-For': '127.0.0.1', Forwarded: 'for=127.0.0.1' } }, async response => {
-      let body = ''; for await (const chunk of response) body += chunk;
-      resolve({ status: response.statusCode, json: JSON.parse(body) });
-    });
-    req.on('error', reject);
-    req.end(method === 'POST' ? JSON.stringify({ prompt: 'Must not run' }) : undefined);
-  });
-  const access = await reader('/api/status');
+  const access = await network(ip, '/api/status', 'GET');
   assert.equal(access.status, 200);
   assert.equal(access.json.access, 'network');
-  assert.equal(access.json.enabled, false);
-  const history = await reader('/api/requests');
+  assert.equal(access.json.enabled, true);
+  const history = await network(ip, '/api/requests', 'GET');
   assert.equal(history.status, 200);
-  assert.equal(history.json.enabled, false);
-  assert.equal(history.json.networkReadOnly, true);
-  assert.equal((await reader('/api/requests', 'POST')).status, 403);
-  const cancel = '/api/requests/request-test/cancel';
-  assert.equal((await reader(cancel, 'POST')).status, 403);
-  assert.equal(submissions, 0);
-  assert.equal(cancellations, 0);
-  const local = await (await fetch(origin + '/api/status')).json();
-  assert.equal(local.enabled, true);
-  assert.equal((await post({ prompt: 'Local fixture' })).status, 202);
-  assert.equal((await fetch(origin + cancel, { method: 'POST', headers, body: '{}' })).status, 200);
-  assert.equal(submissions, 1);
+  assert.equal(history.json.enabled, true);
+  assert.equal(submissions, 4);
   assert.equal(cancellations, 1);
 });
 test('root chooser exposes only eligible identities and revalidates current permissions', async t => {

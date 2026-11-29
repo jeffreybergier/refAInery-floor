@@ -83,10 +83,11 @@ async function fixture(t, respond) {
   const allocate = createServer(); allocate.listen(0, '127.0.0.1'); await once(allocate, 'listening');
   const port = allocate.address().port; await new Promise(r => allocate.close(r));
   const url = `http://127.0.0.1:${port}`;
+  const networkUrl = `http://127.0.0.2:${port}`; // Alternate IPv4 destination, still offline.
   const socket = join(runtime, 'refainery-native', 'control.sock');
   const env = { HOME: root, PATH: '/usr/bin:/bin', PI_CODING_AGENT_DIR: profile, PI_OFFLINE: '1',
     XDG_RUNTIME_DIR: runtime, XDG_CACHE_HOME: join(root, 'cache'),
-    REFAINERY_EXECUTION: 'host', REFAINERY_MODE: 'prod', REFAINERY_PORT: String(port),
+    REFAINERY_EXECUTION: 'host', REFAINERY_PORT: String(port),
     REFAINERY_CONFIG_DIR: config, REFAINERY_STORAGE_DIR: storage, REFAINERY_WORKSPACE_DIR: workspace,
     REFAINERY_PI_BIN: pi, REFAINERY_HOST_TOOL_ALLOWLIST: toolAllowlist };
   const control = message => controlRequest(message, socket);
@@ -113,18 +114,22 @@ async function fixture(t, respond) {
     child.stderr.on('data', data => { diagnostics += data; }); child.stdout.resume();
     await until(async () => {
       if (child.exitCode !== null) throw new Error(diagnostics);
-      return await Promise.all([access(socket), fetch(url).then(r => assert.equal(r.status, 200))]).then(() => true, () => false);
+      return await Promise.all([access(socket), fetch(url + '/api/status').then(async r => {
+        assert.equal(r.status, 200);
+        const status = await r.json();
+        assert.equal(status.environment, 'prod');
+        assert.equal(status.enabled, true);
+      })]).then(() => true, () => false);
     });
   };
-  const enable = async () => assert.equal(await control({ type: 'enable' }), 'enabled');
   const submit = async (prompt, priority = 'user-initiated') => JSON.parse(await control({ type: 'submit', prompt, priority }));
   const item = async id => JSON.parse(await control({ type: 'status', requestId: id }));
   const settled = async id => until(async () => {
     const state = await item(id); return state && !['queued', 'starting', 'running'].includes(state.status) && state;
   }).catch(async error => { throw new Error(`${error.message}; state=${JSON.stringify(await item(id))}; calls=${calls.length}\n${diagnostics}`, { cause: error }); });
-  const post = (path, data, origin = url) => fetch(url + path, { method: 'POST', headers: { origin,
+  const post = (path, data, destination = url, origin = destination) => fetch(destination + path, { method: 'POST', headers: { origin,
     'content-type': 'application/json', 'x-refainery-request': 'submit' }, body: JSON.stringify(data) });
-  return { root, profile, workspace, storage, config, env, calls, fixtureErrors, url, control, start, stop, enable, submit, item, settled, git, post,
+  return { root, profile, workspace, storage, config, env, calls, fixtureErrors, url, networkUrl, control, start, stop, submit, item, settled, git, post,
     fixtureKey, fixtureURL };
 }
 
@@ -161,12 +166,12 @@ test('host process delegates, reacts, saves native sessions, and allows interact
     }
     assert.fail('Unexpected extra provider call');
   });
-  await f.start(); assert.equal(f.calls.length, 0);
-  assert.equal((await f.post('/api/requests', { prompt: 'not enabled' })).status, 503);
-  assert.equal((await f.post('/api/requests', { prompt: 'other origin' }, 'http://example.invalid')).status, 403);
+  await f.start({ REFAINERY_BIND: '0.0.0.0' }); assert.equal(f.calls.length, 0);
+  assert.equal((await f.post('/api/requests', { prompt: 'other origin' }, f.networkUrl, 'http://example.invalid')).status, 403);
   assert.match(await f.control({ type: 'enable', token: 'should-not-be-accepted' }), /^rejected/);
-  await f.enable(); assert.equal(f.calls.length, 0);
-  const accepted = await f.submit('Evaluate the host fixture.');
+  const response = await f.post('/api/requests', { prompt: 'Evaluate the host fixture.' }, f.networkUrl);
+  assert.equal(response.status, 202);
+  const accepted = await response.json();
   assert.equal(accepted.status, 'queued');
   const ended = await f.settled(accepted.requestId);
   assert.deepEqual(f.fixtureErrors, []);
@@ -207,21 +212,44 @@ test('host cancellation frees capacity and restart does not replay interrupted w
   const blocked = new Promise(resolve => { release = resolve; });
   const f = await fixture(t, async (_call, n) => { if (n === 1) await blocked; return complete(`response-${n}`); });
   t.after(release);
-  await f.start(); await f.enable();
+  await f.start({ REFAINERY_BIND: '0.0.0.0' });
   const first = await f.submit('Keep an inference open.');
   await until(() => f.calls.length === 1);
   const next = await f.submit('Run after capacity becomes free.', 'background');
   assert.equal(await f.item(next.requestId).then(x => x.status), 'queued');
-  assert.equal(await f.control({ type: 'cancel', requestId: first.requestId }), 'cancelled');
+  const cancel = await f.post(`/api/requests/${first.requestId}/cancel`, {}, f.networkUrl);
+  assert.equal(cancel.status, 200);
+  assert.deepEqual(await cancel.json(), { cancelled: true });
   await until(() => f.calls[0].closed);
   assert.equal((await f.settled(first.requestId)).status, 'interrupted');
   assert.equal((await f.settled(next.requestId)).status, 'completed');
   assert.equal(f.calls.length, 2);
   await f.stop(); await f.start();
-  assert.equal((await f.post('/api/requests', { prompt: 'should not run on boot' })).status, 503);
-  await f.enable();
+  assert.equal((await (await fetch(f.url + '/api/status')).json()).access, 'local');
+  await assert.rejects(fetch(f.networkUrl + '/api/status'));
   assert.equal((await f.item(first.requestId)).status, 'interrupted');
   assert.equal(f.calls.length, 2);
+});
+
+test('native startup takes queued work without replaying an interrupted request', { timeout: 30_000 }, async t => {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const f = await fixture(t, async (call, n) => {
+    if (n === 1) await held;
+    if (n === 2) assert.match(JSON.stringify(call.body.messages), /queued before shutdown/);
+    return complete(`response-${n}`);
+  });
+  t.after(release);
+  await f.start();
+  const { requestId: running } = await f.submit('Already running before shutdown.');
+  await until(() => f.calls.length === 1);
+  const { requestId: queued } = await f.submit('Still queued before shutdown.', 'background');
+  assert.equal((await f.item(queued)).status, 'queued');
+  await f.stop(); await f.start();
+  assert.equal((await f.item(running)).status, 'interrupted');
+  assert.equal((await f.settled(queued)).status, 'completed');
+  assert.equal(f.calls.length, 2);
+  assert.deepEqual(f.fixtureErrors, []);
 });
 
 test('a killed Pi worker leaves the last published transcript and does not halt other jobs', { timeout: 30_000 }, async t => {
@@ -240,7 +268,7 @@ for arg do
 done
 exec "$REFAINERY_WRAPPED_PI" "$@"
 `, { mode: 0o700 });
-  await f.start({ REFAINERY_PI_BIN: wrapper, REFAINERY_WRAPPED_PI: pi }); await f.enable();
+  await f.start({ REFAINERY_PI_BIN: wrapper, REFAINERY_WRAPPED_PI: pi });
   const first = await f.submit('Stop this dedicated fixture worker during its second call.');
   await until(() => f.calls.length === 2);
   const worker = Number(await readFile(join(f.workspace, first.requestId, '.fixture-worker-pid'), 'utf8'));
