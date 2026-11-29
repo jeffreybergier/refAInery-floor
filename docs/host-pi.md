@@ -109,10 +109,12 @@ if a CLI depends on them. Avoid copying auth tokens into the unit.
    resumed. On restart the native unit always needs explicit reauthorization.
    Logs: `journalctl --user -u refainery-native.service`.
 
-The legacy Quickshell launch action and 1Password unit are not migrated; don't
-use them to operate the native service. Timers or other intake clients can call
-`npm run submit -- --prompt-file ... --request-key ...` while the native service
-is authorized. A timer does not itself authorize or start the service.
+On machines with the native Quickshell panel, **Start Viewer** starts the user
+unit and **Enable Submissions** authorizes it separately. The old
+`refainery-start@`/1Password unit is only for legacy Compose rollback. Timers or
+other intake clients can call `npm run submit -- --prompt-file ... --request-key ...`
+while the native service is authorized. A timer does not itself authorize or
+start the service.
 
 ## Legacy rollback
 

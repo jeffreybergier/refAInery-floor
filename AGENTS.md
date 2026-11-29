@@ -44,5 +44,6 @@
 
 See [native operation and cutover](docs/host-pi.md) for the systemd unit and
 credential-free activation. Use temporary storage and a fake provider for
-service checks. Existing Quickshell and 1Password launchers still manage the
-legacy service; do not silently run both against the same storage checkout.
+service checks. The native Quickshell panel (where installed) manages the
+native unit; the old 1Password unit is for legacy rollback. Do not silently run
+both against the same storage checkout.
