@@ -43,11 +43,11 @@ async function setup(t) {
         ...(allowedAgents.length ? ['spawn_agent'] : [])],
     });
   }
-  const model = JSON.parse(await readFile('/app/tests/fixtures/config/model.json', 'utf8'));
+  const model = JSON.parse(await readFile('tests/fixtures/config/model.json', 'utf8'));
   return { root, config, storage, options: { config, storage, prompt: 'Build and verify', apiKey: '',
     selectedModel: model.model, contextWindow: model.contextWindow,
     compactionReserveTokens: model.compactionReserveTokens,
-    registryURL: join('/app/tests/fixtures/config', model.registry), scenario: { prompt: 'Build and verify', responses: nested } } };
+    registryURL: join('tests/fixtures/config', model.registry), scenario: { prompt: 'Build and verify', responses: nested } } };
 }
 async function records(options) {
   const result = await runOnce(options), store = new Store(options.storage);

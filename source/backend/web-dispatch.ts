@@ -1,5 +1,6 @@
 import { createServer, connect } from "node:net";
-import { chmod, rm, lstat } from "node:fs/promises";
+import { chmod, rm, lstat, mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { once } from "node:events";
 import { Store } from "./storage.ts";
 import { GitPublisher } from "./git-publisher.ts";
@@ -9,9 +10,10 @@ import { providerConfiguration, ProviderCatalogs, validateCredentials, modelBind
 import { loadAgentConfiguration, selectableRootCatalog, type AgentConfiguration } from "./agent-config.ts";
 import { runOnce, type RunOptions } from "./runner.ts";
 import { configureGitHubEnvironment } from "./credentials.ts";
-import { configRoot, storageRoot, workspaceRoot } from "../environment.ts";
+import { configRoot, storageRoot, workspaceRoot, controlDirectory } from "../environment.ts";
+import { discoverHostPi, type HostPi, type HostPiOptions } from "./host-models.ts";
 
-export const activationSocket = "/tmp/refainery-submission.sock";
+export const activationSocket = controlDirectory ? join(controlDirectory, "control.sock") : "/tmp/refainery-submission.sock";
 export interface Acceptance { requestId: string; runId: string | null; status?: QueueStatus }
 export interface SubmitOptions { priority?: Priority; sourceRequestId?: string; source?: string }
 export interface WebDispatch {
@@ -29,7 +31,8 @@ export class SubmissionError extends Error {
 }
 export interface DispatcherOptions {
   storage?: string; config?: string; workspace?: string; git?: boolean;
-  /** Disposable tests only; production always uses the same in-process runner. */
+  host?: HostPiOptions;
+  /** Runner/fetch overrides are for disposable tests only. */
   runner?: typeof runOnce; fetcher?: typeof fetch; configureTools?: boolean;
   /** Offline assertions only; never persist or expose arbitrary error prose. */
   onError?: (error: unknown, requestId: string) => void;
@@ -41,6 +44,7 @@ export interface DispatcherOptions {
  */
 export class RequestDispatcher implements WebDispatch {
   private credentials?: Record<string, string>;
+  private hostPi?: HostPi;
   private queue?: RequestQueue;
   private scheduler?: ProviderScheduler;
   private catalogs?: ProviderCatalogs;
@@ -62,7 +66,8 @@ export class RequestDispatcher implements WebDispatch {
     this.mode = mode; this.options = options;
     this.store = new Store(options.storage ?? storageRoot);
   }
-  enabled() { return this.mode === "prod" && !!this.credentials && !this.stopping && !this.failed; }
+  enabled() { return this.mode === "prod" && !!(this.credentials || this.hostPi) && !this.stopping && !this.failed; }
+  usesHostPi() { return this.options.host !== undefined; }
   busy() { return this.active.size > 0; }
   catalog() {
     return this.agents && selectableRootCatalog(this.agents);
@@ -71,12 +76,14 @@ export class RequestDispatcher implements WebDispatch {
     return { providers: this.scheduler?.snapshot() ?? [], requests: this.queue?.snapshot() ?? [],
       activity: structuredClone([...this.activity.values()]), halted: this.failed };
   }
-  async enable(supplied: Record<string, string>) {
+  async enable(supplied: Record<string, string> = {}) {
     if (this.mode !== "prod" || this.stopping || this.failed) throw new Error("Cannot enable submission");
     if (this.authorizing) {
       await this.authorization;
       if (this.stopping || this.failed) throw new Error("Cannot enable submission");
     }
+    if (this.options.host && Object.keys(supplied).length) throw new Error("Host Pi does not accept service credential values");
+    if (this.hostPi) return;
     if (this.credentials) {
       const proposed = validateCredentials(this.providers!, supplied);
       if (Object.keys(proposed).every(key => proposed[key] === this.credentials![key])) return;
@@ -91,22 +98,29 @@ export class RequestDispatcher implements WebDispatch {
       throw new Error("Test mode cannot authorize shared storage; supply disposable fixture paths");
     }
     const root = this.options.config ?? configRoot;
-    const providers = await providerConfiguration(root);
     const agents = await loadAgentConfiguration(root);
-    const credentials = validateCredentials(providers, supplied);
+    const host = this.options.host && await discoverHostPi(root, this.options.host);
+    if (host) {
+      if (agents.runtime.maxInferenceCalls !== 0) throw new Error("Host Pi cannot enforce maxInferenceCalls; set it to 0 or use the legacy runner");
+      host.resolve(agents.agents); // Detect missing desktop model bindings before enabling intake.
+    }
+    const providers = host ? undefined : await providerConfiguration(root);
+    const credentials = providers && validateCredentials(providers, supplied);
     const publisher = this.options.git === false ? undefined : new GitPublisher(this.store.root);
     try {
       await this.store.acquire(); this.ownsStore = true;
       await publisher?.preflight();
       this.queue = new RequestQueue(this.store, publisher, () => this.halt());
       await this.queue.open();
-      this.catalogs = new ProviderCatalogs(providers, this.store, publisher, this.options.fetcher);
-      await this.catalogs.start();
-      this.catalogs.resolve(agents.agents); // Fail before accepting work, not inside a model call.
+      if (providers) {
+        this.catalogs = new ProviderCatalogs(providers, this.store, publisher, this.options.fetcher);
+        await this.catalogs.start();
+        this.catalogs.resolve(agents.agents);
+      }
       if (this.stopping) throw new Error("Authorization cancelled");
       this.providers = providers; this.agents = agents;
-      this.scheduler = new ProviderScheduler(Object.fromEntries(providers.providers.map(p => [p.id, p.allowedSimultaneousSessions])),
-        providers.scheduler, event => {
+      this.scheduler = new ProviderScheduler(host ? host.capacity : Object.fromEntries(providers!.providers.map(p => [p.id, p.allowedSimultaneousSessions])),
+        providers?.scheduler, event => {
           if (event.phase === "finished") this.activity.delete(event.requestId);
           else this.activity.set(event.requestId, { ...event });
         });
@@ -115,11 +129,11 @@ export class RequestDispatcher implements WebDispatch {
         await this.queue.transition(item.request.id, "interrupted", undefined,
           "Previous coordinator stopped after claiming this request. Inspect its saved work; no automatic replay.");
       }
-      if (this.options.configureTools !== false) {
+      if (credentials && this.options.configureTools !== false) {
         process.env.GITHUB_TOKEN = credentials.GITHUB_TOKEN;
         configureGitHubEnvironment("prod");
       }
-      this.credentials = credentials;
+      this.credentials = credentials; this.hostPi = host;
       for (const item of this.queue.snapshot().filter(i => i.status === "queued").sort((a, b) =>
         priorityRank(a.request.priority!) - priorityRank(b.request.priority!) || a.request.receivedAt.localeCompare(b.request.receivedAt))) {
         this.launch(item);
@@ -169,20 +183,21 @@ export class RequestDispatcher implements WebDispatch {
     try {
       const definition = this.agents!.agents.find(a => a.id === request.rootAgent);
       if (!definition) throw new Error("Queued root agent no longer exists");
-      const binding = modelBinding(definition.model, this.providers!.defaultModel);
+      const fallback = this.hostPi?.defaultModel ?? this.providers!.defaultModel;
+      const binding = modelBinding(definition.model, fallback);
       slot = this.scheduler!.session({ requestId: request.id, agentId: "agent-001", provider: binding.provider,
         model: binding.model, priority: request.priority! });
       // Lazy admission: queued jobs do not construct Pi sessions or workspaces.
       await slot.beforeWork(signal);
       if (!this.enabled() || signal.aborted) return;
       await this.queue!.transition(request.id, "starting");
-      const resolved = this.catalogs!.resolve(this.agents!.agents);
+      const resolved = (this.hostPi ?? this.catalogs!).resolve(this.agents!.agents);
       const options: RunOptions = { storage: this.store.root, config: this.options.config ?? configRoot,
         workspaceRoot: this.options.workspace ?? workspaceRoot, prompt: request.prompt, rootAgent: request.rootAgent,
-        selectedModel: this.providers!.defaultModel.model, registryURL: "https://openrouter.ai/api/v1/models", apiKey: "",
+        selectedModel: fallback.model, registryURL: "https://openrouter.ai/api/v1/models", apiKey: "", hostPi: this.hostPi,
         signal, ...(this.options.git === false ? {} : { git: { root: this.store.root } }),
         managed: { request, configuration: { ...structuredClone(this.agents!), agents: resolved.agents }, models: resolved.models,
-          execution: { scheduler: this.scheduler!, priority: request.priority!, credentials: this.credentials!, initialSlot: slot },
+          execution: { scheduler: this.scheduler!, priority: request.priority!, credentials: this.credentials ?? {}, initialSlot: slot },
           onStorageFailure: () => this.halt() },
         onAccepted: async ({ runId }) => { await this.queue!.transition(request.id, "running", runId); },
       };
@@ -224,8 +239,8 @@ export class RequestDispatcher implements WebDispatch {
       for (const task of this.active.values()) task.controller.abort();
       await Promise.allSettled([...this.active.values()].map(t => t.done));
       await this.queue?.idle(); await this.catalogs?.stop();
-      this.credentials = undefined;
-      if (this.options.configureTools !== false) { delete process.env.GITHUB_TOKEN; delete process.env.GH_TOKEN; }
+      this.credentials = undefined; this.hostPi = undefined;
+      if (!this.usesHostPi() && this.options.configureTools !== false) { delete process.env.GITHUB_TOKEN; delete process.env.GH_TOKEN; }
       if (this.ownsStore && !this.failed && !this.queue?.degraded) { await this.store.release(); this.ownsStore = false; }
     })();
     return this.shutdown;
@@ -236,6 +251,13 @@ export class RequestDispatcher implements WebDispatch {
  * never HTTP, argv, or the persistent Compose environment. One frame per socket.
  */
 export async function listenForActivation(dispatcher: RequestDispatcher, path = activationSocket) {
+  if (controlDirectory && path === activationSocket) {
+    await mkdir(controlDirectory, { mode: 0o700, recursive: true });
+    const directory = await lstat(controlDirectory);
+    if (!directory.isDirectory() || directory.uid !== process.getuid?.() || (directory.mode & 0o077) !== 0) {
+      throw new Error("Host control directory must be private and owned by this user");
+    }
+  }
   try {
     const existing = await lstat(path);
     if (!existing.isSocket()) throw new Error("Refusing to replace a non-socket control path");
@@ -277,7 +299,13 @@ export async function listenForActivation(dispatcher: RequestDispatcher, path = 
             socket.end(JSON.stringify(dispatcher.snapshot().requests.find(i => i.request.id === data.requestId) ?? null) + "\n");
           } else if (data.type === "cancel") {
             await dispatcher.cancel(data.requestId); socket.end("cancelled\n");
-          } else { await dispatcher.enable(data); socket.end("enabled\n"); }
+          } else {
+            if (dispatcher.usesHostPi()) {
+              if (data.type !== "enable" || Object.keys(data).length !== 1) throw new Error("Unknown host control command");
+              await dispatcher.enable();
+            } else await dispatcher.enable(data);
+            socket.end("enabled\n");
+          }
         } catch (error) {
           // Surface the real cause in container logs and to the activation client;
           // dispatcher errors describe state (locks, credentials by name), never values.

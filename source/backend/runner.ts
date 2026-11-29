@@ -5,13 +5,15 @@ import type { RequestRecord } from "./workflow.ts";
 import type { AgentConfiguration } from "./agent-config.ts";
 import type { FrozenModel } from "./providers.ts";
 import type { ScheduledExecution } from "./pi.ts";
+import type { HostPi } from "./host-models.ts";
 
 export interface RunOptions extends ModelLimits {
   storage: string; config: string; prompt: string; selectedModel: string;
   registryURL: string; apiKey: string; signal?: AbortSignal;
-  /** Live entry points always supply /workspace. Omission is for disposable fixtures. */
+  /** Live entry points supply their workspace root. Omission is for fixtures. */
   workspaceRoot?: string;
   scenario?: Scenario;
+  hostPi?: HostPi;
   rootAgent?: string;
   git?: { root: string };
   /** Only the coordinator owns the storage lock for managed requests. */

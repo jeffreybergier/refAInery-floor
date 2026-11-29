@@ -1,0 +1,118 @@
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
+
+export type PiRecord = Record<string, any> & { type: string };
+const recordLimit = 64 * 1024 * 1024;
+const rpcTimeout = 20_000;
+
+/** Only LF separates Pi records (U+2028 and U+2029 are valid in JSON strings). */
+export class PiRpc {
+  private child: ChildProcessWithoutNullStreams;
+  private serial = 0;
+  private pending = new Map<string, { resolve: (value: any) => void; reject: (error: Error) => void }>();
+  private settled?: (event: { aborted: boolean }) => void;
+  private rejectPrompt?: (error: Error) => void;
+  private failure?: Error;
+  private closing?: Promise<void>;
+  private exited: Promise<void>;
+  private readonly onEvent?: (event: PiRecord) => void;
+
+  constructor(executable: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, onEvent?: (event: PiRecord) => void) {
+    this.onEvent = onEvent;
+    this.child = spawn(executable, ["--mode", "rpc", ...args], { cwd, env, detached: true, stdio: "pipe" });
+    const decoder = new StringDecoder("utf8");
+    let buffer = "";
+    this.child.stdout.on("data", (chunk: Buffer) => {
+      if (this.failure) return;
+      buffer += decoder.write(chunk);
+      let end;
+      while ((end = buffer.indexOf("\n")) !== -1) {
+        const line = buffer.slice(0, end);
+        buffer = buffer.slice(end + 1);
+        try {
+          if (line.length > recordLimit) throw new Error();
+          this.receive(JSON.parse(line));
+        } catch { this.fail(new Error("Invalid Pi RPC output")); return; }
+      }
+      if (buffer.length > recordLimit) this.fail(new Error("Pi RPC record too large"));
+    });
+    // Tool/provider stderr can contain private data. Drain, never forward it.
+    this.child.stderr.resume();
+    this.child.on("error", () => this.fail(new Error("Could not start host Pi")));
+    this.child.stdin.on("error", () => this.fail(new Error("Host Pi control pipe closed")));
+    this.exited = new Promise(resolve => this.child.once("close", () => {
+      this.fail(new Error("Host Pi exited")); resolve();
+    }));
+  }
+  private fail(error: Error) {
+    this.failure ??= error;
+    for (const entry of this.pending.values()) entry.reject(this.failure);
+    this.pending.clear();
+    this.rejectPrompt?.(this.failure);
+  }
+  private receive(record: PiRecord) {
+    if (typeof record?.type !== "string") throw new Error("Unframed Pi output");
+    if (record.type === "response") {
+      const pending = this.pending.get(record.id);
+      if (!pending) return;
+      this.pending.delete(record.id);
+      if (record.success) pending.resolve(record.data);
+      else pending.reject(new Error(`Pi rejected ${record.command}`));
+      return;
+    }
+    if (record.type === "extension_ui_request" && ["select", "confirm", "input", "editor"].includes(record.method)) {
+      this.child.stdin.write(JSON.stringify({ type: "extension_ui_response", id: record.id, cancelled: true }) + "\n");
+      return;
+    }
+    if (record.type === "agent_settled") this.settled?.({ aborted: record.aborted === true });
+    this.onEvent?.(record);
+  }
+  async command<T = any>(type: string, data: Record<string, unknown> = {}, timeout = rpcTimeout): Promise<T> {
+    if (this.failure) throw this.failure;
+    const id = String(++this.serial);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await new Promise<T>((resolve, reject) => {
+        this.pending.set(id, { resolve, reject });
+        timer = setTimeout(() => reject(new Error(`Pi RPC timed out: ${type}`)), timeout);
+        // A single bounded caller frame; Node's stream queues writes in order.
+        this.child.stdin.write(JSON.stringify({ ...data, id, type }) + "\n");
+      });
+    } finally { clearTimeout(timer); this.pending.delete(id); }
+  }
+  async prompt(message: string) {
+    if (this.settled) throw new Error("Concurrent prompts on one Pi worker");
+    const result = new Promise<{ aborted: boolean }>((resolve, reject) => {
+      this.settled = resolve; this.rejectPrompt = reject;
+    });
+    // The child may exit before the prompt acknowledgment arrives.
+    void result.catch(() => {});
+    try {
+      if ((await this.command("prompt", { message })).disposition !== "started") throw new Error("Pi did not start the prompt");
+      return await result;
+    } finally { this.settled = undefined; this.rejectPrompt = undefined; }
+  }
+  private signalGroup(signal: NodeJS.Signals) {
+    const pid = this.child.pid;
+    if (!pid || this.child.exitCode !== null || this.child.signalCode !== null) return;
+    try { process.kill(-pid, signal); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+  }
+  async abort() {
+    try {
+      await this.command("clear_queue", {}, 1_000);
+      await this.command("abort", {}, 3_000);
+    } catch { await this.close(true); }
+  }
+  close(force = false): Promise<void> {
+    if (this.closing) return this.closing;
+    this.closing = (async () => {
+      this.child.stdin.end();
+      if (force) this.signalGroup("SIGTERM");
+      const term = setTimeout(() => this.signalGroup("SIGTERM"), 2_000);
+      const kill = setTimeout(() => this.signalGroup("SIGKILL"), 5_000);
+      try { await this.exited; } finally { clearTimeout(term); clearTimeout(kill); }
+    })();
+    return this.closing;
+  }
+}

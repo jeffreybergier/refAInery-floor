@@ -1,11 +1,14 @@
 import { connect } from "node:net";
 import { setTimeout } from "node:timers/promises";
 import { activationSocket } from "./backend/web-dispatch.ts";
+import { hostExecution } from "./environment.ts";
 
-// Secrets arrive on stdin, never argv, disk, or Docker's service environment.
-let input = "";
-process.stdin.setEncoding("utf8");
-for await (const chunk of process.stdin) input += chunk;
+// The host needs no credential hand-off. The legacy launcher uses stdin.
+let input = hostExecution ? JSON.stringify({ type: "enable" }) : "";
+if (!hostExecution) {
+  process.stdin.setEncoding("utf8");
+  for await (const chunk of process.stdin) input += chunk;
+}
 async function activate() {
   return new Promise<void>((resolve, reject) => {
     const socket = connect(activationSocket);

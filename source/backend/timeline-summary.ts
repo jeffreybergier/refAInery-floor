@@ -64,11 +64,12 @@ export function summarize(item: TimelineItem) {
 
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
 export function responseStats(message: any,
-  models: readonly Pick<FrozenModel, "provider" | "modelId" | "connection">[] = []) {
+  models: readonly Pick<FrozenModel, "provider" | "modelId" | "connection" | "pricing">[] = []) {
   if (message?.role !== "assistant" || message.provider === "refainery") return null;
   // Without an unambiguous inference link, provider-bound sessions cannot turn
   // Pi's required numeric pricing placeholders into an asserted free response.
-  const providerBound = models.some(m => m.connection && m.provider === message.provider && m.modelId === message.model);
+  const binding = models.find(m => m.provider === message.provider && m.modelId === message.model);
+  const providerBound = !!binding?.connection || (binding?.pricing === null && message.usage?.cost?.total === 0);
   const usage: Record<string, number> = {};
   for (const key of ["input", "output", "cacheRead", "cacheWrite", "reasoning", "totalTokens"]) {
     if (finite(message.usage?.[key])) usage[key] = message.usage[key];

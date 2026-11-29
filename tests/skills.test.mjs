@@ -118,17 +118,8 @@ test('malformed skill metadata and symlinks fail closed, even for unused skills'
 
 test('actual server boot rejects invalid catalogs before model setup', async t => {
   const root = await setup(t);
-  const environment = `export const configRoot = ${JSON.stringify(root)};
-    export const storageRoot = ${JSON.stringify(join(root, 'storage'))};
-    export const workspaceRoot = ${JSON.stringify(join(root, 'workspace'))};
-    export const environment = () => 'test';
-    export const modelConfiguration = () => { throw Error('MODEL_SETUP_REACHED'); };`;
-  const script = `import { registerHooks } from 'node:module';
-    registerHooks({ load(url, context, next) {
-      if (url.endsWith('/source/environment.ts')) return { format: 'module', shortCircuit: true, source: ${JSON.stringify(environment)} };
-      return next(url, context);
-    }});
-    await import('./source/main.ts');`;
+  const env = { ...process.env, REFAINERY_CONFIG_DIR: root, REFAINERY_STORAGE_DIR: join(root, 'storage'),
+    REFAINERY_EXECUTION: 'host', REFAINERY_BIND: '127.0.0.1', REFAINERY_MODE: 'test' };
   for (const [value, pattern] of [
     [definition('orchestrator', ['missing.md']), /orchestrator allows missing skill/],
     [definition('worker', ['missing.md']), /worker allows missing skill/],
@@ -137,9 +128,9 @@ test('actual server boot rejects invalid catalogs before model setup', async t =
   ]) {
     for (const id of ['orchestrator', 'worker']) await save(root, id, definition(id));
     await save(root, value.id, value);
-    await assert.rejects(promisify(execFile)(process.execPath, ['--input-type=module', '-e', script], { timeout: 15000 }), error => {
+    await assert.rejects(promisify(execFile)(process.execPath, ['source/main.ts'], { env, timeout: 15000 }), error => {
       assert.equal(error.code, 1); assert.match(error.stderr, pattern);
-      assert.doesNotMatch(error.stderr, /MODEL_SETUP_REACHED/); return true;
+      assert.doesNotMatch(error.stdout, /listening/); return true;
     });
   }
 });

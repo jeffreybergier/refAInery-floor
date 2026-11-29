@@ -1,4 +1,7 @@
-# Opt-in host tools
+# Opt-in host tools (legacy Compose bridge)
+
+The native runner invokes these named executables directly with the same machine
+allowlist, without a daemon. See [host Pi operation](host-pi.md).
 
 A v3 config repo can declare named host tools in `tools.json` and grant them by
 name in an agent's `availableTools`. A single Pi extension exposes each grant as

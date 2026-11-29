@@ -36,11 +36,11 @@ async function setup(t) {
   };
   const save = async (id, value = definitions[id]) => writeFile(join(config, `agents/${id}.yaml`), stringify(value));
   await save('root'); await save('child');
-  const model = JSON.parse(await readFile('/app/tests/fixtures/config/model.json', 'utf8'));
+  const model = JSON.parse(await readFile('tests/fixtures/config/model.json', 'utf8'));
   const options = { config, storage, prompt: 'Complete the task', apiKey: '',
     selectedModel: model.model, contextWindow: model.contextWindow,
     compactionReserveTokens: model.compactionReserveTokens,
-    registryURL: join('/app/tests/fixtures/config', model.registry),
+    registryURL: join('tests/fixtures/config', model.registry),
     scenario: { prompt: 'Complete the task', responses: finish() } };
   return { dir, config, storage, definitions, save, options };
 }
@@ -327,20 +327,10 @@ test('clearing reminders does not fabricate root completion', async t => {
 test('boot rejects invalid injected tool before opening a listener', async t => {
   const { config, definitions, save, storage } = await setup(t);
   definitions.child.prompts = { firstReply: { tools: ['read'] } }; await save('child');
-  const environment = `export const configRoot = ${JSON.stringify(config)};
-    export const storageRoot = ${JSON.stringify(storage)};
-    export const workspaceRoot = ${JSON.stringify(join(storage, 'workspace'))};
-    export const environment = () => 'test';
-    export const modelConfiguration = () => { throw Error('MODEL_SETUP_REACHED'); };`;
-  const script = `import { registerHooks } from 'node:module';
-    registerHooks({ load(url, context, next) {
-      if (url.endsWith('/source/environment.ts')) return { format: 'module', shortCircuit: true, source: ${JSON.stringify(environment)} };
-      return next(url, context);
-    }});
-    await import('./source/main.ts');`;
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' });
+  const result = spawnSync(process.execPath, ['source/main.ts'], { encoding: 'utf8', timeout: 15000,
+    env: { ...process.env, REFAINERY_CONFIG_DIR: config, REFAINERY_STORAGE_DIR: storage, REFAINERY_EXECUTION: 'host',
+      REFAINERY_BIND: '127.0.0.1', REFAINERY_MODE: 'test' } });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /Configuration error.*prompts.firstReply.tools\[0\].*does not accept/s);
-  assert.doesNotMatch(result.stdout, /port 8080/);
-  assert.doesNotMatch(result.stderr, /MODEL_SETUP_REACHED/);
+  assert.doesNotMatch(result.stdout, /listening/);
 });

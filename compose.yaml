@@ -16,6 +16,7 @@ services:
       retries: 3
     environment:
       REFAINERY_MODE: ${REFAINERY_ENV:-test}
+      REFAINERY_EXECUTION: sdk
       REFAINERY_BIND: ${REFAINERY_BIND:-127.0.0.1}
       REFAINERY_NETWORK_HOSTNAMES: ${REFAINERY_NETWORK_HOSTNAMES:-}
       REFAINERY_CACHE_DIR: /cache

@@ -1,7 +1,10 @@
 # FUTURE: data services for the personal assistant
 
-Status: **accepted direction, not implemented.** Written 2026-11-29, after the
-read-only PIM host wrapper landed and before the first messaging service.
+Status: **historical proposal, not implemented.** Written 2026-11-29 after the
+read-only PIM host wrapper landed. The decision below to keep the app in Compose
+and reject host execution is superseded by [host Pi operation](docs/host-pi.md).
+The possible service contracts, approval gates, and remote data sources below
+remain proposals, not dependencies of the native runner.
 
 ## Context
 

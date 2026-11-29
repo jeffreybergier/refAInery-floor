@@ -123,7 +123,7 @@ export async function loadRun(store: Store, id: string,
           (previous && ["schemaVersion", "runId", "sessionId", "agentId", "agentInstanceId", "purpose", "startedAt", "provider", "requestedModel", "registrySnapshotId", "registryFreshness"].some(key => data[key] !== (previous as unknown as Record<string, unknown>)[key]))) throw new Error("Invalid inference record");
       inferences.set(record.id, record);
     } else if (entry.type === "execution") {
-      if (execution !== null || data.mode !== "shared-container" ||
+      if (execution !== null || !["shared-container", "host-pi-rpc"].includes(data.mode) ||
           data.tools !== "pi-built-in" || typeof data.workspace !== "string" ||
           !data.workspace.startsWith("/") || Object.keys(data).length !== 3) {
         throw new Error("Invalid execution record");

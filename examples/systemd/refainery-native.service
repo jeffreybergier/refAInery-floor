@@ -1,0 +1,18 @@
+[Unit]
+Description=refAInery native Pi coordinator (starts with submission disabled)
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Developer/refAInery/refAInery
+Environment=REFAINERY_MODE=prod
+Environment=REFAINERY_EXECUTION=host
+Environment=XDG_RUNTIME_DIR=%t
+Environment=PATH=%h/.local/bin:%h/.pi/agent/bin:/usr/local/bin:/usr/bin
+ExecStart=/usr/bin/node source/main.ts
+# First let the coordinator stop its workers and checkpoint interrupted jobs.
+# If it does not exit, kill the entire service cgroup, not just the Node process.
+KillMode=mixed
+TimeoutStopSec=60s
+
+[Install]
+WantedBy=default.target

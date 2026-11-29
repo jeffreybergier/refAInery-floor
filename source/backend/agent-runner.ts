@@ -15,8 +15,21 @@ import { readJournal } from "./journal.ts";
 import { names } from "./storage.ts";
 import type { RunOptions } from "./runner.ts";
 import type { FrozenModel } from "./providers.ts";
+import { HostAdapter, hostExtensionSource } from "./host-runner.ts";
+import { digest } from "./journal.ts";
+import type { AgentSessionBinding } from "./pi.ts";
+import type { AgentDefinition } from "./agent-config.ts";
+import type { SessionPublication } from "./sessions.ts";
 
-type Conversation = Awaited<ReturnType<PiAdapter["create"]>>;
+type LastMessage = { role: string; toolName?: string; isError?: boolean; details?: unknown; toolCallId?: string };
+interface Conversation {
+  sessionId: string; path: string; schedulingWaitMs: number; lastMessage?: LastMessage;
+  prompt(prompt: string | LifecycleInput, deadline?: number): Promise<unknown>;
+  persist(): Promise<SessionPublication | null>;
+  abort(): void | Promise<void>;
+  waitForIdle(): Promise<unknown>;
+  close(): void | Promise<void>;
+}
 /** Iterative depth-first scheduling: one active conversation, no depth cap. */
 export async function runAgentTree(options: RunOptions) {
   const store = new Store(options.storage);
@@ -27,8 +40,9 @@ export async function runAgentTree(options: RunOptions) {
     : new Registry(store, options.registryURL, fetch, "openrouter", publisher);
   const conversations = new Map<string, Conversation>();
   let flow: AgentWorkflow | undefined;
-  let adapter: PiAdapter | undefined;
-  const abort = () => { for (const conversation of conversations.values()) void conversation.session.abort(); };
+  const abort = () => {
+    for (const conversation of conversations.values()) void Promise.resolve(conversation.abort()).catch(() => {});
+  };
   const stage = (name: string) => {
     if (options.signal?.aborted) throw new Error("Cancelled");
     options.onProgress?.(name);
@@ -65,6 +79,12 @@ export async function runAgentTree(options: RunOptions) {
     const workspace = join(options.workspaceRoot ?? store.path("workspaces"), request.id);
     await createWorkspace(workspace);
     for (const definition of config.agents) definition.instructions = resolveWorkspaceInstructions(definition.instructions, workspace);
+    if (options.hostPi) {
+      if (!options.managed || scripted || config.runtime.maxInferenceCalls !== 0) throw new Error("Unsupported host Pi run configuration");
+      const code = await hostExtensionSource();
+      config.extensions.push({ name: "host-pi", code, sha256: digest(code) });
+      config.sdkVersion = options.hostPi.version;
+    }
     flow = new AgentWorkflow(store, request, { ...config, id: identity("config"),
       models }, workspace);
     await flow.save();
@@ -89,11 +109,31 @@ export async function runAgentTree(options: RunOptions) {
       };
       await workflow.publishCheckpoint();
     }
-    await flow.journal.append("execution", { mode: "shared-container", tools: "pi-built-in", workspace });
+    await flow.journal.append("execution", { mode: options.hostPi ? "host-pi-rpc" : "shared-container", tools: "pi-built-in", workspace });
     await options.onAccepted?.({ requestId: request.id, runId: flow.state.runId });
-    adapter = new PiAdapter(store, flow, registry, options.selectedModel, options.apiKey, workspace,
-      config.runtime.maxInferenceCalls, scripted, config.runtime.promptTimeoutMs, options.managed?.execution);
-    await adapter.initialize(); options.apiKey = "";
+    let create: (definition: AgentDefinition, name: string, binding: AgentSessionBinding) => Promise<Conversation>;
+    if (options.hostPi) {
+      const host = new HostAdapter(options.hostPi, store, flow, workspace, options.managed!.execution);
+      create = async (definition, name, binding) => {
+        const worker = await host.create(definition, name, binding);
+        return { sessionId: worker.sessionId, path: worker.path,
+          get lastMessage() { return worker.lastMessage; }, get schedulingWaitMs() { return worker.schedulingWaitMs; },
+          prompt: worker.prompt.bind(worker), persist: worker.persist.bind(worker), abort: worker.abort.bind(worker),
+          waitForIdle: worker.waitForIdle.bind(worker), close: () => host.dispose(worker) };
+      };
+    } else {
+      const adapter = new PiAdapter(store, flow, registry, options.selectedModel, options.apiKey, workspace,
+        config.runtime.maxInferenceCalls, scripted, config.runtime.promptTimeoutMs, options.managed?.execution);
+      await adapter.initialize(); options.apiKey = "";
+      create = async (definition, name, binding) => {
+        const conversation = await adapter.create(definition, name, binding);
+        const { session, sessionId, path } = conversation;
+        return { sessionId, path, prompt: conversation.prompt,
+          get lastMessage() { return session.messages.at(-1) as LastMessage | undefined; },
+          get schedulingWaitMs() { return conversation.schedulingWaitMs; }, persist: () => adapter.persist(session),
+          abort: () => session.abort(), waitForIdle: () => session.agent.waitForIdle(), close: () => adapter.dispose(session) };
+      };
+    }
     const workflow = flow;
     const prompts = new Map<string, string | LifecycleInput>();
     // Preserve a phase's deadline across context rollover, but not across a child.
@@ -105,10 +145,7 @@ export async function runAgentTree(options: RunOptions) {
       let conversation = conversations.get(id);
       if (!conversation) {
         stage("agent-starting");
-        conversation = await adapter.create({ id: definition.id,
-          instructions: definition.instructions,
-          availableTools: definition.availableTools, allowedSkills: definition.allowedSkills },
-        `${id}-${String(instance.sessions.length + 1).padStart(3, "0")}`, {
+        conversation = await create(definition, `${id}-${String(instance.sessions.length + 1).padStart(3, "0")}`, {
           instanceId: id, allowedAgents: definition.allowedAgents,
           lifecycle: definition.prompts,
           action: (sessionId, callId, name, args) => workflow.action(id, sessionId, callId, name, args),
@@ -125,28 +162,28 @@ export async function runAgentTree(options: RunOptions) {
       prompts.delete(id);
       stage("agent-executing");
       const waitedBefore = conversation.schedulingWaitMs;
-      const reply = await conversation.prompt(prompt, deadlines.get(id));
+      await conversation.prompt(prompt, deadlines.get(id));
       // Legacy rollover keeps a phase deadline, but queued time remains excluded
       // even when the next prompt belongs to a replacement conversation.
       if (deadlines.has(id)) deadlines.set(id, deadlines.get(id)! + conversation.schedulingWaitMs - waitedBefore);
-      if (workflow.state.pendingAction?.kind === "assign") {
-        stage("saving-agent-delegation");
-        if (!await adapter.persist(conversation.session)) throw new Error("Parent session missing");
+      const pending = workflow.state.pendingAction;
+      stage(pending?.kind === "assign" ? "saving-agent-delegation" : "saving-agent-session");
+      if (!await conversation.persist()) throw new Error("Agent session missing");
+      if (!pending) throw new Error("Agent stopped without submitting its goal report");
+      const action = pending.kind === "assign" ? "spawn_agent" : "update_goal";
+      const acknowledgment = conversation.lastMessage;
+      const receipt = workflow.state.receipts[`${conversation.sessionId}:${acknowledgment?.toolCallId}`];
+      if (acknowledgment?.role !== "toolResult" || acknowledgment.toolName !== action || acknowledgment.isError ||
+          receipt?.action !== action || JSON.stringify(acknowledgment.details) !== JSON.stringify(receipt.result)) {
+        throw new Error("Workflow action was not acknowledged by its tool result");
+      }
+      if (pending.kind === "assign") {
         await workflow.dispatch(); deadlines.delete(id);
         continue;
       }
-      stage("saving-agent-session");
-      if (!await adapter.persist(conversation.session)) throw new Error("Agent session missing");
-      if (workflow.state.pendingAction?.kind !== "finish") throw new Error("Agent stopped without submitting its goal report");
-      const acknowledgment = conversation.session.messages.at(-1);
-      if (acknowledgment?.role !== "toolResult" || acknowledgment.toolName !== "update_goal" || acknowledgment.isError ||
-          JSON.stringify(acknowledgment.details) !== JSON.stringify(workflow.state.receipts[
-            `${conversation.sessionId}:${acknowledgment.toolCallId}`]?.result)) {
-        throw new Error("Goal submission was not acknowledged by its tool result");
-      }
       if (instance.parentId === null) scripted?.assertComplete();
       await workflow.settleSubmission(id);
-      adapter.dispose(conversation.session); conversations.delete(id);
+      await conversation.close(); conversations.delete(id);
       if (workflow.state.status !== "running") break;
       deadlines.delete(id);
       const parentId = workflow.instance(id).parentId;
@@ -161,7 +198,7 @@ export async function runAgentTree(options: RunOptions) {
     return { runId: flow.state.runId, requestId: request.id, outcome: flow.state.status, storage: store.root };
   } catch (error) {
     abort();
-    await Promise.all([...conversations.values()].map(conversation => conversation.session.agent.waitForIdle()));
+    await Promise.allSettled([...conversations.values()].map(conversation => conversation.waitForIdle()));
     if (flow && flow.state.status === "running") {
       try { await flow.interrupt(error instanceof ContextCapacityError ? error.message : "Execution stopped; inspect records before explicit recovery. No automatic replay."); }
       catch { /* The last committed checkpoint remains authoritative. */ }
@@ -171,7 +208,7 @@ export async function runAgentTree(options: RunOptions) {
     throw new Error("Agent run interrupted; inspect saved state. No automatic retry.", { cause: error });
   } finally {
     options.signal?.removeEventListener("abort", abort);
-    for (const conversation of conversations.values()) adapter?.dispose(conversation.session);
+    await Promise.allSettled([...conversations.values()].map(conversation => conversation.close()));
     try { if (!options.managed) await registry.stop(); }
     finally { if (!options.managed && !flow?.requiresRecovery) await store.release(); }
   }

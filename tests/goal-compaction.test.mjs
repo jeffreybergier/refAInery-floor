@@ -27,12 +27,12 @@ async function setup(t, summaryStop) {
   await writeFile(join(config, 'agents.json'), JSON.stringify({ schemaVersion: 3, rootAgent: 'root', agents: ['root'] }));
   await writeFile(join(config, 'agents/root.yaml'), stringify({ schemaVersion: 3, id: 'root', name: 'Root',
     extends: 'builtin:agent', availableTools: ['get_goal', 'update_goal'] }));
-  const model = JSON.parse(await readFile('/app/tests/fixtures/config/model.json', 'utf8'));
+  const model = JSON.parse(await readFile('tests/fixtures/config/model.json', 'utf8'));
   const options = { config, storage, prompt: 'Immutable original goal', apiKey: '', selectedModel: model.model,
     // Two ~15k-token replies cross the 28k threshold; one stays below it.
     // Pi 1.5 no longer double-counts faux cache-write tokens as input tokens.
     contextWindow: 48000, compactionReserveTokens: 20000,
-    registryURL: join('/app/tests/fixtures/config', model.registry), scenario: { prompt: 'Immutable original goal', responses: [
+    registryURL: join('tests/fixtures/config', model.registry), scenario: { prompt: 'Immutable original goal', responses: [
       progress(), progress(), { agent: 'root', text: summary },
       { agent: 'root', tool: 'get_goal', arguments: {} },
       { agent: 'root', tool: 'update_goal', arguments: { status: 'complete', report } },

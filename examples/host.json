@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "defaultModel": { "provider": "gufo", "model": "flash-next-q4" },
+  "capacity": {
+    "gufo": 2,
+    "openrouter": 1
+  }
+}

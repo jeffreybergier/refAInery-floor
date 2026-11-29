@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -39,7 +40,9 @@ for (const step of ['preflight', 'install']) {
   });
 }
 
-test('real Altivec preflight rejects missing or corrupt archives despite installed SDKs', async t => {
+test('real Altivec preflight rejects missing or corrupt archives despite installed SDKs', {
+  skip: !existsSync('/altivec/bin/altivec-sdk') && 'requires legacy Compose toolchain',
+}, async t => {
   const root = await mkdtemp(join(tmpdir(), 'refainery-sdk-missing-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const env = { ...process.env, ALTIVEC_SDK_SHARED_DIR: root,

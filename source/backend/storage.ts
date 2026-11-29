@@ -86,13 +86,16 @@ export class Store {
   }
   async save(path: string, value: unknown) { await publish(this.path(path), json(value)); }
   async document(path: string, content: string) { await publish(this.path(path), content); }
-  async replaceIndex(path: string, value: unknown) {
+  async replaceIndex(path: string, value: unknown) { await this.replaceDocument(path, json(value)); }
+  async replaceDocument(path: string, bytes: string | Buffer) {
     const full = this.path(path);
     await durableDirectory(dirname(full));
     const temp = `${full}.${randomUUID()}.tmp`;
     const handle = await open(temp, "wx", 0o600);
-    try { await handle.writeFile(json(value)); await handle.sync(); } finally { await handle.close(); }
-    await rename(temp, full);
-    await syncDirectory(dirname(full));
+    try {
+      try { await handle.writeFile(bytes); await handle.sync(); } finally { await handle.close(); }
+      await rename(temp, full);
+      await syncDirectory(dirname(full));
+    } finally { await unlink(temp).catch(error => { if (error.code !== "ENOENT") throw error; }); }
   }
 }

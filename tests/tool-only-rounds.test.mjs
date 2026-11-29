@@ -48,7 +48,7 @@ async function setup(t, responses, mutate = message => message) {
         spawnFinished: { text: 'Review the child report.', tools: ['get_goal'] },
       } }));
   }
-  const model = JSON.parse(await readFile('/app/tests/fixtures/config/model.json', 'utf8'));
+  const model = JSON.parse(await readFile('tests/fixtures/config/model.json', 'utf8'));
   const contexts = [];
   const original = ScriptedResponses.prototype.bind;
   t.mock.method(ScriptedResponses.prototype, 'bind', function(faux) {
@@ -59,7 +59,7 @@ async function setup(t, responses, mutate = message => message) {
     })) });
   });
   const options = { config, storage, prompt: 'Offline loop-check goal', apiKey: '', selectedModel: model.model,
-    registryURL: join('/app/tests/fixtures/config', model.registry),
+    registryURL: join('tests/fixtures/config', model.registry),
     scenario: { prompt: 'Offline loop-check goal', responses } };
   const saved = async () => {
     const store = new Store(storage), data = await loadProduction(store);

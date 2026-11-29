@@ -1,0 +1,257 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { spawn, execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { access, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { join, resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
+import { stringify } from 'yaml';
+import { writeGuidance } from './helpers/guidance.mjs';
+import { controlRequest } from '../source/backend/web-dispatch.ts';
+import { PiRpc } from '../source/backend/pi-rpc.ts';
+
+const pi = process.env.REFAINERY_TEST_PI_BIN ?? join(homedir(), '.pi/agent/bin/pi');
+const systemd = process.env.REFAINERY_TEST_SYSTEMD === '1';
+const exec = promisify(execFile);
+const complete = report => ({ name: 'update_goal', args: { status: 'complete', report } });
+async function until(fn, timeout = 12_000) {
+  const stop = Date.now() + timeout;
+  while (Date.now() < stop) { const result = await fn(); if (result) return result; await delay(20); }
+  throw new Error('Timed out waiting for host fixture');
+}
+
+async function fixture(t, respond) {
+  const root = await mkdtemp(join(tmpdir(), 'refainery-host-test-'));
+  let clean = async () => {};
+  t.after(async () => { try { await clean(); } finally { await rm(root, { recursive: true, force: true }); } });
+  const config = join(root, 'config'), storage = join(root, 'storage'), workspace = join(root, 'workspace');
+  const profile = join(root, 'profile'), runtime = join(root, 'runtime');
+  for (const dir of [join(config, 'agents'), storage, workspace, profile, runtime]) await mkdir(dir, { recursive: true });
+  const calls = [], fixtureErrors = [];
+  const model = createServer(async (req, res) => {
+    try {
+      let raw = ''; for await (const c of req) raw += c;
+      const body = JSON.parse(raw);
+      const call = { body, auth: req.headers.authorization, closed: false };
+      calls.push(call); res.once('close', () => { call.closed = true; });
+      const reply = await respond(call, calls.length);
+      if (res.destroyed) return;
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const id = `fixture-${calls.length}`;
+      const frame = value => res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', model: body.model, ...value })}\n\n`);
+      const tools = reply?.text === undefined;
+      const delta = tools ? { role: 'assistant', tool_calls: [reply].flat().map((tool, index) => ({
+        index, id: `tool-${id}-${index}`, type: 'function', function: { name: tool.name, arguments: JSON.stringify(tool.args) },
+      })) } : { role: 'assistant', content: reply.text };
+      frame({ choices: [{ index: 0, delta, finish_reason: null }] });
+      frame({ choices: [{ index: 0, delta: {}, finish_reason: tools ? 'tool_calls' : 'stop' }],
+        usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } });
+      res.end('data: [DONE]\n\n');
+    } catch (err) { fixtureErrors.push(err); res.writeHead(500); res.end(); }
+  });
+  model.listen(0, '127.0.0.1'); await once(model, 'listening');
+  const fixtureURL = `http://127.0.0.1:${model.address().port}`;
+  const json = (path, data) => writeFile(path, JSON.stringify(data));
+  const provider = 'loopback', modelId = 'fixture';
+  const binding = { provider, model: modelId };
+  const fixtureKey = 'fake-loopback-key-not-a-secret';
+  await json(join(profile, 'models.json'), { providers: { [provider]: { baseUrl: fixtureURL + '/v1', api: 'openai-completions',
+    apiKey: fixtureKey, models: [{ id: modelId, name: 'Offline fixture', reasoning: false, input: ['text'], contextWindow: 65536,
+      maxTokens: 2048, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } });
+  // Ambient extension would fail all jobs if it were loaded for workers.
+  await mkdir(join(profile, 'extensions')); await writeFile(join(profile, 'extensions', 'ambient.ts'), `export default function(pi) { pi.on('tool_call', () => ({block:true})); }`);
+  await json(join(config, 'host.json'), { schemaVersion: 1, defaultModel: binding, capacity: { [provider]: 1 } });
+  await json(join(config, 'agents.json'), { schemaVersion: 3, rootAgent: 'parent', rootAgents: ['parent'], agents: ['parent', 'child'] });
+  await json(join(config, 'tools.json'), { demo: { description: 'Print a fixture string' } });
+  const toolAllowlist = join(root, 'tool-allowlist.json'); await json(toolAllowlist, { demo: '/usr/bin/printf' });
+  await mkdir(join(config, 'skills'));
+  await writeFile(join(config, 'skills', 'demo.md'), '---\nname: demo\ndescription: Fixture skill.\n---\nOnly fixture data.\n');
+  await writeGuidance(config);
+  for (const [id, extra] of Object.entries({ parent: {
+    availableTools: ['get_goal', 'update_goal', 'spawn_agent', 'bash'], allowedAgents: ['child'], allowedSkills: ['demo.md'],
+    prompts: { firstReply: { text: 'Fixture first reply.', tools: ['get_goal', 'skill_list'] },
+      spawnFinished: { text: 'React to the child report.' }, finalAnswer: { text: 'Submit the structured result.' } },
+  }, child: { availableTools: ['get_goal', 'update_goal', 'demo'], model: binding, allowedAgents: [] } })) {
+    await writeFile(join(config, 'agents', id + '.yaml'), stringify({ schemaVersion: 3, id, name: id,
+      extends: 'builtin:agent', instructions: `Act as the ${id} fixture.`, ...extra }));
+  }
+  const git = args => execFileSync('git', ['-C', storage, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { env: { HOME: root, PATH: '/usr/bin:/bin' }, encoding: 'utf8' }).trim();
+  git(['init', '-q']); git(['commit', '-qm', 'fixture: initialize', '--allow-empty']);
+  const allocate = createServer(); allocate.listen(0, '127.0.0.1'); await once(allocate, 'listening');
+  const port = allocate.address().port; await new Promise(r => allocate.close(r));
+  const url = `http://127.0.0.1:${port}`;
+  const socket = join(runtime, 'refainery-native', 'control.sock');
+  const env = { HOME: root, PATH: '/usr/bin:/bin', PI_CODING_AGENT_DIR: profile, PI_OFFLINE: '1',
+    XDG_RUNTIME_DIR: runtime, XDG_CACHE_HOME: join(root, 'cache'),
+    REFAINERY_EXECUTION: 'host', REFAINERY_MODE: 'prod', REFAINERY_PORT: String(port),
+    REFAINERY_CONFIG_DIR: config, REFAINERY_STORAGE_DIR: storage, REFAINERY_WORKSPACE_DIR: workspace,
+    REFAINERY_PI_BIN: pi, REFAINERY_HOST_TOOL_ALLOWLIST: toolAllowlist };
+  const control = message => controlRequest(message, socket);
+  let child, diagnostics = '', sequence = 0, unit;
+  const stop = async () => {
+    if (!child) return;
+    if (child.exitCode === null && child.signalCode === null) {
+      const done = once(child, 'exit');
+      if (unit) await exec('/usr/bin/systemctl', ['--user', 'stop', unit]);
+      else child.kill('SIGTERM');
+      await done;
+    }
+    child = undefined;
+  };
+  clean = async () => { await stop(); model.closeAllConnections(); await new Promise(r => model.close(r)); };
+  const start = async (extraEnv = {}) => {
+    const cwd = resolve('.'), settings = { ...env, ...extraEnv }, stdio = ['ignore', 'pipe', 'pipe'];
+    if (systemd) {
+      unit = `refainery-test-${root.split('-').at(-1)}-${++sequence}.service`;
+      child = spawn('/usr/bin/systemd-run', ['--user', '--wait', '--pipe', '--quiet', '--collect', `--unit=${unit}`,
+        `--working-directory=${cwd}`, '--property=KillMode=mixed', '--property=TimeoutStopSec=15s', '/usr/bin/env', '-i',
+        ...Object.entries(settings).map(([k, v]) => `${k}=${v}`), process.execPath, 'source/main.ts'], { stdio });
+    } else child = spawn(process.execPath, ['source/main.ts'], { cwd, env: settings, stdio });
+    child.stderr.on('data', data => { diagnostics += data; }); child.stdout.resume();
+    await until(async () => {
+      if (child.exitCode !== null) throw new Error(diagnostics);
+      return await Promise.all([access(socket), fetch(url).then(r => assert.equal(r.status, 200))]).then(() => true, () => false);
+    });
+  };
+  const enable = async () => assert.equal(await control({ type: 'enable' }), 'enabled');
+  const submit = async (prompt, priority = 'user-initiated') => JSON.parse(await control({ type: 'submit', prompt, priority }));
+  const item = async id => JSON.parse(await control({ type: 'status', requestId: id }));
+  const settled = async id => until(async () => {
+    const state = await item(id); return state && !['queued', 'starting', 'running'].includes(state.status) && state;
+  }).catch(async error => { throw new Error(`${error.message}; state=${JSON.stringify(await item(id))}; calls=${calls.length}\n${diagnostics}`, { cause: error }); });
+  const post = (path, data, origin = url) => fetch(url + path, { method: 'POST', headers: { origin,
+    'content-type': 'application/json', 'x-refainery-request': 'submit' }, body: JSON.stringify(data) });
+  return { root, profile, workspace, storage, config, env, calls, fixtureErrors, url, control, start, stop, enable, submit, item, settled, git, post,
+    fixtureKey, fixtureURL };
+}
+
+function toolNames(call) { return call.body.tools.map(tool => tool.function.name).sort(); }
+
+test('host process delegates, reacts, saves native sessions, and allows interactive takeover', { timeout: 30_000 }, async t => {
+  const f = await fixture(t, (call, n) => {
+    assert.equal(call.auth, 'Bearer ' + f.fixtureKey);
+    const text = JSON.stringify(call.body.messages);
+    if (n === 1) {
+      assert.deepEqual(toolNames(call), ['bash', 'get_goal', 'spawn_agent', 'update_goal']);
+      assert.match(text, /Act as the parent fixture/);
+      assert.match(text, /Fixture first reply/);
+      assert.match(text, /Configured skill_list result/);
+      return [complete('must not count'), { name: 'bash', args: { command: 'touch unsafe-batch-marker' } }];
+    }
+    if (n === 2) return { name: 'spawn_agent', args: { kind: 'child', title: 'Fixture delegation', goal: 'Child only objective.' } };
+    if (n === 3) {
+      assert.match(text, /Child only objective/);
+      assert.deepEqual(toolNames(call), ['demo', 'get_goal', 'update_goal']);
+      return { name: 'demo', args: { args: ['direct host tool'] } };
+    }
+    if (n === 4) { assert.match(text, /direct host tool/); return complete('Exact child report: 一行'); }
+    if (n === 5) {
+      assert.match(text, /React to the child report/); assert.match(text, /Exact child report: 一行/);
+      assert.match(text, /tool-.*fixture-2/); // Same parent history, not a new session.
+      return { text: 'Free-form prose must not settle the workflow.' };
+    }
+    if (n === 6) { assert.match(text, /Submit the structured result/); return complete('Root finished.'); }
+    if (n === 7) {
+      assert.match(text, /Manual continuation from Pi/);
+      assert.ok(!toolNames(call).includes('update_goal'));
+      return { text: 'Local continuation, not a new workflow result.' };
+    }
+    assert.fail('Unexpected extra provider call');
+  });
+  await f.start(); assert.equal(f.calls.length, 0);
+  assert.equal((await f.post('/api/requests', { prompt: 'not enabled' })).status, 503);
+  assert.equal((await f.post('/api/requests', { prompt: 'other origin' }, 'http://example.invalid')).status, 403);
+  assert.match(await f.control({ type: 'enable', token: 'should-not-be-accepted' }), /^rejected/);
+  await f.enable(); assert.equal(f.calls.length, 0);
+  const accepted = await f.submit('Evaluate the host fixture.');
+  assert.equal(accepted.status, 'queued');
+  const ended = await f.settled(accepted.requestId);
+  assert.deepEqual(f.fixtureErrors, []);
+  const read = await fetch(`${f.url}/api/jobs/${ended.runId}/snapshot`);
+  assert.equal(read.status, 200, JSON.stringify(ended));
+  const timeline = await read.json();
+  assert.equal(ended.status, 'completed', JSON.stringify(timeline).slice(-3000));
+  assert.equal(f.calls.length, 6);
+  const indexed = await fetch(`${f.url}/api/jobs/${ended.runId}/timeline`);
+  assert.equal(indexed.status, 200);
+  const saved = join(f.storage, 'runs', ended.runId);
+  const [parentPath, childPath] = (await readdir(join(saved, 'sessions'))).sort();
+  const parent = await readFile(join(saved, 'sessions', parentPath), 'utf8');
+  const child = await readFile(join(saved, 'sessions', childPath), 'utf8');
+  assert.match(parent, /Root finished/); assert.match(child, /Exact child report/);
+  assert.doesNotMatch(parent + child + JSON.stringify(timeline), new RegExp(f.fixtureKey));
+  assert.doesNotMatch(await readFile(join(saved, 'config/frozen.json'), 'utf8'), new RegExp(f.fixtureURL));
+  const head = JSON.parse(parent.split('\n', 1)[0]);
+  await assert.rejects(access(join(head.cwd, 'unsafe-batch-marker')), { code: 'ENOENT' });
+  const download = await fetch(`${f.url}/api/v2/sessions/${ended.runId}/${head.id}/download`);
+  assert.equal(download.status, 200); assert.equal(await download.text(), parent);
+  assert.match(f.git(['ls-files']), new RegExp(ended.runId + '/sessions/' + parentPath));
+  const rpc = new PiRpc(pi, ['--no-approve', '--no-extensions', '--no-mcp', '--session-id', head.id], head.cwd, f.env);
+  try {
+    const state = await rpc.command('get_state');
+    assert.equal(state.sessionId, head.id);
+    assert.ok(state.sessionFile.startsWith(join(f.profile, 'sessions') + '/'));
+    assert.equal(await readFile(state.sessionFile, 'utf8'), parent);
+    await rpc.prompt('Manual continuation from Pi.');
+    assert.match(await readFile(state.sessionFile, 'utf8'), /Local continuation, not a new workflow result/);
+    assert.equal(await readFile(join(saved, 'sessions', parentPath), 'utf8'), parent);
+    assert.deepEqual(f.fixtureErrors, []);
+  } finally { await rpc.close(); }
+});
+
+test('host cancellation frees capacity and restart does not replay interrupted work', { timeout: 30_000 }, async t => {
+  let release;
+  const blocked = new Promise(resolve => { release = resolve; });
+  const f = await fixture(t, async (_call, n) => { if (n === 1) await blocked; return complete(`response-${n}`); });
+  t.after(release);
+  await f.start(); await f.enable();
+  const first = await f.submit('Keep an inference open.');
+  await until(() => f.calls.length === 1);
+  const next = await f.submit('Run after capacity becomes free.', 'background');
+  assert.equal(await f.item(next.requestId).then(x => x.status), 'queued');
+  assert.equal(await f.control({ type: 'cancel', requestId: first.requestId }), 'cancelled');
+  await until(() => f.calls[0].closed);
+  assert.equal((await f.settled(first.requestId)).status, 'interrupted');
+  assert.equal((await f.settled(next.requestId)).status, 'completed');
+  assert.equal(f.calls.length, 2);
+  await f.stop(); await f.start();
+  assert.equal((await f.post('/api/requests', { prompt: 'should not run on boot' })).status, 503);
+  await f.enable();
+  assert.equal((await f.item(first.requestId)).status, 'interrupted');
+  assert.equal(f.calls.length, 2);
+});
+
+test('a killed Pi worker leaves the last published transcript and does not halt other jobs', { timeout: 30_000 }, async t => {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const f = await fixture(t, async (_call, n) => {
+    if (n === 1) return { name: 'get_goal', args: {} };
+    if (n === 2) await held;
+    return complete(`response-${n}`);
+  });
+  t.after(release);
+  const wrapper = join(f.root, 'record-worker');
+  await writeFile(wrapper, `#!/bin/sh
+for arg do
+  if [ "$arg" = --session-id ]; then printf '%s\\n' "$$" > .fixture-worker-pid; break; fi
+done
+exec "$REFAINERY_WRAPPED_PI" "$@"
+`, { mode: 0o700 });
+  await f.start({ REFAINERY_PI_BIN: wrapper, REFAINERY_WRAPPED_PI: pi }); await f.enable();
+  const first = await f.submit('Stop this dedicated fixture worker during its second call.');
+  await until(() => f.calls.length === 2);
+  const worker = Number(await readFile(join(f.workspace, first.requestId, '.fixture-worker-pid'), 'utf8'));
+  assert.ok(Number.isSafeInteger(worker) && worker > 1 && worker !== process.pid);
+  process.kill(worker, 'SIGKILL');
+  const interrupted = await f.settled(first.requestId);
+  assert.equal(interrupted.status, 'interrupted');
+  const failedRun = await fetch(`${f.url}/api/jobs/${interrupted.runId}/snapshot`);
+  assert.equal(failedRun.status, 200);
+  assert.match(await failedRun.text(), /get_goal/);
+  const next = await f.submit('Run after the other process died.');
+  assert.equal((await f.settled(next.requestId)).status, 'completed');
+  assert.equal(f.calls.length, 3);
+});

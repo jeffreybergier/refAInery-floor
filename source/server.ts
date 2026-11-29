@@ -36,11 +36,11 @@ async function rootAgentCatalog(root: string) {
 // Historical design-fixture serving has been retired.
 export function createAppServer(_preview?: undefined, production?: Store,
   environment: "test" | "prod" = "prod", dispatch?: WebDispatch,
-  configurationRoot = configRoot) {
+  configurationRoot = configRoot, cacheDirectory?: string) {
   const network = process.env.REFAINERY_BIND === "0.0.0.0";
   const hostnames = new Set((process.env.REFAINERY_NETWORK_HOSTNAMES ?? "")
     .toLowerCase().split(",").filter(Boolean));
-  const viewer = production ? new TimelineReader(production) : undefined;
+  const viewer = production ? new TimelineReader(production, cacheDirectory) : undefined;
   const assetResponses = new AssetResponses(assets);
   const server = createServer(async (request, response) => {
     response.setHeader("X-Content-Type-Options", "nosniff");
@@ -74,7 +74,7 @@ export function createAppServer(_preview?: undefined, production?: Store,
       }
       // @relation(RF-SW-FLOOR-001, scope=range_start, role=Implementation)
       if (!dispatch?.enabled()) {
-        sendJSON(503, { error: "Submission is disabled. Start with serve --enable-submit." }); return;
+        sendJSON(503, { error: "Submission is disabled. Authorize execution from the local CLI." }); return;
       }
       // @relation(RF-SW-FLOOR-001, scope=range_end)
       try {

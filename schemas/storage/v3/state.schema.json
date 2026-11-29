@@ -137,7 +137,8 @@
                 "enum": [
                   "workflow",
                   "skills",
-                  "host-tools"
+                  "host-tools",
+                  "host-pi"
                 ]
               },
               "code": {
@@ -240,7 +241,8 @@
           }
         },
         "sdkVersion": {
-          "const": "1.5.0"
+          "type": "string",
+          "pattern": "^(1\\.5\\.0|1\\.7\\.[0-9]+)$"
         },
         "toolCatalogVersion": {
           "const": "refainery-tools-v14"

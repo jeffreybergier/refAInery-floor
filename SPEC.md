@@ -14,9 +14,11 @@ milestone. `docs/supervised-milestone.md` specifies the implemented backend's
 narrower operational limits, file layout, launch commands, and unverified coverage.
 It is not a roadmap for a larger agent platform.
 
-## 0. Current environment contract
+## 0. Legacy Compose environment contract
 
-See [shared layout and migration](docs/shared-layout.md) and the [README](README.md).
+For the current default, see [host Pi operation](docs/host-pi.md). This section
+and the Compose assumptions below describe the legacy fallback.
+See also [shared layout and migration](docs/shared-layout.md).
 All application, Pi, tool, automated-test and browser execution runs in one Docker
 Compose app service. `refinery.py test|prod` selects execution permission, never
 a different dataset. Both modes read sibling `config/` and `storage/` repositories;

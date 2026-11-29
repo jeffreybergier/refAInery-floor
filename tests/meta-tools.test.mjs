@@ -54,10 +54,10 @@ async function setup(t) {
   await json(join(config, 'agents.json'), { schemaVersion: 3, rootAgent: 'coordinator', agents: Object.keys(definitions) });
   const save = id => writeFile(join(config, `agents/${id}.yaml`), stringify(definitions[id]));
   for (const id of Object.keys(definitions)) await save(id);
-  const model = JSON.parse(await readFile('/app/tests/fixtures/config/model.json', 'utf8'));
+  const model = JSON.parse(await readFile('tests/fixtures/config/model.json', 'utf8'));
   const options = { config, storage, prompt: 'Original objective', apiKey: '',
     selectedModel: model.model, contextWindow: model.contextWindow, compactionReserveTokens: model.compactionReserveTokens,
-    registryURL: join('/app/tests/fixtures/config', model.registry), scenario: { prompt: 'Original objective', responses: [finish()] } };
+    registryURL: join('tests/fixtures/config', model.registry), scenario: { prompt: 'Original objective', responses: [finish()] } };
   const contexts = [];
   const bind = ScriptedResponses.prototype.bind;
   t.mock.method(ScriptedResponses.prototype, 'bind', function(faux) {

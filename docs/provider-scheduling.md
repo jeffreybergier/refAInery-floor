@@ -1,4 +1,8 @@
-# Provider-aware request scheduling
+# Provider-aware request scheduling (legacy SDK backend)
+
+The native backend shares the durable queue but uses Pi for model discovery
+and credentials. See [host Pi operation](host-pi.md) for its configuration
+and prompt-boundary capacity policy.
 
 ## Ownership and intake
 
