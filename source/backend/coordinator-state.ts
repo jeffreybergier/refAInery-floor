@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
-import { lstat, mkdir, open } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { unlinkSync } from "node:fs";
+import { lstat, mkdir, open, readFile, unlink, type FileHandle } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { now, requestIdentity, requireText, syncDirectory } from "./storage.ts";
 import { priorities, type Priority } from "./scheduler.ts";
@@ -30,6 +31,10 @@ function item(row?: RequestRow): QueueItem | undefined {
     runId: row.run_id, updatedAt: row.updated_at, error: row.error, cancelRequested: row.cancel_requested === 1 };
 }
 
+const sessionReadsTable = `CREATE TABLE IF NOT EXISTS session_reads (
+  key TEXT PRIMARY KEY, revision TEXT NOT NULL, read_at INTEGER NOT NULL
+) STRICT;`;
+
 const schema = `
 CREATE TABLE requests (
   id TEXT PRIMARY KEY, prompt TEXT NOT NULL, received_at TEXT NOT NULL, source TEXT NOT NULL,
@@ -43,18 +48,69 @@ CREATE TABLE runs (
   id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE REFERENCES requests(id),
   status TEXT NOT NULL, checkpoint TEXT NOT NULL
 ) STRICT;
-PRAGMA user_version = 1;`;
+${sessionReadsTable}
+PRAGMA user_version = 2;`;
 
-/** The state directory is private. The independent SQLite lock is held for
- * the coordinator lifetime and is released by the OS after a crash. */
+/** A lock file is only a name the OS can hand to one process at a time, so it is a
+ * 0-byte PID file, not a database: Node has no flock()/fcntl() binding, and SQLite
+ * would add a schema and journal files to something that must never hold data. */
+const ownerLockFile = "owner.pid";
+const processAlive = async (pid: number) => {
+  try { process.kill(pid, 0); return true; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "EPERM") return true; }
+  try { return (await lstat(`/proc/${pid}`)).uid === process.getuid?.(); }
+  catch { return false; }
+};
+
+/** The owner claim is held for the process lifetime by the open descriptor and is
+ * released by the OS after a crash; a lock left by a dead PID is reclaimed. */
+async function claimOwnerLock(root: string) {
+  const path = join(root, ownerLockFile), contents = `${process.pid}\n`;
+  for (let attempts = 0; attempts < 3; attempts++) {
+    let handle;
+    try {
+      handle = await open(path, constants.O_CREAT | constants.O_EXCL | constants.O_RDWR |
+        constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+        throw new Error("Coordinator owner lock cannot be opened", { cause: error });
+      }
+      const claimed = await lstat(path).catch(() => undefined);
+      const owner = Number((await readFile(path, "utf8").catch(() => "")).trim());
+      // A PID that cannot be parsed yet is only seconds old when a starter is mid-write,
+      // so it must age out instead of being stolen from under that starter.
+      const halfWritten = claimed !== undefined && !Number.isSafeInteger(owner) && Date.now() - claimed.mtimeMs < 5000;
+      const stale = claimed === undefined || !claimed.isFile() || claimed.nlink > 1 ||
+        claimed.uid !== process.getuid?.() || (claimed.mode & 0o077) !== 0 ||
+        (!halfWritten && (owner <= 0 || !await processAlive(owner)));
+      if (!stale) throw new Error("Another coordinator owns the state directory (or its lock cannot be opened)");
+      await unlink(path);
+      continue;
+    }
+    await handle.writeFile(contents);
+    const owned = await handle.stat();
+    const written = Buffer.alloc(contents.length);
+    const { bytesRead } = await handle.read(written, 0, written.length, 0).catch(() => ({ bytesRead: 0 }));
+    if (basename(path) !== ownerLockFile || !owned.isFile() || owned.uid !== process.getuid?.()
+        || (owned.mode & 0o077) !== 0 || bytesRead !== written.length || written.toString("utf8") !== contents) {
+      await handle.close();
+      throw new Error("Unsafe coordinator owner lock file");
+    }
+    return { handle, path };
+  }
+  throw new Error("Coordinator owner lock could not be claimed");
+}
+
 export class CoordinatorState {
   private db: DatabaseSync;
-  private lock?: DatabaseSync;
+  private lock?: FileHandle;
   private onFailure: () => void;
+  private file?: string;
+  private lockPath?: string;
   degraded = false;
 
-  private constructor(db: DatabaseSync, lock?: DatabaseSync, onFailure = () => {}) {
-    this.db = db; this.lock = lock; this.onFailure = onFailure;
+  private constructor(db: DatabaseSync, lock?: FileHandle, onFailure = () => {}, file?: string, lockPath?: string) {
+    this.db = db; this.lock = lock; this.onFailure = onFailure; this.file = file; this.lockPath = lockPath;
   }
 
   static memory() {
@@ -62,6 +118,10 @@ export class CoordinatorState {
     db.exec(schema);
     return new CoordinatorState(db);
   }
+
+  /** Durable state file, so small reader-facing tables can live here instead of
+   * opening one database per feature. */
+  get stateFile() { return this.file }
 
   static async open(root: string, onFailure?: () => void) {
     root = resolve(root);
@@ -79,16 +139,16 @@ export class CoordinatorState {
       } finally { await file.close(); }
       return path;
     };
-    const lock = new DatabaseSync(await filename("owner.sqlite"));
+    const { handle: lock, path: lockPath } = await claimOwnerLock(root);
     let db: DatabaseSync | undefined;
     try {
-      try { lock.exec("BEGIN EXCLUSIVE"); }
-      catch (error) { throw new Error("Another coordinator owns the state directory (or its lock cannot be opened)", { cause: error }); }
-      db = new DatabaseSync(await filename("coordinator.sqlite"));
+      const file = await filename("coordinator.sqlite");
+      db = new DatabaseSync(file);
       db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;");
       const version = db.prepare("PRAGMA user_version").get()?.user_version;
       if (version === 0) db.exec(`BEGIN; ${schema} COMMIT;`);
-      else if (version !== 1) throw new Error("Unsupported coordinator database version");
+      else if (version === 1) db.exec(`BEGIN; ${sessionReadsTable} PRAGMA user_version = 2; COMMIT;`);
+      else if (version !== 2) throw new Error("Unsupported coordinator database version");
       await syncDirectory(root);
       if (firstCreated) {
         for (let directory = root; directory !== firstCreated; directory = dirname(directory)) {
@@ -96,11 +156,19 @@ export class CoordinatorState {
         }
         await syncDirectory(dirname(firstCreated));
       }
-      return new CoordinatorState(db, lock, onFailure);
-    } catch (error) { db?.close(); lock.close(); throw error; }
+      return new CoordinatorState(db, lock, onFailure, file, lockPath);
+    } catch (error) { db?.close(); await lock.close().catch(() => {}); throw error; }
   }
 
-  close() { try { this.db.close(); } finally { this.lock?.close(); } }
+  /** Closing the descriptor is what releases the claim; unlinking only tidies up. A
+   * crash skips both, which is why a lock left by a dead PID is reclaimed on open. */
+  close() {
+    try { this.db.close(); }
+    finally {
+      try { if (this.lockPath) unlinkSync(this.lockPath); } catch { /* Already gone. */ }
+      void this.lock?.close().catch(() => {}); this.lock = undefined;
+    }
+  }
 
   private transaction<T>(operation: () => T): T {
     if (this.degraded) throw new Error("Coordinator state is degraded");

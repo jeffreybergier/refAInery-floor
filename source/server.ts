@@ -41,8 +41,10 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
   cacheDirectory?: string, piSessionsDirectory?: string, readStateDirectory?: string) {
   const network = process.env.REFAINERY_BIND === "0.0.0.0";
   const piSessions = piSessionsDirectory ? new PiSessionIndex(piSessionsDirectory, cacheDirectory) : undefined;
-  // Read receipts are user data, so they live outside the disposable session index cache.
-  const reads = piSessions ? new SessionReadState(readStateDirectory) : undefined;
+  // Read receipts are user data: they live in the coordinator database, never in the
+  // disposable session index cache. Without a coordinator or a state directory the
+  // viewer still works, only forgetting unread state when the process stops.
+  const reads = piSessions ? (dispatch?.sessionReads?.() ?? new SessionReadState(readStateDirectory ? { directory: readStateDirectory } : {})) : undefined;
   const machine = hostname().toLowerCase();
   const hostnames = new Set(["localhost", machine, `${machine.split(".")[0]}.local`,
     ...(process.env.REFAINERY_NETWORK_HOSTNAMES ?? "").toLowerCase().split(",").map(name => name.trim()).filter(Boolean)]);
@@ -145,13 +147,13 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
         sendJSON(404, { error: "Not found." }); return;
       }
     }
-    if (piSessionAPI && piSessions) {
+    if (piSessionAPI && piSessions && reads) {
       try {
         const params = new URL(request.url!, "http://localhost").searchParams;
         if (pathname === "/api/pi-sessions" && !params.size) {
           const sessions = await piSessions.list();
-          const receipts = await reads!.all();
-          await reads!.prune(new Set(sessions.map(session => session.key)));
+          const receipts = await reads.all();
+          await reads.prune(new Set(sessions.map(session => session.key)));
           sendJSON(200, { sessions: sessions.map(session => withReadState(session, receipts.get(session.key))) });
         } else {
           const key = /^\/api\/pi-sessions\/([a-f0-9]{64})$/.exec(pathname)?.[1];
@@ -160,7 +162,7 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           if ([...params.keys()].some(p => !["offset", "tip"].includes(p) || params.getAll(p).length !== 1) ||
               !/^\d{1,9}$/.test(offset) || (tip !== null && !/^[1-9]\d{0,8}$/.test(tip))) throw new PiSessionError(400, "Invalid session page.");
           const detail = await piSessions.detail(key, tip === null ? null : Number(tip), Number(offset));
-          sendJSON(200, { ...detail, summary: withReadState(detail.summary, (await reads!.all()).get(key)) });
+          sendJSON(200, { ...detail, summary: withReadState(detail.summary, (await reads.all()).get(key)) });
         }
       } catch (error) {
         sendJSON(error instanceof PiSessionError ? error.status : 503,

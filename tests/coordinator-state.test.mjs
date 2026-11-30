@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -36,6 +37,28 @@ test('acknowledged intake and cancelled queued work survive reopen with scoped i
     assert.deepEqual(db.active().map(item => item.request.source), ['cli']);
     assert.equal(db.get(id).request.prompt, input.prompt);
   } finally { db.close(); }
+});
+
+test('the owner claim is a PID file, not a database, and a lock left by a dead PID is reclaimed', async t => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const root = await directory(t);
+  const db = await CoordinatorState.open(root);
+  try {
+    const lock = join(root, 'owner.pid');
+    assert.equal((await stat(lock)).size, String(process.pid).length + 1);
+    assert.equal((await stat(lock)).mode & 0o777, 0o600);
+    assert.equal(existsSync(join(root, 'owner.sqlite')), false, 'the lock is no longer a database');
+    assert.throws(() => new DatabaseSync(lock).prepare('SELECT name FROM sqlite_master').all(), /not a database|malformed/i);
+    assert.equal(existsSync(join(root, 'owner.pid-journal')), false, 'locking must not leave journal files behind');
+  } finally { db.close(); }
+
+  // A lock left behind by a crashed coordinator must not wedge the state directory.
+  await writeFile(join(root, 'owner.pid'), '999999\n');
+  const reclaimed = await CoordinatorState.open(root);
+  try {
+    assert.equal((await readFile(join(root, 'owner.pid'), 'utf8')).trim(), String(process.pid));
+    assert.equal(reclaimed.submit({ ...input, sourceRequestId: 'after-crash' }).status, 'queued');
+  } finally { reclaimed.close(); }
 });
 
 test('recovery preserves queued goals and never reclaims starting or running work', async t => {

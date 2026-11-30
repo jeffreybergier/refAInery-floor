@@ -9,6 +9,7 @@ import { loadAgentConfiguration, selectableRootCatalog, type AgentConfiguration 
 import { runAgentTree, type RunOptions } from "./agent-runner.ts";
 import { configRoot, stateRoot, workspaceRoot, controlDirectory } from "../environment.ts";
 import { discoverHostPi, type HostPi } from "./host-models.ts";
+import { SessionReadState } from "./session-read-state.ts";
 
 export const controlSocket = join(controlDirectory, "control.sock");
 export interface Acceptance { requestId: string; runId: string | null; status?: QueueStatus }
@@ -22,6 +23,8 @@ export interface WebDispatch {
   halted?(): boolean;
   cancel?(requestId: string): Promise<void>;
   catalog?(): ReturnType<typeof selectableRootCatalog> | undefined;
+  /** Durable read receipts, stored beside the queue instead of in a database per feature. */
+  sessionReads?(): SessionReadState | undefined;
 }
 export class SubmissionError extends Error {
   readonly status: number;
@@ -35,6 +38,7 @@ export class RequestDispatcher implements WebDispatch {
   private active = new Map<string, { controller: AbortController; done: Promise<void> }>();
   private stopping = false;
   private failed = false;
+  private reads?: SessionReadState;
   private shutdown?: Promise<void>;
 
   enabled() { return !!this.runtime && !this.stopping && !this.failed; }
@@ -43,6 +47,11 @@ export class RequestDispatcher implements WebDispatch {
   activeRequests() { return this.runtime?.db.active() ?? []; }
   requestStatus(id: string) { return typeof id === "string" ? this.runtime?.db.get(id) : undefined; }
   halted() { return this.failed; }
+  sessionReads() {
+    const file = this.runtime?.db.stateFile;
+    if (!file) return undefined;
+    return this.reads ??= new SessionReadState({ file, directory: stateRoot });
+  }
   async start() {
     const agents = await loadAgentConfiguration(configRoot);
     const pi = await discoverHostPi(configRoot);
@@ -133,6 +142,8 @@ export class RequestDispatcher implements WebDispatch {
       this.runtime?.scheduler.stop();
       for (const task of this.active.values()) task.controller.abort();
       await Promise.allSettled([...this.active.values()].map(t => t.done));
+      await this.reads?.close();
+      this.reads = undefined;
       this.runtime?.db.close();
       this.runtime = undefined;
     })();

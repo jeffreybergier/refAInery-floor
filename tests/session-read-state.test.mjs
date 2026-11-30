@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { appendFile, mkdtemp, rm, stat } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -13,15 +14,16 @@ test('receipts track revisions, survive reopen, and drop sessions that are gone'
   const root = await mkdtemp(join(tmpdir(), 'refainery-read-state-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const directory = join(root, 'state');
-  let state = new SessionReadState(directory);
+  let state = new SessionReadState({ directory });
   assert.deepEqual(await state.all(), new Map());
   assert.deepEqual(await state.record('key-a', 'revision-1', 1000), { readAt: 1000, revision: 'revision-1' });
   await state.record('key-b', 'revision-1', 2000);
   await state.record('key-a', 'revision-2', 3000);
-  assert.equal((await stat(join(directory, 'session-read-state.sqlite'))).mode & 0o777, 0o600);
+  assert.equal((await stat(join(directory, 'coordinator.sqlite'))).mode & 0o777, 0o600,
+    'receipts live in the coordinator database, not a database per feature');
   await state.close();
 
-  state = new SessionReadState(directory);
+  state = new SessionReadState({ directory });
   t.after(() => state.close());
   assert.deepEqual(await state.all(), new Map([
     ['key-a', { readAt: 3000, revision: 'revision-2' }],
@@ -87,9 +89,46 @@ test('the session list reports unread state and marks receipts for the current t
   // An orphaned receipt is dropped, and receipts outlive the server instance.
   await rm(f.managed);
   assert.equal((await list(origin)).managed, undefined);
-  const reopened = new SessionReadState(f.state);
+  const reopened = new SessionReadState({ directory: f.state });
   t.after(() => reopened.close());
   assert.deepEqual([...(await reopened.all()).keys()], [initial.desktop.key]);
+});
+
+test('receipts written before the merge are copied into the coordinator database once', async t => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const root = await mkdtemp(join(tmpdir(), 'refainery-read-merge-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const legacy = join(root, 'session-read-state.sqlite');
+  const before = new DatabaseSync(legacy);
+  before.exec('CREATE TABLE session_reads (key TEXT PRIMARY KEY, revision TEXT NOT NULL, read_at INTEGER NOT NULL)');
+  before.prepare('INSERT INTO session_reads VALUES (?, ?, ?)').run('key-a', 'revision-1', 1000);
+  before.close();
+
+  // The coordinator opens its database first, so the receipts table lands beside the queue.
+  const { CoordinatorState } = await import('../source/backend/coordinator-state.ts');
+  const queue = await CoordinatorState.open(root);
+  queue.submit({ prompt: 'Still queued\n', source: 'web', rootAgent: 'assistant', sourceRequestId: 'queued' });
+
+  const state = new SessionReadState({ file: queue.stateFile, directory: root });
+  t.after(() => state.close());
+  assert.deepEqual(await state.all(), new Map([['key-a', { readAt: 1000, revision: 'revision-1' }]]));
+  assert.equal(existsSync(legacy), false, 'the copied file is retired only after a completed copy');
+
+  // One durable database holds the queue and the receipts together.
+  const merged = new DatabaseSync(join(root, 'coordinator.sqlite'), { readOnly: true });
+  assert.deepEqual(merged.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('requests','runs','session_reads') ORDER BY name")
+    .all().map(row => row.name), ['requests', 'runs', 'session_reads']);
+  assert.equal(merged.prepare('PRAGMA user_version').get().user_version, 2);
+  assert.equal(merged.prepare('SELECT count(*) n FROM requests').get().n, 1, 'the queue survived the merge');
+  merged.close();
+  queue.close();
+
+  // A second open must not look for the retired file again.
+  await state.close();
+  const after = new SessionReadState({ file: join(root, 'coordinator.sqlite'), directory: root });
+  t.after(() => after.close());
+  await after.record('key-b', 'revision-1', 2000);
+  assert.deepEqual([...(await after.all()).keys()], ['key-a', 'key-b']);
 });
 
 test('receipts survive a rebuilt index and still notice entries saved afterwards', async t => {

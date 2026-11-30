@@ -31,10 +31,12 @@ filter help you clear the list.
 **Managed** marks sessions created by refAInery, not their current job status. Old
 sessions are not rewritten or backfilled. Only list metadata is cached in
 `pi-sessions-v2.sqlite` under the refAInery cache directory; it can be deleted
-while the service is stopped. Read receipts are your data, not cache: they live in
-`session-read-state.sqlite` under `${XDG_STATE_HOME:-$HOME/.local/state}/refainery`
-(override: `REFAINERY_STATE_DIR`) and hold only a timestamp and an opaque transcript
-revision per session. Deleting them marks every session unread again. The legacy `../storage` Git repository is an
+while the service is stopped. Read receipts are your data, not cache: they are a
+table in `coordinator.sqlite` under `${XDG_STATE_HOME:-$HOME/.local/state}/refainery`
+(override: `REFAINERY_STATE_DIR`), holding only a timestamp and an opaque transcript
+revision per session. Deleting that table marks every session unread again. Receipts
+written by earlier releases (`session-read-state.sqlite`) are copied into the
+coordinator database once, on first start, and the old file is retired. The legacy `../storage` Git repository is an
 offline archive; the app does not read, modify, or migrate it.
 
 **Trust boundary:** The default bind is loopback. The UI and session data are

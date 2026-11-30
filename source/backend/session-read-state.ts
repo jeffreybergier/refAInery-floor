@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
-import { mkdir, open } from "node:fs/promises";
-import { join } from "node:path";
+import { access, mkdir, open, rm } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 interface Row { key: string; revision: string; read_at: number }
@@ -10,27 +10,58 @@ export interface SessionRead {
   revision: string;
 }
 
+/** Where receipts lived before they joined the coordinator database. */
+const legacyReadStateFile = "session-read-state.sqlite";
+const coordinatorFile = "coordinator.sqlite";
+
 /**
  * Durable read receipts: the transcript revision the user last saw for each session.
  * Unlike the disposable session index cache, this store is user data and must not be
  * cleared to speed the UI up. It holds no transcript content, only opaque revisions and timestamps.
+ * Receipts share the coordinator database; on first use they are copied out of the
+ * one-file-per-feature store this replaced. Its own connection keeps a receipt failure
+ * from degrading intake, and busy_timeout lets it queue behind a queue commit.
  */
 export class SessionReadState {
   private db?: DatabaseSync;
-  private directory?: string;
-  constructor(directory?: string) { this.directory = directory; }
+  private file: string;
+  private legacy?: string;
+  /** `file` is the database to use (the coordinator's), `directory` its state directory
+   * so receipts from the one-file-per-feature layout can be adopted, `:memory:` the default. */
+  constructor(options: { file?: string; directory?: string } = {}) {
+    this.file = options.file ?? (options.directory ? join(options.directory, coordinatorFile) : ":memory:");
+    this.legacy = options.directory ? join(options.directory, legacyReadStateFile) : undefined;
+    if (this.legacy === this.file) this.legacy = undefined;
+  }
+
+  private static async hasLegacyFile(directory: string) {
+    return await access(join(directory, legacyReadStateFile)).then(() => true, () => false);
+  }
 
   private async initialize() {
     if (this.db) return this.db;
-    let file = ":memory:";
-    if (this.directory) {
-      await mkdir(this.directory, { recursive: true, mode: 0o700 });
-      file = join(this.directory, "session-read-state.sqlite");
-      await (await open(file, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600)).close();
+    if (this.file !== ":memory:") {
+      await mkdir(dirname(this.file), { recursive: true, mode: 0o700 });
+      await (await open(this.file, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600)).close();
     }
-    const db = new DatabaseSync(file);
+    const db = new DatabaseSync(this.file);
     try {
+      db.exec("PRAGMA busy_timeout = 5000");
       db.exec("CREATE TABLE IF NOT EXISTS session_reads (key TEXT PRIMARY KEY, revision TEXT NOT NULL, read_at INTEGER NOT NULL)");
+      if (this.legacy && await SessionReadState.hasLegacyFile(dirname(this.legacy))) {
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          db.exec(`ATTACH DATABASE ${JSON.stringify(this.legacy)} AS legacy`);
+          const copied = db.prepare("SELECT name FROM legacy.sqlite_master WHERE type = 'table' AND name = 'session_reads'").get();
+          if (copied) db.exec("INSERT OR IGNORE INTO session_reads SELECT key, revision, read_at FROM legacy.session_reads");
+          db.exec("COMMIT");
+        } catch (error) { try { db.exec("ROLLBACK"); } catch { /* Already rolled back. */ } throw error; }
+        try { db.exec("DETACH DATABASE legacy"); } catch { /* An attached file is released when this connection closes. */ }
+        // Only a completed copy may remove the file it copied from.
+        await rm(this.legacy, { force: true });
+        for (const sidecar of ["-wal", "-shm", "-journal"]) await rm(this.legacy + sidecar, { force: true });
+        this.legacy = undefined;
+      }
       return this.db = db;
     } catch (error) { db.close(); throw error; }
   }

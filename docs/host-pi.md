@@ -28,12 +28,15 @@ workspace; a parent resumes its original session when a child returns.
   and optional `host.json` and `runtime.json` into
   `${XDG_CONFIG_HOME:-$HOME/.config}/refainery` (override: `REFAINERY_CONFIG_DIR`).
   Keep the source configuration in its tracked checkout.
-- The durable queue and workflow receipts live in `coordinator.sqlite` under
-  `${XDG_STATE_HOME:-$HOME/.local/state}/refainery` (override: `REFAINERY_STATE_DIR`).
-  One coordinator may own this private directory at a time. Do not delete it
-  as a cache. `session-read-state.sqlite` in the same directory is also durable
-  user data: per-session read receipts (timestamp plus opaque transcript revision)
-  that drive the unread badges, so clearing it marks every session unread again.
+- One durable database, `coordinator.sqlite`, under
+  `${XDG_STATE_HOME:-$HOME/.local/state}/refainery` (override: `REFAINERY_STATE_DIR`)
+  holds the queue, workflow receipts, and per-session read receipts (timestamp plus
+  opaque transcript revision) that drive the unread badges; clearing `session_reads`
+  marks every session unread again. Do not delete the file as a cache. One
+  coordinator may own this private directory at a time; the claim is `owner.pid`,
+  a plain PID file held open for the process lifetime and reclaimed if that PID is
+  gone. Read receipts written by earlier releases (`session-read-state.sqlite`) are
+  copied in on first start and that file is removed.
   `../workspace` still holds working files; override with
   `REFAINERY_WORKSPACE_DIR`. The disposable SQLite session index,
   `pi-sessions-v2.sqlite`, is under XDG cache unless `REFAINERY_CACHE_DIR`
