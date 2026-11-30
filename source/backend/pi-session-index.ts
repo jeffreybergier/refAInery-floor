@@ -6,14 +6,17 @@ import { DatabaseSync } from "node:sqlite";
 import { managedEntryType, type ManagedSession } from "../pi-session-marker.ts";
 
 type Entry = Record<string, unknown>;
-interface Summary {
+export interface SessionSummary {
   key: string;
   sessionId: string;
   cwd: string;
   title: string;
   modified: number;
+  /** Opaque transcript identity. It changes whenever Pi persists anything to the file. */
+  revision: string;
   managed: ManagedSession | null;
 }
+
 interface Row { path: string; fingerprint: string; summary: string }
 const missing = (error: unknown) => ["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "");
 const object = (value: unknown): Entry | null => value && typeof value === "object" && !Array.isArray(value) ? value as Entry : null;
@@ -47,7 +50,7 @@ function headerEntry(value: Entry | null | undefined): (Entry & { id: string; cw
 }
 
 function summarize(header: NonNullable<ReturnType<typeof headerEntry>>, lines: Iterable<{ entry: Entry | null }>,
-  key: string, modified: number): Summary {
+  key: string, modified: number, revision: string): SessionSummary {
   let name = "", preview = "", managed: ManagedSession | null = null;
   for (const { entry } of lines) {
     if (entry?.type === "session_info") name = typeof entry.name === "string" ? entry.name.trim() : "";
@@ -67,13 +70,13 @@ function summarize(header: NonNullable<ReturnType<typeof headerEntry>>, lines: I
       }
     }
   }
-  return { key, sessionId: header.id, cwd: header.cwd, title: name || preview || "Untitled session", modified, managed };
+  return { key, sessionId: header.id, cwd: header.cwd, title: name || preview || "Untitled session", modified, revision, managed };
 }
 
 /** A read-only projection. Only list metadata lives in SQLite; entry bodies come from Pi. */
 export class PiSessionIndex {
   private db?: DatabaseSync;
-  private scanning?: Promise<Summary[]>;
+  private scanning?: Promise<SessionSummary[]>;
   private root: string;
   private cacheDirectory?: string;
   constructor(root: string, cacheDirectory?: string) { this.root = root; this.cacheDirectory = cacheDirectory; }
@@ -84,7 +87,7 @@ export class PiSessionIndex {
     let file = ":memory:";
     if (cache) {
       await mkdir(cache, { recursive: true, mode: 0o700 });
-      file = join(cache, "pi-sessions-v1.sqlite");
+      file = join(cache, "pi-sessions-v2.sqlite");
       await (await open(file, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600)).close();
     }
     const db = new DatabaseSync(file);
@@ -108,8 +111,27 @@ export class PiSessionIndex {
     } finally { await handle.close(); }
   }
 
-  list() {
+  list(): Promise<SessionSummary[]> {
     return this.scanning ??= this.refresh().finally(() => { this.scanning = undefined; });
+  }
+
+  private lookup(key: string) {
+    return this.db?.prepare("SELECT path, fingerprint FROM sessions WHERE key = ?").get(key) as
+      { path: string; fingerprint: string } | undefined;
+  }
+
+  /** Current transcript revision for one indexed session, or null when it is gone. */
+  async revision(key: string) {
+    if (!this.db) await this.list();
+    let row = this.lookup(key);
+    if (!row) { await this.list(); row = this.lookup(key); }
+    const target = row;
+    if (!target) return null;
+    // Passing the indexed fingerprint lets an unchanged transcript skip its content read.
+    const found = await realpath(this.root)
+      .then(root => keyFor(root, target.path) === key ? this.read(root, target.path, target.fingerprint) : null)
+      .catch(error => { if (!missing(error)) throw error; return null; });
+    return found?.current ?? null;
   }
 
   private async refresh() {
@@ -137,7 +159,7 @@ export class PiSessionIndex {
           const lines = records(found.content);
           const header = headerEntry(lines.next().value?.entry);
           if (header) {
-            const summary = summarize(header, lines, key, found.modified);
+            const summary = summarize(header, lines, key, found.modified, found.current);
             current.set(key, { path, fingerprint: found.current, summary: JSON.stringify(summary) });
           }
         }
@@ -151,15 +173,15 @@ export class PiSessionIndex {
       for (const [key, row] of current) if (row !== previous.get(key)) save.run(key, row.path, row.fingerprint, row.summary);
       db.exec("COMMIT");
     } catch (error) { db.exec("ROLLBACK"); throw error; }
-    return [...current.values()].map(row => JSON.parse(row.summary) as Summary)
+    return [...current.values()].map(row => JSON.parse(row.summary) as SessionSummary)
       .sort((a, b) => b.modified - a.modified || a.key.localeCompare(b.key));
   }
 
   async detail(key: string, tip: number | null, offset: number) {
     if (!this.db) await this.list();
-    const lookup = () => this.db!.prepare("SELECT path FROM sessions WHERE key = ?").get(key)?.path as string | undefined;
-    let path = lookup();
-    if (!path) { await this.list(); path = lookup(); }
+    let row = this.lookup(key);
+    if (!row) { await this.list(); row = this.lookup(key); }
+    const path = row?.path;
     if (!path || !/^(?:[^/]+\/)?[^/]+\.jsonl$/.test(path) || path.split("/").includes("..")) throw new PiSessionError(404, "Session not found.");
     const found = await realpath(this.root).then(root => keyFor(root, path) === key ? this.read(root, path) : null)
       .catch(error => { if (!missing(error)) throw error; return null; });
@@ -194,7 +216,7 @@ export class PiSessionIndex {
       branch.reverse();
     }
     const page = branch.slice(offset, offset + 50);
-    return { summary: summarize(header, entries, key, found.modified), header, unreadable,
+    return { summary: summarize(header, entries, key, found.modified, found.current), header, unreadable,
       tip: tips.length ? selected?.line ?? null : null, latest: tips.length ? latest?.line ?? null : null,
       tips: tips.map(({ line, entry }) => ({ line, id: entry.id, timestamp: entry.timestamp })),
       entries: page, nextOffset: offset + page.length < branch.length ? offset + page.length : null };

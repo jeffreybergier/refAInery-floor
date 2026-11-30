@@ -21,5 +21,5 @@ export async function piSessionsFixture(root) {
   // A native fork copies entries but gets its own session ID.
   await writeFile(desktop, jsonl({ ...header('desktop'), parentSession: managed }, marker,
     message('user', 'ask', 'mark', 'Desktop conversation')));
-  return { sessions, directory, managed, desktop, cache: join(root, 'cache') };
+  return { sessions, directory, managed, desktop, cache: join(root, 'cache'), state: join(root, 'state') };
 }

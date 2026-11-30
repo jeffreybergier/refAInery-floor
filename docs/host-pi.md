@@ -31,9 +31,13 @@ workspace; a parent resumes its original session when a child returns.
 - The durable queue and workflow receipts live in `coordinator.sqlite` under
   `${XDG_STATE_HOME:-$HOME/.local/state}/refainery` (override: `REFAINERY_STATE_DIR`).
   One coordinator may own this private directory at a time. Do not delete it
-  as a cache. `../workspace` still holds working files; override with
-  `REFAINERY_WORKSPACE_DIR`. The disposable SQLite session index is under XDG
-  cache unless `REFAINERY_CACHE_DIR` overrides it. The CLI control socket is
+  as a cache. `session-read-state.sqlite` in the same directory is also durable
+  user data: per-session read receipts (timestamp plus opaque transcript revision)
+  that drive the unread badges, so clearing it marks every session unread again.
+  `../workspace` still holds working files; override with
+  `REFAINERY_WORKSPACE_DIR`. The disposable SQLite session index,
+  `pi-sessions-v2.sqlite`, is under XDG cache unless `REFAINERY_CACHE_DIR`
+  overrides it; deleting it only forces a rescan. The CLI control socket is
   private under `$XDG_RUNTIME_DIR/refainery-native/` (XDG state fallback).
 
 ## Start and submit

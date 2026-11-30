@@ -9,7 +9,8 @@ import { loadAgentConfiguration, selectableRootCatalog } from "./backend/agent-c
 import { configRoot } from "./environment.ts";
 import { AssetResponses, sendBytes } from "./assets.ts";
 import { priorities, type Priority } from "./backend/scheduler.ts";
-import { PiSessionError, PiSessionIndex } from "./backend/pi-session-index.ts";
+import { PiSessionError, PiSessionIndex, type SessionSummary } from "./backend/pi-session-index.ts";
+import { SessionReadState, type SessionRead } from "./backend/session-read-state.ts";
 
 const assets = new Map([
   ["/", ["./public/sessions.html", "text/html; charset=utf-8"]],
@@ -22,6 +23,14 @@ const assets = new Map([
   ["/assets/bootstrap.min.css", ["../node_modules/bootstrap/dist/css/bootstrap.min.css", "text/css; charset=utf-8"]],
 ]);
 
+/** The transcript revision stays server-side; readers only get the derived state. */
+type SessionView = Omit<SessionSummary, "revision"> & { readAt: number | null; unread: boolean };
+
+function withReadState({ revision, ...session }: SessionSummary, receipt?: SessionRead) {
+  return { ...session, readAt: receipt?.readAt ?? null,
+    unread: receipt === undefined || receipt.revision !== revision } satisfies SessionView;
+}
+
 function requestSummary(item: QueueItem) {
   const { id, prompt, rootAgent, priority } = item.request;
   return { id, title: prompt.trim().replace(/\s+/g, " ").slice(0, 180), rootAgent, priority,
@@ -29,9 +38,11 @@ function requestSummary(item: QueueItem) {
 }
 
 export function createAppServer(dispatch?: WebDispatch, configurationRoot = configRoot,
-  cacheDirectory?: string, piSessionsDirectory?: string) {
+  cacheDirectory?: string, piSessionsDirectory?: string, readStateDirectory?: string) {
   const network = process.env.REFAINERY_BIND === "0.0.0.0";
   const piSessions = piSessionsDirectory ? new PiSessionIndex(piSessionsDirectory, cacheDirectory) : undefined;
+  // Read receipts are user data, so they live outside the disposable session index cache.
+  const reads = piSessions ? new SessionReadState(readStateDirectory) : undefined;
   const machine = hostname().toLowerCase();
   const hostnames = new Set(["localhost", machine, `${machine.split(".")[0]}.local`,
     ...(process.env.REFAINERY_NETWORK_HOSTNAMES ?? "").toLowerCase().split(",").map(name => name.trim()).filter(Boolean)]);
@@ -104,6 +115,26 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
       }
       return;
     }
+    const readReceipt = /^\/api\/pi-sessions\/(?:([a-f0-9]{64})\/read|read)$/.exec(pathname);
+    if (readReceipt && request.method === "POST") {
+      if (!piSessions || !reads) { sendJSON(503, { error: "Pi sessions are unavailable." }); return; }
+      if (!(network ? acceptedHost : name === "127.0.0.1" || name === "localhost") ||
+          (fetchSite && fetchSite !== "same-origin") || (origin && origin !== `http://${host}`)) {
+        sendJSON(403, { error: "Same-origin request required." }); return;
+      }
+      try {
+        if (readReceipt[1]) {
+          const revision = await piSessions.revision(readReceipt[1]);
+          if (revision === null) { sendJSON(404, { error: "Session not found." }); return; }
+          sendJSON(200, { marked: 1, ...(await reads.record(readReceipt[1], revision)) });
+        } else {
+          const sessions = await piSessions.list();
+          for (const session of sessions) await reads.record(session.key, session.revision);
+          sendJSON(200, { marked: sessions.length });
+        }
+      } catch { sendJSON(503, { error: "Read state could not be saved." }); }
+      return;
+    }
     if (request.method !== "GET" && request.method !== "HEAD") {
       response.writeHead(405, { Allow: "GET, HEAD", "Content-Type": "text/plain; charset=utf-8" });
       response.end("Method not allowed\n"); return;
@@ -117,14 +148,19 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
     if (piSessionAPI && piSessions) {
       try {
         const params = new URL(request.url!, "http://localhost").searchParams;
-        if (pathname === "/api/pi-sessions" && !params.size) sendJSON(200, { sessions: await piSessions.list() });
-        else {
+        if (pathname === "/api/pi-sessions" && !params.size) {
+          const sessions = await piSessions.list();
+          const receipts = await reads!.all();
+          await reads!.prune(new Set(sessions.map(session => session.key)));
+          sendJSON(200, { sessions: sessions.map(session => withReadState(session, receipts.get(session.key))) });
+        } else {
           const key = /^\/api\/pi-sessions\/([a-f0-9]{64})$/.exec(pathname)?.[1];
           if (!key) throw new PiSessionError(404, "Session not found.");
           const offset = params.get("offset") ?? "0", tip = params.get("tip");
           if ([...params.keys()].some(p => !["offset", "tip"].includes(p) || params.getAll(p).length !== 1) ||
               !/^\d{1,9}$/.test(offset) || (tip !== null && !/^[1-9]\d{0,8}$/.test(tip))) throw new PiSessionError(400, "Invalid session page.");
-          sendJSON(200, await piSessions.detail(key, tip === null ? null : Number(tip), Number(offset)));
+          const detail = await piSessions.detail(key, tip === null ? null : Number(tip), Number(offset));
+          sendJSON(200, { ...detail, summary: withReadState(detail.summary, (await reads!.all()).get(key)) });
         }
       } catch (error) {
         sendJSON(error instanceof PiSessionError ? error.status : 503,
@@ -165,6 +201,9 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
       response.end(request.method === "HEAD" ? undefined : "Page unavailable\n");
     }
   });
-  server.on("close", () => { void piSessions?.close().catch(() => {}); });
+  server.on("close", () => {
+    void piSessions?.close().catch(() => {});
+    void reads?.close().catch(() => {});
+  });
   return server;
 }

@@ -23,12 +23,18 @@ goals are not Pi sessions. Work claimed before an interruption is not replayed.
 The session browser reads `~/.pi/agent/sessions` without changing it. It honors
 `PI_CODING_AGENT_DIR` or `PI_CODING_AGENT_SESSION_DIR`; it does not discover
 per-project or one-off Pi session locations. The home page lists session titles,
-working directories, and last-modified times. Open a row for a bookmarkable
-session page with saved branches and the native JSON for every entry.
+working directories, last-modified times, and whether Pi saved anything since you
+last opened them. Open a row for a bookmarkable session page with saved branches
+and the native JSON for every entry; opening a session, or **Mark read** on its
+row, records that you have caught up. **Mark all read** and an **Unread only**
+filter help you clear the list.
 **Managed** marks sessions created by refAInery, not their current job status. Old
 sessions are not rewritten or backfilled. Only list metadata is cached in
-`pi-sessions-v1.sqlite` under the refAInery cache directory; it can be deleted
-while the service is stopped. The legacy `../storage` Git repository is an
+`pi-sessions-v2.sqlite` under the refAInery cache directory; it can be deleted
+while the service is stopped. Read receipts are your data, not cache: they live in
+`session-read-state.sqlite` under `${XDG_STATE_HOME:-$HOME/.local/state}/refainery`
+(override: `REFAINERY_STATE_DIR`) and hold only a timestamp and an opaque transcript
+revision per session. Deleting them marks every session unread again. The legacy `../storage` Git repository is an
 offline archive; the app does not read, modify, or migrate it.
 
 **Trust boundary:** The default bind is loopback. The UI and session data are

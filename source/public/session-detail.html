@@ -25,7 +25,10 @@
       <a class="d-inline-block mb-3" href="/">← All sessions</a>
       <div class="d-flex flex-wrap align-items-start justify-content-between gap-3 mb-3">
         <h1 id="session-title" class="display-6 fw-semibold mb-0">Session history</h1>
-        <button id="detail-refresh" class="btn btn-outline-secondary" type="button">Refresh</button>
+        <div class="d-flex gap-2">
+          <button id="detail-mark-read" class="btn btn-outline-secondary" type="button" hidden>Mark as read</button>
+          <button id="detail-refresh" class="btn btn-outline-secondary" type="button">Refresh</button>
+        </div>
       </div>
       <div id="session-header" class="mb-3"></div>
       <div id="branch-control" class="mb-3" hidden>

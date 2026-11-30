@@ -105,6 +105,11 @@ test("unknown paths and traversal cannot expose application files", async () => 
   }
 });
 
+test("read receipts need a session index", async () => {
+  const response = await fetch(`${origin}/api/pi-sessions/read`, { method: "POST" });
+  assert.equal(response.status, 503);
+});
+
 test("unsupported methods are rejected", async () => {
   const response = await fetch(origin, { method: "POST", body: "hello" });
   assert.equal(response.status, 405);

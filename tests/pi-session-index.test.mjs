@@ -53,8 +53,9 @@ test('indexes native sessions, pins branch snapshots, and keeps unknown records 
   assert.equal((await index.detail(managed.key, null, 0)).unreadable, 1);
   assert.deepEqual((await index.detail(managed.key, latest.tip, 0)).entries, latest.entries);
   await index.close();
-  assert.equal((await stat(join(f.cache, 'pi-sessions-v1.sqlite'))).mode & 0o777, 0o600);
-  await rm(join(f.cache, 'pi-sessions-v1.sqlite'));
+  assert.equal((await stat(join(f.cache, 'pi-sessions-v2.sqlite'))).mode & 0o777, 0o600);
+  assert.match(byId(sessions, 'managed').revision, /:/);
+  await rm(join(f.cache, 'pi-sessions-v2.sqlite'));
   assert.equal(byId(await index.list(), 'managed').title, 'Renamed session');
 });
 

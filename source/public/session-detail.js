@@ -1,6 +1,6 @@
 const title = byId('session-title'), status = byId('session-status'), header = byId('session-header');
 const entries = byId('session-entries'), branch = byId('branch-tip'), more = byId('session-more');
-const branchControl = byId('branch-control');
+const branchControl = byId('branch-control'), markReadButton = byId('detail-mark-read');
 const key = location.pathname.split('/').pop();
 let request, pageState;
 
@@ -39,13 +39,23 @@ function entryView({ line, entry }) {
   return item;
 }
 
+function markThisRead() {
+  header.querySelector('.session-unread')?.remove();
+  markReadButton.hidden = true;
+  return markSessionRead(key).catch(error => { status.textContent = error.message; });
+}
+
 function renderHeader(data) {
   const { summary } = data;
   title.textContent = summary.title;
   document.title = `${summary.title} · refAInery`;
   const metadata = element('div', null, 'd-flex flex-wrap align-items-center gap-2 mb-2');
-  metadata.append(sessionBadge(summary.managed), element('small', 'Modified', 'text-body-secondary'), modifiedTime(summary.modified));
+  if (summary.unread) metadata.append(unreadBadge());
+  metadata.append(sessionBadge(summary.managed), element('small', 'Modified', 'text-body-secondary'),
+    modifiedTime(summary.modified),
+    element('small', summary.readAt ? `Last read ${displayDate(summary.readAt)}` : 'Never read', 'text-body-secondary'));
   header.replaceChildren(metadata, element('p', summary.cwd, 'text-body-secondary mb-2'), rawJSON('Session header', data.header));
+  markReadButton.hidden = !summary.unread;
   branch.replaceChildren(...data.tips.map(item => {
     const option = element('option', [item.line === data.latest ? 'Last persisted' : 'Branch', item.id || `line ${item.line}`,
       displayDate(item.timestamp)].filter(Boolean).join(' · '));
@@ -62,10 +72,8 @@ async function show(tip = null, offset = 0) {
   more.hidden = true;
   if (!offset) {
     entries.replaceChildren();
-    if (tip === null) {
-      header.replaceChildren();
-      branchControl.hidden = true;
-    }
+    header.replaceChildren();
+    branchControl.hidden = true;
   }
   status.textContent = offset ? 'Loading more entries…' : 'Loading session…';
   try {
@@ -73,7 +81,10 @@ async function show(tip = null, offset = 0) {
     if (tip !== null) params.set('tip', tip);
     const data = await read(`/api/pi-sessions/${key}?${params}`, pending.signal);
     if (pending.signal.aborted) return;
-    if (!offset) renderHeader(data);
+    if (!offset) {
+      renderHeader(data);
+      if (data.summary.unread) void markThisRead();
+    }
     entries.append(...data.entries.map(entryView));
     pageState = data;
     more.hidden = data.nextOffset === null;
@@ -87,6 +98,7 @@ async function show(tip = null, offset = 0) {
   }
 }
 
+markReadButton.addEventListener('click', () => void markThisRead());
 byId('detail-refresh').addEventListener('click', () => show());
 branch.addEventListener('change', () => show(Number(branch.value)));
 more.addEventListener('click', () => show(pageState.tip, pageState.nextOffset));

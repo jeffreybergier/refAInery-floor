@@ -25,7 +25,8 @@
     </header>
     <main id="main" class="container-xl py-4">
       <h1 class="display-6 fw-semibold">Pi sessions</h1>
-      <p class="text-body-secondary mb-4">Browse saved Pi conversations. Managed sessions were created by refAInery.</p>
+      <p class="text-body-secondary mb-4">Browse saved Pi conversations. <strong>Unread</strong> marks sessions with
+        entries saved since you last opened them; <strong>Managed</strong> marks sessions created by refAInery.</p>
       <p id="goal-notice" role="status" class="text-body-secondary" hidden></p>
       <section id="active-goals" class="mb-3" aria-labelledby="active-goals-title" hidden>
         <h2 id="active-goals-title" class="h5">Active Goals</h2>
@@ -37,6 +38,8 @@
           <label class="visually-hidden" for="session-search">Filter by title or working directory</label>
           <input id="session-search" class="form-control" type="search" placeholder="Filter by title or directory">
           <label class="form-check mb-0"><input id="managed-only" class="form-check-input" type="checkbox"> Managed only</label>
+          <label class="form-check mb-0"><input id="unread-only" class="form-check-input" type="checkbox"> Unread only</label>
+          <button id="mark-all-read" class="btn btn-outline-secondary" type="button" hidden>Mark all read</button>
           <button id="session-refresh" class="btn btn-outline-secondary" type="button">Refresh</button>
         </div>
         <p id="list-status" class="text-body-secondary small mb-2" role="status">Loading sessions…</p>
