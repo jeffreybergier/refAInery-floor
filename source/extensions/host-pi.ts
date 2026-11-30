@@ -8,6 +8,7 @@ import { ToolOnlyRounds, toolOnlyRoundInterval } from "../backend/tool-only-roun
 import type { AgentConfiguration, AgentDefinition } from "../backend/agent-config.ts";
 import type { createSkillsExtension } from "./skills.ts";
 import type { createWorkflowExtension } from "./workflow.ts";
+import { managedEntryType, type ManagedSession } from "../pi-session-marker.ts";
 
 export interface HostWorkerOptions {
   socket: string;
@@ -18,6 +19,7 @@ export interface HostWorkerOptions {
   guidance: AgentConfiguration["guidance"];
   tools: Record<string, { executable: string; description: string }>;
   home: string;
+  provenance: ManagedSession;
 }
 interface HostNotice { customType: string; content: string; display: true; details?: unknown }
 
@@ -87,9 +89,15 @@ export default async function hostPi(pi: PiExtension) {
       },
     });
   }
+  let marked = false;
   pi.on("session_start", async (_event, ctx) => {
+    const sessionId = ctx.sessionManager.getSessionId();
     pi.setActiveTools(agent.availableTools);
-    await workerRequest(socket, { type: "ready", sessionId: ctx.sessionManager.getSessionId(), activeTools: pi.getActiveTools() });
+    if (!marked && sessionId === options.provenance.sessionId) {
+      pi.appendEntry(managedEntryType, options.provenance);
+      marked = true;
+    }
+    await workerRequest(socket, { type: "ready", sessionId, activeTools: pi.getActiveTools() });
   });
   pi.on("before_agent_start", async (_event, ctx) => {
     terminal = false;

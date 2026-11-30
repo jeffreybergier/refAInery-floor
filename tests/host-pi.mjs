@@ -147,6 +147,7 @@ test('host process delegates, reacts, saves native sessions, and allows interact
   const f = await fixture(t, (call, n) => {
     assert.equal(call.auth, 'Bearer ' + f.fixtureKey);
     const text = JSON.stringify(call.body.messages);
+    assert.doesNotMatch(text, /refainery\.session/);
     if (n === 1) {
       assert.deepEqual(toolNames(call), ['bash', 'get_goal', 'spawn_agent', 'update_goal']);
       assert.match(text, /Act as the parent fixture/);
@@ -200,6 +201,14 @@ test('host process delegates, reacts, saves native sessions, and allows interact
   const parent = await readFile(join(saved, 'sessions', parentPath), 'utf8');
   const child = await readFile(join(saved, 'sessions', childPath), 'utf8');
   assert.match(parent, /Root finished/); assert.match(child, /Exact child report/);
+  for (const [index, transcript] of [parent, child].entries()) {
+    const [header, ...entries] = transcript.trimEnd().split('\n').map(line => JSON.parse(line));
+    const markers = entries.filter(entry => entry.type === 'custom' && entry.customType === 'refainery.session');
+    assert.deepEqual(markers.map(marker => marker.data), [
+      { v: 1, sessionId: header.id, runId: ended.runId, agentId: `agent-00${index + 1}` },
+    ]);
+  }
+  assert.equal((await fetch(f.url + '/api/pi-sessions')).status, 404);
   assert.doesNotMatch(parent + child + JSON.stringify(timeline), new RegExp(f.fixtureKey));
   assert.doesNotMatch(await readFile(join(saved, 'config/frozen.json'), 'utf8'), new RegExp(f.fixtureURL));
   const head = JSON.parse(parent.split('\n', 1)[0]);
@@ -239,6 +248,9 @@ test('host cancellation frees capacity and restart does not replay interrupted w
   assert.equal(f.calls.length, 2);
   await f.stop(); await f.start();
   assert.equal((await (await fetch(f.url + '/api/status')).json()).access, 'local');
+  const sessions = (await (await fetch(f.url + '/api/pi-sessions')).json()).sessions;
+  assert.equal(sessions.length, 2);
+  assert.ok(sessions.every(session => session.managed?.sessionId === session.sessionId));
   await assert.rejects(fetch(f.networkUrl + '/api/status'));
   assert.equal((await f.item(first.requestId)).status, 'interrupted');
   assert.equal(f.calls.length, 2);

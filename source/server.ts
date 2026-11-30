@@ -13,10 +13,14 @@ import { parseTimelineQuery, TimelineQueryError } from "./backend/timeline-index
 import { AssetResponses, sendBytes } from "./assets.ts";
 import { readQueue } from "./backend/request-queue.ts";
 import { priorities, type Priority } from "./backend/scheduler.ts";
+import { PiSessionError, PiSessionIndex } from "./backend/pi-session-index.ts";
 
 // Explicit routes keep source, configuration, and credentials out of the web root.
 const assets = new Map([
   ["/", ["./public/index.html", "text/html; charset=utf-8"]],
+  ["/sessions", ["./public/sessions.html", "text/html; charset=utf-8"]],
+  ["/assets/sessions.js", ["./public/sessions.js", "text/javascript; charset=utf-8"]],
+  ["/assets/sessions.css", ["./public/sessions.css", "text/css; charset=utf-8"]],
   ["/assets/launch.js", ["./public/launch.js", "text/javascript; charset=utf-8"]],
   ["/assets/job.js", ["./public/job.js", "text/javascript; charset=utf-8"]],
   ["/assets/json-preview.js", ["./public/json-preview.js", "text/javascript; charset=utf-8"]],
@@ -32,8 +36,9 @@ async function rootAgentCatalog(root: string) {
 }
 
 export function createAppServer(store?: Store, dispatch?: WebDispatch,
-  configurationRoot = configRoot, cacheDirectory?: string) {
+  configurationRoot = configRoot, cacheDirectory?: string, piSessionsDirectory?: string) {
   const network = process.env.REFAINERY_BIND === "0.0.0.0";
+  const piSessions = !network && piSessionsDirectory ? new PiSessionIndex(piSessionsDirectory, cacheDirectory) : undefined;
   const machine = hostname().toLowerCase();
   const hostnames = new Set([machine, `${machine.split(".")[0]}.local`,
     ...(process.env.REFAINERY_NETWORK_HOSTNAMES ?? "").toLowerCase().split(",").map(name => name.trim()).filter(Boolean)]);
@@ -55,6 +60,16 @@ export function createAppServer(store?: Store, dispatch?: WebDispatch,
     const host = request.headers.host ?? "";
     const name = /^([\w.-]+)(?::\d+)?$/.exec(host)?.[1].toLowerCase() ?? "";
     const localName = name === "127.0.0.1" || name === "localhost";
+    const fetchSite = request.headers["sec-fetch-site"];
+    const localSessions = piSessions && localName && request.socket.localAddress === "127.0.0.1" &&
+      request.socket.remoteAddress === "127.0.0.1" && (!fetchSite || fetchSite === "none" || fetchSite === "same-origin") &&
+      (!request.headers.origin || request.headers.origin === `http://${host}`) &&
+      !request.headers.forwarded && !request.headers["x-forwarded-for"] && !request.headers["x-forwarded-host"];
+    const piSessionAPI = pathname === "/api/pi-sessions" || pathname.startsWith("/api/pi-sessions/");
+    if (piSessionAPI || pathname === "/sessions") {
+      response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+      if (!localSessions) { sendJSON(404, { error: "Not found." }); return; }
+    }
     const cancellation = /^\/api\/requests\/(request-[A-Za-z0-9-]+)\/cancel$/.exec(pathname);
     if ((pathname === "/api/requests" || cancellation) && request.method === "POST") {
       // Keep cross-site requests and arbitrary DNS Host headers out.
@@ -123,6 +138,26 @@ export function createAppServer(store?: Store, dispatch?: WebDispatch,
       return;
     }
 
+    if (piSessionAPI && piSessions) {
+      try {
+        const params = new URL(request.url!, "http://localhost").searchParams;
+        if (pathname === "/api/pi-sessions" && !params.size) sendJSON(200, { sessions: await piSessions.list() });
+        else {
+          const key = /^\/api\/pi-sessions\/([a-f0-9]{64})$/.exec(pathname)?.[1];
+          if (!key) throw new PiSessionError(404, "Session not found.");
+          const offset = params.get("offset") ?? "0", tip = params.get("tip");
+          if ([...params.keys()].some(p => !["offset", "tip"].includes(p) || params.getAll(p).length !== 1) ||
+              !/^\d{1,9}$/.test(offset) || (tip !== null && !/^[1-9]\d{0,8}$/.test(tip))) {
+            throw new PiSessionError(400, "Invalid session page.");
+          }
+          sendJSON(200, await piSessions.detail(key, tip === null ? null : Number(tip), Number(offset)));
+        }
+      } catch (error) {
+        sendJSON(error instanceof PiSessionError ? error.status : 503,
+          { error: error instanceof PiSessionError ? error.message : "Pi sessions are unavailable." });
+      }
+      return;
+    }
     if (pathname === "/api/status") {
       sendJSON(200, { access: network ? "network" : "local", enabled: !!dispatch?.enabled(),
         busy: dispatch?.busy() ?? false, halted: dispatch?.snapshot?.().halted ?? false });
@@ -242,7 +277,10 @@ export function createAppServer(store?: Store, dispatch?: WebDispatch,
     try {
       if (pathname.startsWith("/assets/")) await assetResponses.send(pathname, request, response);
       else {
-        const content = await assetResponses.html(await readFile(new URL(asset[0], import.meta.url)));
+        let html = await readFile(new URL(asset[0], import.meta.url));
+        if (pathname === "/" && localSessions) html = Buffer.from(html.toString().replace("<!-- Pi sessions -->",
+          '<a href="/sessions" class="btn btn-outline-secondary">Pi sessions</a>'));
+        const content = await assetResponses.html(html);
         await sendBytes(request, response, 200, content, asset[1]);
       }
     } catch {
@@ -251,6 +289,9 @@ export function createAppServer(store?: Store, dispatch?: WebDispatch,
       response.end(request.method === "HEAD" ? undefined : "Page unavailable\n");
     }
   });
-  server.on("close", () => { void viewer?.close().catch(() => {}); });
+  server.on("close", () => {
+    void viewer?.close().catch(() => {});
+    void piSessions?.close().catch(() => {});
+  });
   return server;
 }

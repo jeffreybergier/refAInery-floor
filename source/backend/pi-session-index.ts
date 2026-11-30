@@ -1,0 +1,202 @@
+import { createHash } from "node:crypto";
+import { constants } from "node:fs";
+import { mkdir, open, readdir, realpath } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { managedEntryType, type ManagedSession } from "../pi-session-marker.ts";
+
+type Entry = Record<string, unknown>;
+interface Summary {
+  key: string;
+  sessionId: string;
+  cwd: string;
+  title: string;
+  modified: number;
+  managed: ManagedSession | null;
+}
+interface Row { path: string; fingerprint: string; summary: string }
+const missing = (error: unknown) => ["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "");
+const object = (value: unknown): Entry | null => value && typeof value === "object" && !Array.isArray(value) ? value as Entry : null;
+const keyFor = (root: string, path: string) => createHash("sha256").update(join(root, path)).digest("hex");
+
+export class PiSessionError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) { super(message); this.status = status; }
+}
+
+/** Pi writes JSONL; never treat an in-flight tail as a persisted record. */
+function* records(content: string) {
+  let start = 0, line = 0;
+  while (start < content.length) {
+    const end = content.indexOf("\n", start);
+    if (end < 0) break;
+    const raw = content.slice(start, end);
+    start = end + 1;
+    line++;
+    if (!raw.trim()) continue;
+    let entry: Entry | null = null;
+    try { entry = object(JSON.parse(raw)); } catch { /* Record the damaged line for the viewer. */ }
+    yield { line, entry };
+  }
+}
+
+function headerEntry(value: Entry | null | undefined): (Entry & { id: string; cwd: string }) | undefined {
+  if (value?.type === "session" && typeof value.id === "string" && typeof value.cwd === "string") {
+    return value as Entry & { id: string; cwd: string };
+  }
+}
+
+function summarize(content: string, key: string, modified: number): Summary | null {
+  const lines = records(content);
+  const header = headerEntry(lines.next().value?.entry);
+  if (!header) return null;
+  let name = "", preview = "", managed: ManagedSession | null = null;
+  for (const { entry } of lines) {
+    if (entry?.type === "session_info") name = typeof entry.name === "string" ? entry.name.trim() : "";
+    if (!preview && entry?.type === "message") {
+      const message = object(entry.message);
+      if (message?.role === "user") {
+        const text = typeof message.content === "string" ? message.content : Array.isArray(message.content)
+          ? message.content.flatMap(block => block?.type === "text" && typeof block.text === "string" ? [block.text] : []).join(" ") : "";
+        preview = text.trim().replace(/\s+/g, " ").slice(0, 180);
+      }
+    }
+    if (!managed && entry?.type === "custom" && entry.customType === managedEntryType) {
+      const data = object(entry.data);
+      if (data?.v === 1 && data.sessionId === header.id && typeof data.runId === "string" && typeof data.agentId === "string") {
+        managed = { v: 1, sessionId: header.id, runId: data.runId, agentId: data.agentId };
+      }
+    }
+  }
+  return { key, sessionId: header.id, cwd: header.cwd, title: name || preview || "Untitled session", modified, managed };
+}
+
+/** A read-only projection. Only list metadata lives in SQLite; entry bodies come from Pi. */
+export class PiSessionIndex {
+  private db?: DatabaseSync;
+  private scanning?: Promise<Summary[]>;
+  private root: string;
+  private cacheDirectory?: string;
+  constructor(root: string, cacheDirectory?: string) { this.root = root; this.cacheDirectory = cacheDirectory; }
+
+  private async initialize() {
+    if (this.db) return this.db;
+    const cache = this.cacheDirectory;
+    let file = ":memory:";
+    if (cache) {
+      await mkdir(cache, { recursive: true, mode: 0o700 });
+      file = join(cache, "pi-sessions-v1.sqlite");
+      await (await open(file, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600)).close();
+    }
+    const db = new DatabaseSync(file);
+    try {
+      db.exec("CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, path TEXT NOT NULL, fingerprint TEXT NOT NULL, summary TEXT NOT NULL)");
+      return this.db = db;
+    } catch (error) { db.close(); throw error; }
+  }
+
+  private async read(root: string, path: string, fingerprint?: string) {
+    const file = join(root, path);
+    // Pi can also store files directly in a custom session root. Do not follow a
+    // substituted project directory or a symlink in place of a session file.
+    if ((await realpath(dirname(file))) !== dirname(file)) return null;
+    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = await handle.stat({ bigint: true });
+      if (!stat.isFile()) return null;
+      const current = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+      return { current, modified: Number(stat.mtimeMs), content: current === fingerprint ? null : await handle.readFile("utf8") };
+    } finally { await handle.close(); }
+  }
+
+  list() {
+    return this.scanning ??= this.refresh().finally(() => { this.scanning = undefined; });
+  }
+
+  private async refresh() {
+    const db = await this.initialize();
+    const previous = new Map((db.prepare("SELECT key, path, fingerprint, summary FROM sessions").all() as unknown as (Row & { key: string })[])
+      .map(row => [row.key, row]));
+    const current = new Map<string, Row>();
+    const root = await realpath(this.root).catch(error => { if (!missing(error)) throw error; return null; });
+    if (root) {
+      const entries = await readdir(root, { withFileTypes: true });
+      const paths = entries.filter(entry => entry.isFile() && entry.name.endsWith(".jsonl")).map(entry => entry.name);
+      for (const dir of entries) {
+        if (!dir.isDirectory()) continue;
+        const files = await readdir(join(root, dir.name), { withFileTypes: true }).catch(error => { if (!missing(error)) throw error; return []; });
+        paths.push(...files.filter(file => file.isFile() && file.name.endsWith(".jsonl")).map(file => join(dir.name, file.name)));
+      }
+      for (const path of paths) {
+        const key = keyFor(root, path);
+        const old = previous.get(key);
+        const found = await this.read(root, path, old?.fingerprint).catch(error => { if (!missing(error)) throw error; return null; });
+        if (!found) continue;
+        if (found.content === null) {
+          if (old) current.set(key, old);
+        } else {
+          const summary = summarize(found.content, key, found.modified);
+          if (summary) current.set(key, { path, fingerprint: found.current, summary: JSON.stringify(summary) });
+        }
+      }
+    }
+    const remove = db.prepare("DELETE FROM sessions WHERE key = ?");
+    const save = db.prepare("INSERT OR REPLACE INTO sessions VALUES (?, ?, ?, ?)");
+    db.exec("BEGIN");
+    try {
+      for (const key of previous.keys()) if (!current.has(key)) remove.run(key);
+      for (const [key, row] of current) if (row !== previous.get(key)) save.run(key, row.path, row.fingerprint, row.summary);
+      db.exec("COMMIT");
+    } catch (error) { db.exec("ROLLBACK"); throw error; }
+    return [...current.values()].map(row => JSON.parse(row.summary) as Summary)
+      .sort((a, b) => b.modified - a.modified || a.key.localeCompare(b.key));
+  }
+
+  async detail(key: string, tip: number | null, offset: number) {
+    if (!this.db) await this.list();
+    const lookup = () => this.db!.prepare("SELECT path FROM sessions WHERE key = ?").get(key)?.path as string | undefined;
+    let path = lookup();
+    if (!path) { await this.list(); path = lookup(); }
+    if (!path || !/^(?:[^/]+\/)?[^/]+\.jsonl$/.test(path) || path.split("/").includes("..")) throw new PiSessionError(404, "Session not found.");
+    const found = await realpath(this.root).then(root => keyFor(root, path) === key ? this.read(root, path) : null)
+      .catch(error => { if (!missing(error)) throw error; return null; });
+    if (!found?.content) throw new PiSessionError(404, "Session not found.");
+    const lines = records(found.content);
+    const header = headerEntry(lines.next().value?.entry);
+    if (!header) throw new PiSessionError(404, "Session not found.");
+    const entries: { line: number; entry: Entry }[] = [];
+    let unreadable = 0;
+    for (const { line, entry } of lines) {
+      if (entry) entries.push({ line, entry });
+      else unreadable++;
+    }
+    const byId = new Map(entries.flatMap(record => typeof record.entry.id === "string" ? [[record.entry.id, record] as const] : []));
+    const parents = new Set(entries.map(({ entry }) => entry.parentId));
+    const latest = entries.at(-1);
+    const tips = byId.size ? entries.filter(record => record === latest || (typeof record.entry.id === "string" && !parents.has(record.entry.id))) : [];
+    // A pinned tip can become an interior node when a live session appends.
+    const selected = tip === null ? latest : entries.find(record => record.line === tip);
+    if (tip !== null && (!selected || !byId.size)) throw new PiSessionError(400, "Unknown branch tip.");
+    if (selected && tips.length && !tips.includes(selected)) tips.push(selected);
+    // Legacy linear sessions are readable without migrating or rewriting them.
+    let branch = entries;
+    if (byId.size) {
+      const visited = new Set<number>();
+      branch = [];
+      for (let record = selected; record && !visited.has(record.line);) {
+        visited.add(record.line);
+        branch.push(record);
+        record = typeof record.entry.parentId === "string" ? byId.get(record.entry.parentId) : undefined;
+      }
+      branch.reverse();
+    }
+    const page = branch.slice(offset, offset + 50);
+    return { header, unreadable, tip: tips.length ? selected?.line ?? null : null, latest: tips.length ? latest?.line ?? null : null,
+      tips: tips.map(({ line, entry }) => ({ line, id: entry.id, timestamp: entry.timestamp })),
+      entries: page, nextOffset: offset + page.length < branch.length ? offset + page.length : null };
+  }
+
+  async close() {
+    try { await this.scanning; } finally { this.db?.close(); this.db = undefined; }
+  }
+}

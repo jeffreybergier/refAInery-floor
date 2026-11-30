@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { RequestDispatcher, listenForControl } from "./backend/web-dispatch.ts";
 import { createAppServer } from "./server.ts";
 import { Store } from "./backend/storage.ts";
-import { cacheRoot, configRoot, storageRoot } from "./environment.ts";
+import { cacheRoot, configRoot, piSessionsRoot, storageRoot } from "./environment.ts";
 
 async function main() {
   const host = process.env.REFAINERY_BIND ?? "127.0.0.1";
@@ -11,7 +11,7 @@ async function main() {
     throw new Error("refAInery requires a bind of 127.0.0.1 or 0.0.0.0 and a valid port");
   }
   const dispatcher = new RequestDispatcher();
-  const server = createAppServer(new Store(storageRoot), dispatcher, configRoot, cacheRoot);
+  const server = createAppServer(new Store(storageRoot), dispatcher, configRoot, cacheRoot, piSessionsRoot);
   let control: Awaited<ReturnType<typeof listenForControl>> | undefined;
   const stop = () => {
     control?.close(); server.close();

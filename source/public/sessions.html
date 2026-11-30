@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en" data-bs-theme="dark">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <title>Pi sessions · refAInery</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="/assets/bootstrap.min.css">
+    <link rel="stylesheet" href="/assets/refainery.css">
+    <link rel="stylesheet" href="/assets/sessions.css">
+    <script src="/assets/sessions.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to Content</a>
+    <header class="site-header">
+      <div class="navbar container-xl py-3">
+        <a class="navbar-brand d-flex align-items-center gap-3" href="/" aria-label="refAInery Home">
+          <span class="brand-mark" aria-hidden="true">r/</span><span class="wordmark">ref<span>AI</span>nery</span>
+        </a>
+        <a class="btn btn-outline-secondary" href="/">Goals</a>
+      </div>
+    </header>
+    <main id="main" class="container-xl py-4">
+      <h1 class="h3">Pi sessions</h1>
+      <p class="text-body-secondary">Read-only history from Pi. Managed sessions were created by refAInery.</p>
+      <div class="row g-4">
+        <section class="col-lg-4" aria-label="Session list">
+          <label class="visually-hidden" for="session-search">Filter by title or working directory</label>
+          <input id="session-search" class="form-control mb-2" type="search" placeholder="Filter by title or directory">
+          <div class="d-flex gap-2 align-items-center justify-content-between mb-2">
+            <label class="form-check"><input id="managed-only" class="form-check-input" type="checkbox"> Managed only</label>
+            <button id="session-refresh" class="btn btn-outline-secondary btn-sm" type="button">Refresh</button>
+          </div>
+          <p id="list-status" class="text-body-secondary small mb-2" role="status">Loading sessions…</p>
+          <div id="sessions" class="list-group"></div>
+        </section>
+        <section class="col-lg-8 session-detail" aria-labelledby="session-title">
+          <h2 id="session-title" class="h4">Session history</h2>
+          <p id="session-status" class="text-body-secondary" role="status">Select a session to read its history.</p>
+          <div id="branch-control" class="mb-3" hidden>
+            <label class="form-label" for="branch-tip">Branch</label>
+            <select id="branch-tip" class="form-select"></select>
+          </div>
+          <div id="session-header" class="mb-3"></div>
+          <div id="session-entries"></div>
+          <button id="session-more" class="btn btn-outline-secondary" type="button" hidden>Load more entries</button>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

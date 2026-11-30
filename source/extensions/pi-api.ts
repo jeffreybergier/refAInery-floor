@@ -23,6 +23,7 @@ interface Events {
   turn_end: { message: PiMessage };
 }
 export interface PiExtension extends ToolRegistry {
+  appendEntry(customType: string, data?: unknown): void;
   getActiveTools(): string[];
   setActiveTools(tools: string[]): void;
   on<K extends keyof Events>(name: K, hook: (event: Events[K], context: Context) => unknown): void;

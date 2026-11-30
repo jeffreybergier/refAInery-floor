@@ -6,5 +6,8 @@ const root = (env: string, sibling: string) => resolve(process.env[env] ?? fileU
 export const configRoot = root("REFAINERY_CONFIG_DIR", "config");
 export const storageRoot = root("REFAINERY_STORAGE_DIR", "storage");
 export const workspaceRoot = root("REFAINERY_WORKSPACE_DIR", "workspace");
+const expandHome = (value: string) => value === "~" ? homedir() : value.startsWith("~/") ? join(homedir(), value.slice(2)) : value;
+const agentRoot = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+export const piSessionsRoot = resolve(expandHome(process.env.PI_CODING_AGENT_SESSION_DIR || join(agentRoot, "sessions")));
 export const cacheRoot = process.env.REFAINERY_CACHE_DIR ?? join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "refainery");
 export const controlDirectory = join(process.env.XDG_RUNTIME_DIR || process.env.XDG_STATE_HOME || join(homedir(), ".local/state"), "refainery-native");

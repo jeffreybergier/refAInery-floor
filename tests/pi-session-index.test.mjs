@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { appendFile, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile, stat } from 'node:fs/promises';
+import { request } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { PiSessionIndex } from '../source/backend/pi-session-index.ts';
+import { createAppServer } from '../source/server.ts';
+import { entry, header, jsonl, message, piSessionsFixture } from './helpers/pi-sessions.mjs';
+
+async function fixture(t) {
+  const root = await mkdtemp(join(tmpdir(), 'refainery-sessions-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  return { root, ...await piSessionsFixture(root) };
+}
+
+const byId = (sessions, id) => sessions.find(item => item.sessionId === id);
+
+test('indexes native sessions, pins branch snapshots, and keeps unknown records intact', async t => {
+  const f = await fixture(t), index = new PiSessionIndex(f.sessions, f.cache);
+  t.after(() => index.close());
+  const original = await readFile(f.managed, 'utf8');
+  const [sessions, concurrent] = await Promise.all([index.list(), index.list()]);
+  assert.deepEqual(sessions, concurrent);
+  assert.equal(sessions.length, 2);
+  const managed = byId(sessions, 'managed');
+  assert.equal(managed.title, 'Managed conversation');
+  assert.equal(managed.managed.runId, 'run-test');
+  assert.equal(byId(sessions, 'desktop').title, 'Desktop conversation');
+  assert.equal(byId(sessions, 'desktop').managed, null);
+  const latest = await index.detail(managed.key, null, 0);
+  assert.deepEqual(latest.header, header('managed'));
+  assert.deepEqual(latest.tips.map(item => item.id), ['old', 'new']);
+  assert.equal(latest.tip, latest.latest);
+  assert.deepEqual(latest.entries.map(item => item.entry.id), ['mark', 'name', 'ask', 'next', 'new']);
+  assert.deepEqual(latest.entries[3].entry, entry('unexpected_new_type', 'next', 'ask', { futureField: 'Keep me verbatim' }));
+  assert.deepEqual((await index.detail(managed.key, latest.tips[0].line, 0)).entries.map(item => item.entry.id),
+    ['mark', 'name', 'ask', 'old']);
+  await assert.rejects(index.detail(managed.key, 100, 0), { status: 400 });
+  assert.equal(await readFile(f.managed, 'utf8'), original);
+
+  const appended = jsonl(...Array.from({ length: 55 }, (_, i) => message('assistant', `a${i}`, i ? `a${i - 1}` : 'new', `Text ${i}`)));
+  const pending = jsonl(entry('session_info', 'final-name', 'a54', { name: 'Renamed session' }));
+  await appendFile(f.managed, appended + pending.slice(0, -1));
+  assert.equal(byId(await index.list(), 'managed').title, 'Managed conversation');
+  const page = await index.detail(managed.key, null, 0);
+  assert.equal(page.entries.length, 50);
+  assert.equal(page.nextOffset, 50);
+  assert.equal((await index.detail(managed.key, page.tip, page.nextOffset)).entries.at(-1).entry.id, 'a54');
+  await appendFile(f.managed, '\nINVALID\n');
+  assert.equal(byId(await index.list(), 'managed').title, 'Renamed session');
+  assert.equal((await index.detail(managed.key, null, 0)).unreadable, 1);
+  assert.deepEqual((await index.detail(managed.key, latest.tip, 0)).entries, latest.entries);
+  await index.close();
+  assert.equal((await stat(join(f.cache, 'pi-sessions-v1.sqlite'))).mode & 0o777, 0o600);
+  await rm(join(f.cache, 'pi-sessions-v1.sqlite'));
+  assert.equal(byId(await index.list(), 'managed').title, 'Renamed session');
+});
+
+test('refresh notices replacements and deletions and skips symlinks and non-sessions', async t => {
+  const f = await fixture(t), index = new PiSessionIndex(f.sessions, f.cache);
+  t.after(() => index.close());
+  const key = byId(await index.list(), 'desktop').key;
+  await writeFile(join(f.directory, 'replace'), jsonl({ ...header('desktop'), version: 1 },
+    { type: 'message', message: { role: 'user', content: 'Legacy linear entry' } }));
+  await rename(join(f.directory, 'replace'), f.desktop);
+  assert.equal(byId(await index.list(), 'desktop').title, 'Legacy linear entry');
+  const legacy = await index.detail(key, null, 0);
+  assert.equal(legacy.tip, null);
+  assert.equal(legacy.entries[0].entry.message.content, 'Legacy linear entry');
+  await rm(f.desktop);
+  await writeFile(join(f.root, 'other.jsonl'), jsonl(header('off-root')));
+  await symlink(join(f.root, 'other.jsonl'), f.desktop);
+  await assert.rejects(index.detail(key, null, 0), { status: 404 });
+  const hidden = join(f.root, 'elsewhere');
+  await mkdir(hidden);
+  await writeFile(join(hidden, 'off-root.jsonl'), jsonl(header('off-root')));
+  await symlink(hidden, join(f.sessions, '--elsewhere--'));
+  await writeFile(join(f.directory, 'broken.jsonl'), 'not a session\n');
+  await writeFile(join(f.sessions, 'flat.jsonl'), jsonl(header('custom-root')));
+  assert.deepEqual((await index.list()).map(item => item.sessionId).sort(), ['custom-root', 'managed']);
+});
+
+async function listen(t, server, bind = '127.0.0.1') {
+  server.listen(0, bind);
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const port = server.address().port;
+  return { port, origin: `http://127.0.0.1:${port}` };
+}
+
+function status(port, path, headers) {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port, path, headers }, response => {
+      response.resume(); resolve(response.statusCode);
+    });
+    req.on('error', reject); req.end();
+  });
+}
+
+test('session pages and APIs are limited to direct loopback access', async t => {
+  const f = await fixture(t);
+  function make(bind) {
+    const original = process.env.REFAINERY_BIND;
+    process.env.REFAINERY_BIND = bind;
+    try { return createAppServer(undefined, undefined, undefined, f.cache, f.sessions); }
+    finally { if (original === undefined) delete process.env.REFAINERY_BIND; else process.env.REFAINERY_BIND = original; }
+  }
+  const local = await listen(t, make('127.0.0.1'));
+  assert.match(await fetch(local.origin).then(r => r.text()), /href="\/sessions"/);
+  assert.equal(await status(local.port, '/sessions', {}), 200);
+  const response = await fetch(local.origin + '/api/pi-sessions');
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal(response.headers.get('cross-origin-resource-policy'), 'same-origin');
+  const { sessions } = await response.json();
+  const url = `/api/pi-sessions/${byId(sessions, 'managed').key}`;
+  assert.equal(await status(local.port, url, {}), 200);
+  assert.equal(await status(local.port, url + '?offset=1&offset=2', {}), 400);
+  for (const headers of [{ host: 'rebind.invalid' }, { origin: 'https://unrelated.invalid' },
+    { 'sec-fetch-site': 'same-site' }, { 'x-forwarded-for': '192.0.2.1' }]) {
+    assert.equal(await status(local.port, url, headers), 404);
+  }
+  const network = await listen(t, make('0.0.0.0'), '0.0.0.0');
+  assert.doesNotMatch(await fetch(network.origin).then(r => r.text()), /href="\/sessions"/);
+  for (const route of ['/sessions', '/api/pi-sessions', url]) assert.equal(await status(network.port, route, {}), 404);
+});
