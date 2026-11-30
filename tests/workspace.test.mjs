@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, requestIdentity, localIdentity } from '../source/backend/storage.ts';
-import { enqueue } from '../source/backend/workflow.ts';
+import { fixtureRequest } from './helpers/current-run.mjs';
 import { createWorkspace } from '../source/backend/workspace.ts';
 import { resolveWorkspaceInstructions } from '../source/backend/agent-prompts.ts';
 const instructions = `Work only inside {{ CURRENT WORKING DIRECTORY }}.
@@ -25,8 +25,8 @@ test('request IDs use two UUID sections; local numbering grows without truncatio
 
 test('requests own separate workspaces, and existing workspaces fail closed', async t => {
   const root = await setup(t), store = new Store(root);
-  const first = await enqueue(store, 'First request');
-  const second = await enqueue(store, 'Second request');
+  const first = await fixtureRequest(store, 'First request');
+  const second = await fixtureRequest(store, 'Second request');
   assert.notEqual(first.id, second.id);
   const firstPath = store.path('workspaces', first.id);
   const secondPath = store.path('workspaces', second.id);

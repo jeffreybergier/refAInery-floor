@@ -1,31 +1,20 @@
-# Submitting goals from the main page
+# Submitting goals
 
-Enter a goal and choose its root agent, then select **Submit Goal**. The server
-passes the goal text unchanged and the chosen agent ID to the existing runner.
-The runner freezes the selected root on the saved request; existing history and
-request APIs remain compatible.
+Choose a root agent, enter a goal and select **Submit Goal**. The service saves
+its exact text, root, priority and source key before acknowledging intake.
+Queued jobs can be submitted while providers are busy. The history shows saved
+requests and runs; its cancel action uses the same coordinator as intake.
 
-The chooser reads the current environment's resolved agent catalog. An agent is
-eligible only when its `availableTools` includes both `get_goal` and
-`update_goal`, including inherited permissions. Lifecycle injections alone do
-not qualify. The catalog default is selected when eligible; otherwise the first
-eligible catalog entry is selected. No eligible agents, invalid configuration,
-viewer mode, or an active submission leaves the form disabled.
+`GET /api/agents` returns eligible `{id, name}` entries and a default `rootAgent`.
+Eligible roots are selected by the catalog, have `get_goal` and `update_goal`,
+and can delegate only to valid children. Intake rechecks eligibility. Loading
+the catalog or viewing a saved run does not prompt a model.
 
-`GET /api/agents` returns only eligible `{ id, name }` entries and the selected
-default `rootAgent` (or `null` for an empty eligible list). It does not expose
-instructions, skills, source files, or credentials.
+`POST /api/requests` accepts a `prompt`, optional `rootAgent`, `priority`, and
+`sourceRequestId`. Mutations require a matching Host/Origin and the submission
+header. Retrying with the same source key and input returns the accepted
+request rather than queuing another one. Interrupted execution is not retried.
 
-`POST /api/requests` accepts `{ "prompt": "Goal text", "rootAgent": "agent-id" }`.
-For older callers that omit `rootAgent`, the server uses the same eligible
-default as the chooser. Before dispatch, the server reloads the catalog and
-rejects unknown or newly ineligible selections. Existing same-origin checks,
-explicit production authorization, intake locks, and no-automatic-retry behavior
-remain in place. Loading the chooser never starts an agent or makes model calls.
-
-These eligibility rules apply to web submission; CLI root-agent selection is
-unchanged. Tool permissions establish capabilities, not a guarantee that an
-agent's instructions will cause it to complete a goal correctly.
-
-Offline coverage lives in `tests/web-requests.test.mjs`,
-`tests/web-dispatch.test.mjs`, and `tests/browser-launch.mjs`.
+The local CLI has the same durable intake semantics; see the [README](../README.md).
+Offline coverage is in `tests/web-requests.test.mjs`, `tests/host-pi.mjs` and
+`tests/browser-launch.mjs`.

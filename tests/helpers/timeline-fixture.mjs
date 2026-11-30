@@ -1,11 +1,9 @@
 import { mkdir } from 'node:fs/promises';
-import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { Store, identity } from '../../source/backend/storage.ts';
 import { AgentWorkflow } from '../../source/backend/agent-workflow.ts';
-import { enqueue, loadRun } from '../../source/backend/workflow.ts';
-import { captureSession } from '../../source/backend/sessions.ts';
+import { loadRun } from '../../source/backend/workflow.ts';
 import { assistant } from './jsonl.mjs';
-import { currentConfiguration } from './current-run.mjs';
+import { currentConfiguration, fixtureRequest, fixtureSession } from './current-run.mjs';
 
 export const showcasePrompt = 'Structured JSON Showcase — Synthetic Offline Data\nSimple read-only inline HTML tables, ordered message blocks, separate results, bounded previews and complete JSON payloads. No model calls or production data were used.';
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
@@ -17,27 +15,21 @@ const message = (role, content, extra = {}) => ({ role, content, timestamp: Date
  */
 export async function timelineFixture(root, { interrupted = false, padding = 0 } = {}) {
   const store = new Store(root);
-  const request = await enqueue(store, interrupted ? 'Timeline showcase — interrupted synthetic job' : showcasePrompt, 'orchestrator');
+  const request = await fixtureRequest(store, interrupted ? 'Timeline showcase — interrupted synthetic job' : showcasePrompt, 'orchestrator');
   const flow = new AgentWorkflow(store, request, currentConfiguration());
   const sessions = new Map();
   const workspace = store.path('workspaces', request.id);
   await mkdir(workspace, { recursive: true });
   await mkdir(store.path(flow.prefix, 'sessions'), { recursive: true });
   flow.flushSessions = async () => {
-    for (const session of sessions.values()) {
-      const publication = await captureSession(store, flow.prefix, session);
-      if (publication) await flow.recordSession(publication);
-    }
+    for (const session of sessions.values()) await session.publish();
   };
   await flow.save();
   function current(id) { return sessions.get(flow.instance(id).sessions.at(-1).sessionId).sessionManager; }
   async function start(id) {
-    const n = flow.instance(id).sessions.length + 1;
-    const manager = SessionManager.create(workspace, store.path(flow.prefix, 'sessions'));
-    const path = `sessions/${id}-${String(n).padStart(3, '0')}.jsonl`;
-    manager.setSessionFile(store.path(flow.prefix, path));
-    const session = { sessionManager: manager, sessionId: manager.getSessionId(), sessionFile: manager.getSessionFile() };
-    sessions.set(session.sessionId, session);
+    const path = `sessions/${id}-001.jsonl`;
+    const { manager, session, publish } = fixtureSession(store, flow, path, workspace);
+    sessions.set(session.sessionId, { sessionManager: manager, publish });
     await flow.startSession(id, session.sessionId, path);
     manager.appendModelChange('faux', 'offline-ui-fixture');
     manager.appendThinkingLevelChange('medium');

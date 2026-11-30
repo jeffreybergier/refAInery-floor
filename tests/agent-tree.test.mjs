@@ -3,32 +3,21 @@ import { writeGuidance } from './helpers/guidance.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { writeFileSync } from 'node:fs';
 import { parse, stringify } from 'yaml';
 import { tmpdir } from 'node:os';
 import { loadAgentConfiguration } from '../source/backend/agent-config.ts';
-import { runOnce } from '../source/backend/runner.ts';
 import { Store } from '../source/backend/storage.ts';
-import { enqueue, loadRun, loadProduction } from '../source/backend/workflow.ts';
 import { AgentWorkflow } from '../source/backend/agent-workflow.ts';
 import { validateAgentCheckpoint } from '../source/backend/agent-validation.ts';
-import { archiveRun } from '../source/backend/archive.ts';
-import { createAppServer } from '../source/server.ts';
-import { PiAdapter } from '../source/backend/pi.ts';
-import { ProviderScheduler } from '../source/backend/scheduler.ts';
+import { fixtureRequest, currentConfiguration } from './helpers/current-run.mjs';
+import { timelineFixture } from './helpers/timeline-fixture.mjs';
 
 const json = (path, value) => writeFile(path, JSON.stringify(value));
 const yaml = (path, value) => writeFile(path, stringify(value));
 const readYAML = async path => parse(await readFile(path, 'utf8'));
-const goal = agent => ({ agent, tool: 'get_goal', arguments: {} });
 const spawn = (agent, child) => ({ agent, tool: 'spawn_agent', arguments: {
   kind: child, title: 'Delegation', goal: `Assignment for ${child}`,
 } });
-const report = (agent, status, text) => ({ agent, tool: 'update_goal', arguments: { status, report: text } });
-const done = agent => [report(agent, 'complete', 'Verified request.')];
-const nested = [goal('coordinator'), spawn('coordinator', 'implementer'), goal('implementer'),
-  spawn('implementer', 'tester'), goal('tester'), report('tester', 'complete', 'Verification evidence.'),
-  report('implementer', 'complete', 'Implementation and tests complete.'), ...done('coordinator')];
 async function setup(t) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-tree-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -43,30 +32,8 @@ async function setup(t) {
         ...(allowedAgents.length ? ['spawn_agent'] : [])],
     });
   }
-  const model = JSON.parse(await readFile('tests/fixtures/config/model.json', 'utf8'));
-  return { root, config, storage, options: { config, storage, prompt: 'Build and verify', apiKey: '',
-    selectedModel: model.model, contextWindow: model.contextWindow,
-    compactionReserveTokens: model.compactionReserveTokens,
-    registryURL: join('tests/fixtures/config', model.registry), scenario: { prompt: 'Build and verify', responses: nested } } };
+  return { config, storage };
 }
-async function records(options) {
-  const result = await runOnce(options), store = new Store(options.storage);
-  return { result, store, run: await loadRun(store, result.runId), data: await loadProduction(store) };
-}
-
-test('missing catalogs and v1 personality configs never fall back to implicit roles', async t => {
-  const { config, options, storage } = await setup(t);
-  await rm(join(config, 'agents.json'));
-  await json(join(config, 'agents/orchestrator.json'), {
-    schemaVersion: 1, id: 'orchestrator', name: 'Old role', role: 'orchestrator',
-  });
-  await json(join(config, 'subagents.json'), { schemaVersion: 1, allowed: ['worker'] });
-  await assert.rejects(loadAgentConfiguration(config), /Configuration error.*agents.json/);
-  await assert.rejects(runOnce(options), /Configuration error.*agents.json/);
-  const data = await loadProduction(new Store(storage));
-  assert.deepEqual(data.requests, []); assert.deepEqual(data.runs, []);
-  await assert.rejects(readFile(join(storage, '.writer-lock/owner.json')), { code: 'ENOENT' });
-});
 
 test('catalog defines every agent, tools and delegation without reserved roles', async t => {
   const { config } = await setup(t);
@@ -89,139 +56,11 @@ test('catalog defines every agent, tools and delegation without reserved roles',
   assert.equal((await loadAgentConfiguration(config)).agents.length, 3);
 });
 
-test('nested delegation persists an ordered tree, parent reviews and native sessions without plans', async t => {
-  const { options } = await setup(t);
-  const { run, data, store } = await records(options), state = run.state;
-  assert.equal(state.schemaVersion, 3);
-  assert.equal(state.status, 'completed');
-  assert.deepEqual(state.agents.map(agent => [agent.id, agent.parentId, agent.agent]), [
-    ['agent-001', null, 'coordinator'], ['agent-002', 'agent-001', 'implementer'], ['agent-003', 'agent-002', 'tester'],
-  ]);
-  assert.equal(data.requests[0].rootAgent, 'coordinator');
-  for (const agent of state.agents) {
-    for (const key of ['plan', 'plans', 'parentPlan']) assert(!Object.hasOwn(agent, key));
-  }
-  assert(!run.documents.some(document => document.path.startsWith('plans/')));
-  assert.equal(run.inferences.length, nested.length);
-  for (const inference of run.inferences) {
-    assert.equal(inference.schemaVersion, 2);
-    assert.equal(inference.personalityId, undefined);
-    assert.equal(state.agents.find(agent => agent.id === inference.agentInstanceId).agent, inference.agentId);
-  }
-  assert.equal(run.sessions.length, 3);
-  for (const agent of state.agents) {
-    assert.equal(agent.sessions[0].transcript.state, 'saved');
-    const native = (await readFile(store.path(`runs/${state.runId}/${agent.sessions[0].sessionPath}`), 'utf8')).trim().split('\n').map(JSON.parse);
-    const userText = native.filter(entry => entry.message?.role === 'user' || entry.customType === 'refainery-child-result')
-      .map(entry => JSON.stringify(entry.message?.content ?? entry.data ?? entry)).join('\n');
-    if (agent.agent === 'implementer') assert.match(userText, /Verification evidence/);
-    if (agent.agent === 'coordinator') assert.match(userText, /Implementation and tests complete/);
-    for (const entry of native.filter(entry => entry.message?.role === 'toolResult' && entry.message.toolName === 'spawn_agent')) {
-      const result = JSON.parse(entry.message.content[0].text);
-      const child = state.agents.find(child => child.parentId === agent.id);
-      assert.deepEqual(result, { agentID: child.id, title: child.title });
-      assert.deepEqual(entry.message.details, result);
-    }
-    const tools = native.filter(entry => entry.message?.role === 'system').flatMap(entry => entry.message.toolsAdded ?? []).map(tool => tool.name);
-    assert.equal(tools.includes('update_goal'), true);
-  }
-  const server = createAppServer(undefined, store, 'test');
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  try {
-    const origin = `http://127.0.0.1:${server.address().port}`;
-    const preview = await (await fetch(origin + '/api/v1/preview')).json();
-    assert.equal(preview.runs[0].checkpoints[0].schemaVersion, 3);
-    for (const document of preview.documents) assert.equal((await fetch(origin + document.url)).status, 200);
-  } finally { await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }); }
-  await archiveRun(store, state.runId);
-  assert.equal((await loadRun(store, state.runId)).metadata.isArchived, true);
-});
-
-test('agent definitions select frozen models for nested sessions and parent resumption', async t => {
-  const { options, config, root } = await setup(t);
-  const registry = JSON.parse(await readFile(options.registryURL, 'utf8'));
-  registry.data.push({ ...registry.data[0], id: 'scripted-tester', context_length: 120000 });
-  options.registryURL = join(root, 'catalog.json'); await json(options.registryURL, registry);
-  // Resolve each model's capacity independently rather than applying a shared override.
-  delete options.contextWindow;
-  const path = join(config, 'agents/tester.yaml'), definition = await readYAML(path);
-  definition.model = 'scripted-tester'; await yaml(path, definition);
-  const { run } = await records(options);
-  assert.equal(run.state.configuration.agents.find(agent => agent.id === 'tester').model, 'scripted-tester');
-  assert.deepEqual(run.state.configuration.models.map(model => [model.modelId, model.contextWindow]),
-    [[options.selectedModel, registry.data[0].context_length], ['scripted-tester', 120000]]);
-  for (const inference of run.inferences) {
-    assert.equal(inference.requestedModel, inference.agentId === 'tester' ? 'scripted-tester' : options.selectedModel);
-  }
-  const changed = structuredClone(run.state);
-  changed.configuration.agents.find(agent => agent.id === 'tester').model = 'unfrozen-model';
-  assert.throws(() => validateAgentCheckpoint(changed), /frozen agent models/);
-  const storage = join(root, 'direct-tester'); await mkdir(storage);
-  const direct = await records({ ...options, storage, rootAgent: 'tester', scenario: { prompt: options.prompt, responses: done('tester') } });
-  assert(direct.run.inferences.every(inference => inference.requestedModel === 'scripted-tester'));
-  const server = createAppServer(undefined, direct.store, 'test');
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  try {
-    const listing = await (await fetch(`http://127.0.0.1:${server.address().port}/api/requests`)).json();
-    assert.equal(listing.requests[0].model, 'scripted-tester');
-  } finally { await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }); }
-});
-
-test('invalid agent model selections fail preflight before accepting intake', async t => {
-  const { options, config, root, storage } = await setup(t);
-  const path = join(config, 'agents/tester.yaml'), definition = await readYAML(path);
-  const registry = JSON.parse(await readFile(options.registryURL, 'utf8'));
-  registry.data.push({ ...registry.data[0], id: 'no-tools', supported_parameters: [] });
-  registry.data.push({ ...registry.data[0], id: 'too-small', context_length: 1 });
-  options.registryURL = join(root, 'catalog.json'); await json(options.registryURL, registry);
-  for (const model of ['missing', 'no-tools', 'too-small']) {
-    await yaml(path, { ...definition, model });
-    await assert.rejects(runOnce(options), /Configured model|contextWindow|compactionReserveTokens/);
-    assert.equal((await loadProduction(new Store(storage))).requests.length, 0);
-  }
-});
-
-test('any capable definition can be selected as root, and recursion makes new instances', async t => {
-  const { options } = await setup(t);
-  const { run, data } = await records({ ...options, rootAgent: 'implementer', scenario: { prompt: options.prompt, responses: [
-    spawn('implementer', 'implementer'), spawn('implementer', 'tester'), report('tester', 'complete', 'Tests passed'),
-    report('implementer', 'complete', 'Child implementation complete'), ...done('implementer'),
-  ] } });
-  assert.equal(data.requests[0].rootAgent, 'implementer');
-  assert.deepEqual(run.state.agents.map(agent => agent.agent), ['implementer', 'implementer', 'tester']);
-  assert.equal(run.state.agents[1].parentId, run.state.agents[0].id);
-  assert.equal(run.state.agents[2].parentId, run.state.agents[1].id);
-  assert.equal(run.state.configuration.rootAgent, 'coordinator', 'default remains distinct from request selection');
-});
-
-test('unknown or incapable roots fail before accepting intake', async t => {
-  const { options, config, storage } = await setup(t);
-  await assert.rejects(runOnce({ ...options, rootAgent: 'missing' }), /Selected root/);
-  const path = join(config, 'agents/tester.yaml'), value = await readYAML(path);
-  value.availableTools = ['read']; await yaml(path, value);
-  await assert.rejects(runOnce({ ...options, rootAgent: 'tester' }), /Selected root/);
-  assert.equal((await loadProduction(new Store(storage))).requests.length, 0);
-});
-
-test('scenario root selection supports a direct leaf request and failed/blocked outcomes', async t => {
-  const { options } = await setup(t);
-  for (const status of ['complete', 'failed', 'blocked']) {
-    const storage = join(options.storage, status); await mkdir(storage);
-    const { run, data } = await records({ ...options, storage, scenario: { prompt: options.prompt, rootAgent: 'tester', responses: [
-      report('tester', status, 'Direct result.'),
-    ] } });
-    assert.equal(data.requests[0].rootAgent, 'tester');
-    assert.equal(run.state.agents.length, 1);
-    assert.equal(run.state.status, status === 'complete' ? 'completed' : status);
-    if (status === 'blocked') await assert.rejects(runOnce({ ...options, storage }), /interrupted/);
-  }
-});
-
 test('backend enforces frozen permissions, active identity, root authority and idempotent spawn', async t => {
   const { config, storage } = await setup(t);
   const value = await loadAgentConfiguration(config), store = new Store(storage);
-  const flow = new AgentWorkflow(store, await enqueue(store, 'Test', 'coordinator'), {
-    ...value, id: 'config-test', models: [{ id: 'default', provider: 'faux', modelId: 'test', contextWindow: 250000 }],
+  const flow = new AgentWorkflow(store, await fixtureRequest(store, 'Test', 'coordinator'), {
+    ...currentConfiguration(), ...value, id: 'config-test',
   });
   await flow.save(); await flow.startSession('agent-001', 'session-root', 'sessions/root.jsonl');
   const action = spawn('coordinator', 'implementer').arguments;
@@ -252,8 +91,8 @@ test('backend enforces frozen permissions, active identity, root authority and i
 });
 
 test('reader validation rejects changed parents, catalog, retired plans and conversation history', async t => {
-  const { options } = await setup(t);
-  const { run } = await records(options), state = run.state;
+  const { storage } = await setup(t);
+  const { flow } = await timelineFixture(storage), state = flow.state;
   for (const mutate of [s => { s.agents[1].parentId = 'agent-003'; },
     s => { s.agents[2].parentId = null; }, s => { s.agents[1].agent = 'missing'; },
     s => { s.agents[1].sessions[0].sessionId = s.agents[0].sessions[0].sessionId; },
@@ -263,89 +102,4 @@ test('reader validation rejects changed parents, catalog, retired plans and conv
   }
   const changed = structuredClone(state); changed.number++; changed.agents[1].assignment = 'Changed';
   assert.throws(() => validateAgentCheckpoint(changed, state), /chain|history/);
-});
-
-test('provider errors unwind the active branch without replay or false completion', async t => {
-  const { options } = await setup(t);
-  await assert.rejects(runOnce({ ...options, scenario: { prompt: options.prompt, responses: [
-    spawn('coordinator', 'implementer'), spawn('implementer', 'tester'), { agent: 'tester', error: 'Scripted failure' },
-  ] } }), /interrupted/);
-  const data = await loadProduction(new Store(options.storage)), state = data.runs[0].checkpoints[0];
-  assert.equal(state.status, 'interrupted');
-  assert.equal(state.activeAgentId, null);
-  assert.ok(state.agents.every(agent => agent.status === 'interrupted' && agent.endedAt));
-  assert.equal(data.inferences.length, 3);
-  await archiveRun(new Store(options.storage), state.runId);
-});
-
-test('a run-wide inference budget applies across all descendants', async t => {
-  const { options, config } = await setup(t);
-  await json(join(config, 'runtime.json'), { schemaVersion: 1, maxInferenceCalls: 2 });
-  await assert.rejects(runOnce({ ...options, scenario: { prompt: options.prompt, responses: [
-    spawn('coordinator', 'implementer'), spawn('implementer', 'tester'), { agent: 'tester', text: 'Must not run' },
-  ] } }), /interrupted/);
-  const data = await loadProduction(new Store(options.storage));
-  assert.equal(data.inferences.length, 2);
-  assert.equal(data.runs[0].checkpoints[0].status, 'interrupted');
-});
-
-test('cancellation unwinds waiting ancestors and does not dispatch a descendant', async t => {
-  const { options } = await setup(t), controller = new AbortController();
-  let starts = 0;
-  await assert.rejects(runOnce({ ...options, signal: controller.signal,
-    scenario: { prompt: options.prompt, responses: [spawn('coordinator', 'implementer'), spawn('implementer', 'tester')] },
-    onProgress: stage => { if (stage === 'agent-starting' && ++starts === 3) controller.abort(); },
-  }), /interrupted/);
-  const data = await loadProduction(new Store(options.storage));
-  assert.equal(data.inferences.length, 2);
-  assert.ok(data.runs[0].checkpoints[0].agents.every(agent => agent.status === 'interrupted'));
-  assert.equal(data.runs[0].checkpoints[0].agents[2].sessions.length, 0);
-});
-
-test('failed delegation checkpoint publication forbids child dispatch and retains recovery lock', async t => {
-  const { options } = await setup(t);
-  const save = AgentWorkflow.prototype.save;
-  AgentWorkflow.prototype.save = async function() {
-    if (this.state.pendingAction?.kind === 'assign') {
-      this.publishCheckpoint = async () => { throw new Error('Injected publication failure'); };
-    }
-    return save.call(this);
-  };
-  try { await assert.rejects(runOnce(options), /interrupted/); }
-  finally { AgentWorkflow.prototype.save = save; }
-  const data = await loadProduction(new Store(options.storage));
-  assert.equal(data.inferences.length, 2);
-  assert.equal(data.runs[0].sessions.length, 1);
-  assert.equal(data.runs[0].checkpoints[0].agents[1].sessions.length, 0);
-  assert.match(await readFile(join(options.storage, '.writer-lock/owner.json'), 'utf8'), /pid/);
-});
-
-test('failed child session publication does not hand control back for parent review', async t => {
-  const { options } = await setup(t);
-  const persist = PiAdapter.prototype.persist;
-  PiAdapter.prototype.persist = async function(session) {
-    if (this.workflow.state.schemaVersion === 3 && this.workflow.state.activeAgentId === 'agent-003' &&
-        session.messages.at(-1)?.role === 'assistant') throw new Error('Injected native publication failure');
-    return persist.call(this, session);
-  };
-  try { await assert.rejects(runOnce(options), /interrupted/); }
-  finally { PiAdapter.prototype.persist = persist; }
-  const data = await loadProduction(new Store(options.storage));
-  assert.equal(data.inferences.length, 5);
-  assert.notEqual(data.runs[0].checkpoints[0].agents[2].status, 'completed');
-  assert.equal(data.runs[0].checkpoints[0].resultSummary, null);
-});
-
-test('catalog edits during a run cannot grant tools or delegation choices', async t => {
-  const { options, config } = await setup(t);
-  let edited = false;
-  const data = await records({ ...options, onProgress: stage => {
-    if (stage === 'agent-executing' && !edited) {
-      edited = true;
-      // Synchronous source edit is deliberate: the active run must use its snapshot.
-      writeFileSync(join(config, 'agents/implementer.yaml'), '{}');
-    }
-  } });
-  assert.equal(data.run.state.status, 'completed');
-  assert.deepEqual(data.run.state.configuration.agents[1].allowedAgents, ['tester', 'implementer']);
 });

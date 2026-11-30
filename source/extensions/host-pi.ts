@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { PiExtension } from "./pi-api.ts";
 import { Type } from "typebox";
 import { workerRequest } from "../backend/pi-worker-protocol.ts";
 import { ToolOnlyRounds, toolOnlyRoundInterval } from "../backend/tool-only-rounds.ts";
@@ -58,7 +58,7 @@ async function execTool(executable: string, args: string[], cwd: string, signal?
   } finally { clearTimeout(timer); signal?.removeEventListener("abort", stop); }
 }
 
-export default async function hostPi(pi: ExtensionAPI) {
+export default async function hostPi(pi: PiExtension) {
   const path = process.env.REFAINERY_WORKER_FILE;
   if (!path) return; // A normal interactive resume never reconnects workflow tools.
   const options: HostWorkerOptions = JSON.parse(await readFile(path, "utf8"));
@@ -113,8 +113,8 @@ export default async function hostPi(pi: ExtensionAPI) {
   });
   pi.on("tool_call", (event, ctx) => {
     if (!running || failed || terminal) return { block: true, reason: "refAInery worker is not active" };
-    const entry = [...ctx.sessionManager.getBranch()].reverse().find(e => e.type === "message" && e.message.role === "assistant");
-    const message = entry?.type === "message" ? entry.message : undefined;
+    const entry = [...ctx.sessionManager.getBranch()].reverse().find(e => e.type === "message" && e.message?.role === "assistant");
+    const message = entry?.message;
     if (message?.role === "assistant") {
       const calls = message.content.filter(c => c.type === "toolCall");
       if (calls.length !== 1 && calls.some(c => c.name === "update_goal" || c.name === "spawn_agent")) {
@@ -124,9 +124,7 @@ export default async function hostPi(pi: ExtensionAPI) {
     if (event.toolName === "bash") (event.input as { timeout?: number }).timeout ??= 30;
   });
   pi.on("session_before_compact", () => terminal || failed ? { cancel: true } : undefined);
-  // This hook is part of the 1.7 runtime; the project also reads historical 1.5 exports.
-  (pi as unknown as { on(event: "cache_warming_decision", handler: () => { action: "stop" }): void })
-    .on("cache_warming_decision", () => ({ action: "stop" }));
+  pi.on("cache_warming_decision", () => ({ action: "stop" }));
   pi.on("turn_end", async (event, ctx) => {
     if (event.message.role === "assistant") rounds.observe(event.message);
     try { await workerRequest(socket, { type: "checkpoint" }); }

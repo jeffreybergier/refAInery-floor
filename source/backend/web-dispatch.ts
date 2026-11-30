@@ -6,14 +6,13 @@ import { Store } from "./storage.ts";
 import { GitPublisher } from "./git-publisher.ts";
 import { RequestQueue, IntakeConflict, type QueueItem, type QueueStatus } from "./request-queue.ts";
 import { ProviderScheduler, priorityRank, type Priority, type SchedulingEvent } from "./scheduler.ts";
-import { providerConfiguration, ProviderCatalogs, validateCredentials, modelBinding, type ProviderConfiguration } from "./providers.ts";
+import { modelBinding, type FrozenModel } from "./models.ts";
 import { loadAgentConfiguration, selectableRootCatalog, type AgentConfiguration } from "./agent-config.ts";
-import { runOnce, type RunOptions } from "./runner.ts";
-import { configureGitHubEnvironment } from "./credentials.ts";
+import { runAgentTree, type RunOptions } from "./agent-runner.ts";
 import { configRoot, storageRoot, workspaceRoot, controlDirectory } from "../environment.ts";
-import { discoverHostPi, type HostPi, type HostPiOptions } from "./host-models.ts";
+import { discoverHostPi, type HostPi } from "./host-models.ts";
 
-export const activationSocket = controlDirectory ? join(controlDirectory, "control.sock") : "/tmp/refainery-submission.sock";
+export const controlSocket = join(controlDirectory, "control.sock");
 export interface Acceptance { requestId: string; runId: string | null; status?: QueueStatus }
 export interface SubmitOptions { priority?: Priority; sourceRequestId?: string; source?: string }
 export interface WebDispatch {
@@ -23,238 +22,151 @@ export interface WebDispatch {
   snapshot?(): { providers: ReturnType<ProviderScheduler["snapshot"]>; requests: QueueItem[];
     activity: SchedulingEvent[]; halted: boolean };
   cancel?(requestId: string): Promise<void>;
-  catalog?(): { rootAgent: string | null; agents: { id: string; name: string }[] } | undefined;
+  catalog?(): ReturnType<typeof selectableRootCatalog> | undefined;
 }
 export class SubmissionError extends Error {
   readonly status: number;
   constructor(status: number, message: string) { super(message); this.status = status; }
 }
-export interface DispatcherOptions {
-  storage?: string; config?: string; workspace?: string; git?: boolean;
-  host?: HostPiOptions;
-  /** Runner/fetch overrides are for disposable tests only. */
-  runner?: typeof runOnce; fetcher?: typeof fetch; configureTools?: boolean;
-  /** Offline assertions only; never persist or expose arbitrary error prose. */
-  onError?: (error: unknown, requestId: string) => void;
-}
 
-/** One service owns storage and all provider pools. Intake is transport-neutral;
- * web and the existing CLI are clients, never independent execution workers.
- * Native production initializes execution on startup; the legacy SDK waits for
- * a credential hand-off. Test mode never starts execution.
- */
+/** One coordinator owns storage, intake and all provider capacity pools. */
 export class RequestDispatcher implements WebDispatch {
-  private credentials?: Record<string, string>;
-  private hostPi?: HostPi;
-  private queue?: RequestQueue;
-  private scheduler?: ProviderScheduler;
-  private catalogs?: ProviderCatalogs;
-  private providers?: ProviderConfiguration;
-  private agents?: AgentConfiguration;
+  private runtime?: { pi: HostPi; queue: RequestQueue; scheduler: ProviderScheduler; agents: AgentConfiguration;
+    models: FrozenModel[]; publisher: GitPublisher };
   private active = new Map<string, { controller: AbortController; done: Promise<void> }>();
   private activity = new Map<string, SchedulingEvent>();
   private stopping = false;
   private failed = false;
-  private authorizing = false;
-  private authorization?: Promise<void>;
   private shutdown?: Promise<void>;
   private ownsStore = false;
-  private store: Store;
-  private mode: "test" | "prod";
-  private options: DispatcherOptions;
-  constructor(mode: "test" | "prod", options: DispatcherOptions = {}) {
-    if (options instanceof URL) throw new Error("Dispatcher tests must supply explicit disposable paths, not a subprocess URL");
-    this.mode = mode; this.options = options;
-    this.store = new Store(options.storage ?? storageRoot);
-  }
-  enabled() { return this.mode === "prod" && !!(this.credentials || this.hostPi) && !this.stopping && !this.failed; }
-  usesHostPi() { return this.options.host !== undefined; }
+  private store = new Store(storageRoot);
+
+  enabled() { return !!this.runtime && !this.stopping && !this.failed; }
   busy() { return this.active.size > 0; }
-  catalog() {
-    return this.agents && selectableRootCatalog(this.agents);
-  }
+  catalog() { return this.runtime && selectableRootCatalog(this.runtime.agents); }
   snapshot() {
-    return { providers: this.scheduler?.snapshot() ?? [], requests: this.queue?.snapshot() ?? [],
+    return { providers: this.runtime?.scheduler.snapshot() ?? [], requests: this.runtime?.queue.snapshot() ?? [],
       activity: structuredClone([...this.activity.values()]), halted: this.failed };
   }
-  async enable(supplied: Record<string, string> = {}) {
-    if (this.mode !== "prod" || this.stopping || this.failed) throw new Error("Cannot enable submission");
-    if (this.authorizing) {
-      await this.authorization;
-      if (this.stopping || this.failed) throw new Error("Cannot enable submission");
+  async start() {
+    const agents = await loadAgentConfiguration(configRoot);
+    const pi = await discoverHostPi(configRoot);
+    const { agents: definitions, models } = pi.resolve(agents.agents);
+    const publisher = new GitPublisher(this.store.root);
+    await this.store.acquire(); this.ownsStore = true;
+    const queue = new RequestQueue(this.store, publisher, () => this.halt());
+    await publisher.preflight();
+    await queue.open();
+    const scheduler = new ProviderScheduler(pi.capacity, event => {
+      if (event.phase === "finished") this.activity.delete(event.requestId);
+      else this.activity.set(event.requestId, event);
+    });
+    this.runtime = { pi, queue, scheduler, agents: { ...agents, agents: definitions }, models, publisher };
+    // A process that stopped after claiming work is never replayed.
+    for (const item of queue.snapshot()) if (["starting", "running"].includes(item.status)) {
+      await queue.transition(item.request.id, "interrupted", undefined,
+        "Previous coordinator stopped after claiming this request. Inspect its saved work; no automatic replay.");
     }
-    if (this.options.host && Object.keys(supplied).length) throw new Error("Host Pi does not accept service credential values");
-    if (this.hostPi) return;
-    if (this.credentials) {
-      const proposed = validateCredentials(this.providers!, supplied);
-      if (Object.keys(proposed).every(key => proposed[key] === this.credentials![key])) return;
-      throw new Error("Restart before replacing execution credentials");
-    }
-    this.authorizing = true;
-    this.authorization = this.authorize(supplied);
-    try { await this.authorization; } finally { this.authorizing = false; }
   }
-  private async authorize(supplied: Record<string, string>) {
-    if (process.env.REFAINERY_MODE === "test" && this.store.root === storageRoot) {
-      throw new Error("Test mode cannot authorize shared storage; supply disposable fixture paths");
-    }
-    const root = this.options.config ?? configRoot;
-    const agents = await loadAgentConfiguration(root);
-    const host = this.options.host && await discoverHostPi(root, this.options.host);
-    if (host) {
-      if (agents.runtime.maxInferenceCalls !== 0) throw new Error("Host Pi cannot enforce maxInferenceCalls; set it to 0 or use the legacy runner");
-      host.resolve(agents.agents); // Detect missing desktop model bindings before enabling intake.
-    }
-    const providers = host ? undefined : await providerConfiguration(root);
-    const credentials = providers && validateCredentials(providers, supplied);
-    const publisher = this.options.git === false ? undefined : new GitPublisher(this.store.root);
-    try {
-      await this.store.acquire(); this.ownsStore = true;
-      await publisher?.preflight();
-      this.queue = new RequestQueue(this.store, publisher, () => this.halt());
-      await this.queue.open();
-      if (providers) {
-        this.catalogs = new ProviderCatalogs(providers, this.store, publisher, this.options.fetcher);
-        await this.catalogs.start();
-        this.catalogs.resolve(agents.agents);
-      }
-      if (this.stopping) throw new Error("Authorization cancelled");
-      this.providers = providers; this.agents = agents;
-      this.scheduler = new ProviderScheduler(host ? host.capacity : Object.fromEntries(providers!.providers.map(p => [p.id, p.allowedSimultaneousSessions])),
-        providers?.scheduler, event => {
-          if (event.phase === "finished") this.activity.delete(event.requestId);
-          else this.activity.set(event.requestId, { ...event });
-        });
-      // A previous process may have stopped after claiming work. Never replay it.
-      for (const item of this.queue.snapshot()) if (["starting", "running"].includes(item.status)) {
-        await this.queue.transition(item.request.id, "interrupted", undefined,
-          "Previous coordinator stopped after claiming this request. Inspect its saved work; no automatic replay.");
-      }
-      if (credentials && this.options.configureTools !== false) {
-        process.env.GITHUB_TOKEN = credentials.GITHUB_TOKEN;
-        configureGitHubEnvironment("prod");
-      }
-      this.credentials = credentials; this.hostPi = host;
-      for (const item of this.queue.snapshot().filter(i => i.status === "queued").sort((a, b) =>
-        priorityRank(a.request.priority!) - priorityRank(b.request.priority!) || a.request.receivedAt.localeCompare(b.request.receivedAt))) {
-        this.launch(item);
-      }
-    } catch (error) {
-      await this.catalogs?.stop();
-      if (this.ownsStore && !this.failed && !this.queue?.degraded) { await this.store.release(); this.ownsStore = false; }
-      throw error;
+  resumeQueue() {
+    for (const item of this.snapshot().requests.filter(i => i.status === "queued").sort((a, b) =>
+      priorityRank(a.request.priority!) - priorityRank(b.request.priority!) || a.request.receivedAt.localeCompare(b.request.receivedAt))) {
+      this.launch(item);
     }
   }
   private halt() {
     this.failed = true;
-    this.scheduler?.stop();
+    this.runtime?.scheduler.stop();
     for (const task of this.active.values()) task.controller.abort();
   }
   async submit(prompt: string, rootAgent?: string, options: SubmitOptions = {}): Promise<Acceptance> {
-    if (!this.enabled()) throw new SubmissionError(503, this.usesHostPi() ? "The native coordinator is not ready to accept submissions."
-      : "Submission is disabled. Explicit execution authorization is required.");
+    if (!this.enabled()) throw new SubmissionError(503, "The coordinator is not ready to accept submissions.");
     const catalog = this.catalog()!;
     rootAgent ??= catalog.rootAgent ?? undefined;
     if (!rootAgent || !catalog.agents.some(agent => agent.id === rootAgent)) {
       throw new SubmissionError(400, "Choose a selectable root agent from the current catalog.");
     }
+    const { queue } = this.runtime!;
     try {
-      const item = await this.queue!.submit({ prompt, rootAgent, source: options.source ?? "web",
+      const item = await queue.submit({ prompt, rootAgent, source: options.source ?? "web",
         priority: options.priority, sourceRequestId: options.sourceRequestId });
       if (item.status === "queued") this.launch(item);
       return { requestId: item.request.id, runId: item.runId, status: item.status };
     } catch (error) {
       if (error instanceof IntakeConflict) throw new SubmissionError(409, error.message);
-      if (this.queue?.degraded) throw new SubmissionError(503, "Queue publication failed. Execution halted; inspect storage before retrying.");
+      if (queue.degraded) throw new SubmissionError(503, "Queue publication failed. Execution halted; inspect storage before retrying.");
       throw new SubmissionError(400, "Invalid request, priority, or source request ID.");
     }
   }
   private launch(item: QueueItem) {
     if (!this.enabled() || this.active.has(item.request.id)) return;
     const controller = new AbortController();
-    // Install identity before starting async admission; a retry cannot double-run.
     const task = { controller, done: Promise.resolve() };
     this.active.set(item.request.id, task);
     task.done = this.execute(item, controller.signal).catch(() => this.halt()).finally(() => {
       this.active.delete(item.request.id); this.activity.delete(item.request.id);
     });
   }
-  private async execute(item: QueueItem, signal: AbortSignal) {
-    const request = item.request;
+  private async execute({ request }: QueueItem, signal: AbortSignal) {
+    const { pi, queue, scheduler, agents, models, publisher } = this.runtime!;
     let slot: ReturnType<ProviderScheduler["session"]> | undefined;
     try {
-      const definition = this.agents!.agents.find(a => a.id === request.rootAgent);
+      const definition = agents.agents.find(a => a.id === request.rootAgent);
       if (!definition) throw new Error("Queued root agent no longer exists");
-      const fallback = this.hostPi?.defaultModel ?? this.providers!.defaultModel;
-      const binding = modelBinding(definition.model, fallback);
-      slot = this.scheduler!.session({ requestId: request.id, agentId: "agent-001", provider: binding.provider,
+      const binding = modelBinding(definition.model, pi.defaultModel);
+      slot = scheduler.session({ requestId: request.id, agentId: "agent-001", provider: binding.provider,
         model: binding.model, priority: request.priority! });
-      // Lazy admission: queued jobs do not construct Pi sessions or workspaces.
-      await slot.beforeWork(signal);
+      // Queued jobs do not construct Pi sessions or workspaces until admitted.
+      await slot.acquire(signal);
       if (!this.enabled() || signal.aborted) return;
-      await this.queue!.transition(request.id, "starting");
-      const resolved = (this.hostPi ?? this.catalogs!).resolve(this.agents!.agents);
-      const options: RunOptions = { storage: this.store.root, config: this.options.config ?? configRoot,
-        workspaceRoot: this.options.workspace ?? workspaceRoot, prompt: request.prompt, rootAgent: request.rootAgent,
-        selectedModel: fallback.model, registryURL: "https://openrouter.ai/api/v1/models", apiKey: "", hostPi: this.hostPi,
-        signal, ...(this.options.git === false ? {} : { git: { root: this.store.root } }),
-        managed: { request, configuration: { ...structuredClone(this.agents!), agents: resolved.agents }, models: resolved.models,
-          execution: { scheduler: this.scheduler!, priority: request.priority!, credentials: this.credentials ?? {}, initialSlot: slot },
-          onStorageFailure: () => this.halt() },
-        onAccepted: async ({ runId }) => { await this.queue!.transition(request.id, "running", runId); },
+      await queue.transition(request.id, "starting");
+      const options: RunOptions = { store: this.store, workspaceRoot, request, pi, models, publisher, signal,
+        configuration: agents, execution: { scheduler, priority: request.priority!, initialSlot: slot },
+        onStorageFailure: () => this.halt(),
+        onAccepted: async runId => { await queue.transition(request.id, "running", runId); },
       };
-      const result = await (this.options.runner ?? runOnce)(options);
-      await this.queue!.transition(request.id, result.outcome, result.runId);
-    } catch (error) {
-      this.options.onError?.(error, request.id);
-      // Never expose arbitrary provider/tool error prose (it can echo secrets).
-      if (!this.failed && !this.queue?.degraded) {
-        const state = this.queue!.item(request.id);
-        if (state?.status === "queued") {
-          if (!signal.aborted) {
-            await this.queue!.transition(request.id, "starting");
-            await this.queue!.transition(request.id, "failed", undefined, "Queued configuration is no longer executable. Inspect configuration and resubmit deliberately.");
-          }
+      const result = await runAgentTree(options);
+      await queue.transition(request.id, result.outcome, result.runId);
+    } catch {
+      // Never expose arbitrary provider/tool errors (they can echo secrets).
+      if (!this.failed && !queue.degraded) {
+        const state = queue.item(request.id);
+        if (state?.status === "queued" && !signal.aborted) {
+          await queue.transition(request.id, "starting");
+          await queue.transition(request.id, "failed", undefined, "Queued configuration is no longer executable. Inspect configuration and resubmit deliberately.");
         } else if (state && ["starting", "running"].includes(state.status)) {
-          await this.queue!.transition(request.id, signal.aborted || state.runId ? "interrupted" : "failed", undefined,
+          await queue.transition(request.id, signal.aborted || state.runId ? "interrupted" : "failed", undefined,
             "Execution stopped. Inspect saved records; no automatic retry or tool replay.");
         }
       }
-    } finally {
-      slot?.onEvent(undefined); slot?.close();
-    }
+    } finally { slot?.close(); }
   }
   async cancel(requestId: string) {
-    if (!this.enabled()) throw new SubmissionError(503, this.usesHostPi() ? "The native coordinator is not ready to cancel jobs."
-      : "Execution is not authorized.");
-    const item = this.queue!.item(requestId);
-    if (!item) throw new SubmissionError(404, "Unknown request.");
-    this.active.get(requestId)?.controller.abort();
-    await this.active.get(requestId)?.done;
-    if (this.queue!.item(requestId)?.status === "queued") await this.queue!.transition(requestId, "cancelled");
+    if (!this.enabled()) throw new SubmissionError(503, "The coordinator is not ready to cancel jobs.");
+    const { queue } = this.runtime!;
+    if (!queue.item(requestId)) throw new SubmissionError(404, "Unknown request.");
+    const task = this.active.get(requestId);
+    task?.controller.abort();
+    await task?.done;
+    if (queue.item(requestId)?.status === "queued") await queue.transition(requestId, "cancelled");
   }
   stop(): Promise<void> {
     if (this.shutdown) return this.shutdown;
     this.stopping = true;
     this.shutdown = (async () => {
-      await this.authorization?.catch(() => {});
-      this.scheduler?.stop();
+      this.runtime?.scheduler.stop();
       for (const task of this.active.values()) task.controller.abort();
       await Promise.allSettled([...this.active.values()].map(t => t.done));
-      await this.queue?.idle(); await this.catalogs?.stop();
-      this.credentials = undefined; this.hostPi = undefined;
-      if (!this.usesHostPi() && this.options.configureTools !== false) { delete process.env.GITHUB_TOKEN; delete process.env.GH_TOKEN; }
-      if (this.ownsStore && !this.failed && !this.queue?.degraded) { await this.store.release(); this.ownsStore = false; }
+      await this.runtime?.queue.idle();
+      if (this.ownsStore && !this.failed && !this.runtime?.queue.degraded) await this.store.release();
     })();
     return this.shutdown;
   }
 }
 
-/** Private same-container control channel. Secrets travel only in activation,
- * never HTTP, argv, or the persistent Compose environment. One frame per socket.
- */
-export async function listenForActivation(dispatcher: RequestDispatcher, path = activationSocket) {
-  if (controlDirectory && path === activationSocket) {
+/** Private local CLI channel. One JSON frame per socket. */
+export async function listenForControl(dispatcher: RequestDispatcher, path = controlSocket) {
+  if (path === controlSocket) {
     await mkdir(controlDirectory, { mode: 0o700, recursive: true });
     const directory = await lstat(controlDirectory);
     if (!directory.isDirectory() || directory.uid !== process.getuid?.() || (directory.mode & 0o077) !== 0) {
@@ -286,12 +198,9 @@ export async function listenForActivation(dispatcher: RequestDispatcher, path = 
       void (async () => {
         const frame = text.slice(0, end); text = "";
         let data: any;
-        // JSON.parse failures can quote their input; activation frames carry secrets.
         try { data = JSON.parse(frame); } catch { data = undefined; }
-        if (typeof data !== "object" || data === null) {
-          console.error("refAInery activation channel rejected a malformed control frame.");
-          socket.end("rejected: Malformed control frame\n");
-          return;
+        if (!data || typeof data !== "object" || Array.isArray(data)) {
+          socket.end("rejected: Malformed control frame\n"); return;
         }
         try {
           if (data.type === "submit") {
@@ -302,28 +211,19 @@ export async function listenForActivation(dispatcher: RequestDispatcher, path = 
             socket.end(JSON.stringify(dispatcher.snapshot().requests.find(i => i.request.id === data.requestId) ?? null) + "\n");
           } else if (data.type === "cancel") {
             await dispatcher.cancel(data.requestId); socket.end("cancelled\n");
-          } else {
-            if (dispatcher.usesHostPi()) {
-              if (data.type !== "enable" || Object.keys(data).length !== 1) throw new Error("Unknown host control command");
-              await dispatcher.enable();
-            } else await dispatcher.enable(data);
-            socket.end("enabled\n");
-          }
+          } else socket.end("rejected: Unknown control command\n");
         } catch (error) {
-          // Surface the real cause in container logs and to the activation client;
-          // dispatcher errors describe state (locks, credentials by name), never values.
-          const reason = (error instanceof Error ? error.message : String(error))
-            .replace(/\s+/g, " ").trim().slice(0, 400) || "Unknown error";
-          console.error(`refAInery activation channel rejected a request: ${reason}`);
-          socket.end(`rejected: ${reason}\n`);
+          socket.end(`rejected: ${error instanceof SubmissionError ? error.message : "Control request failed"}\n`);
         }
       })();
     });
   });
-  server.listen(path); await once(server, "listening"); await chmod(path, 0o600);
+  server.listen(path); await once(server, "listening");
+  try { await chmod(path, 0o600); }
+  catch (error) { server.close(); throw error; }
   return server;
 }
-export function controlRequest(message: unknown, path = activationSocket): Promise<string> {
+export function controlRequest(message: unknown, path = controlSocket): Promise<string> {
   return new Promise((resolve, reject) => {
     const socket = connect(path); let text = "";
     socket.setEncoding("utf8");

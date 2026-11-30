@@ -1,4 +1,4 @@
-// Real published JSONL and disposable indexes; only offline faux model calls.
+// Real workflow journals and synthetic JSONL; no model calls.
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -6,31 +6,50 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { chromium } from 'playwright-core';
 import { createAppServer } from '../source/server.ts';
-import { loadTimeline } from '../source/backend/timeline.ts';
+import { loadTimeline } from './helpers/reference-timeline.ts';
 import { timelineFixture } from './helpers/timeline-fixture.mjs';
 import { assistant } from './helpers/jsonl.mjs';
-import { currentJsonlFixture } from './helpers/current-run.mjs';
-import { runOnce } from '../source/backend/runner.ts';
-import { modelConfiguration } from '../source/environment.ts';
+import { currentJsonlFixture, fixtureSession } from './helpers/current-run.mjs';
+
+async function goalFixture(directory, prompt, report, assignment) {
+  const root = await currentJsonlFixture(directory, prompt);
+  const { flow, store } = root, id = flow.state.rootAgentId;
+  let count = 0;
+  async function tool(worker, agent, name, args) {
+    const toolCallId = `fixture-call-${++count}`;
+    worker.manager.appendMessage(assistant([{ type: 'toolCall', name, id: toolCallId, arguments: args }], 'toolUse'));
+    await worker.publish();
+    const details = await flow.action(agent, worker.session.sessionId, toolCallId, name, args);
+    worker.manager.appendMessage({ role: 'toolResult', toolName: name, toolCallId, details, isError: false,
+      timestamp: Date.now(), content: [{ type: 'text', text: JSON.stringify(details) }] });
+    await worker.publish();
+  }
+  if (assignment) {
+    await tool(root, id, 'get_goal', {});
+    await tool(root, id, 'spawn_agent', { kind: 'tester', title: 'Verify targets', goal: assignment });
+    await flow.dispatch();
+    const childId = flow.state.activeAgentId, path = `sessions/${childId}-001.jsonl`;
+    const child = fixtureSession(store, flow, path);
+    await flow.startSession(childId, child.session.sessionId, path);
+    child.manager.appendMessage({ role: 'user', content: assignment, timestamp: Date.now() });
+    await tool(child, childId, 'get_goal', {});
+    await tool(child, childId, 'update_goal', { status: 'blocked', report: 'Exact blocked child report <script>window.fixturePwned=true</script>' });
+    await flow.settleSubmission(childId);
+    root.manager.appendMessage({ role: 'custom', customType: 'refainery-child-result', display: true,
+      details: { result: flow.childResult(childId) }, content: 'Saved child result', timestamp: Date.now() });
+  }
+  await tool(root, id, 'update_goal', { status: 'complete', report });
+  await flow.settleSubmission(id);
+  return flow.state;
+}
 
 const directory = await mkdtemp(join(tmpdir(), 'refainery-browser-timeline-'));
 let browser, server;
 try {
-  const config = '/app/tests/fixtures/config', model = await modelConfiguration(config);
   const submittedReport = 'Verified report submitted through update_goal. <script>window.fixturePwned=true</script>';
-  const submitted = await runOnce({ config, storage: directory, prompt: 'Test explicit report presentation', apiKey: '',
-    selectedModel: model.model, contextWindow: model.contextWindow, compactionReserveTokens: model.compactionReserveTokens,
-    registryURL: join(config, model.registry), scenario: { prompt: 'Test explicit report presentation', rootAgent: 'tester', responses: [
-      { agent: 'tester', tool: 'update_goal', arguments: { status: 'complete', report: submittedReport } },
-    ] } });
+  const submitted = await goalFixture(directory, 'Test explicit report presentation', submittedReport);
   const handoffTask = 'Build Quad-Fat macOS and iOS binaries.\n' + 'Exact requirement. '.repeat(180) + '\nEND ASSIGNMENT <script>window.fixturePwned=true</script>';
-  const handoffRun = await runOnce({ config, storage: directory, prompt: 'Original handoff request', apiKey: '',
-    selectedModel: model.model, contextWindow: model.contextWindow, compactionReserveTokens: model.compactionReserveTokens,
-    registryURL: join(config, model.registry), scenario: { prompt: 'Original handoff request', rootAgent: 'orchestrator', responses: [
-      { agent: 'orchestrator', tool: 'spawn_agent', arguments: { kind: 'tester', title: 'Verify targets', goal: handoffTask } },
-      { agent: 'tester', tool: 'update_goal', arguments: { status: 'blocked', report: 'Exact blocked child report <script>window.fixturePwned=true</script>' } },
-      { agent: 'orchestrator', tool: 'update_goal', arguments: { status: 'complete', report: 'Parent assessed child evidence.' } },
-    ] } });
+  const handoffRun = await goalFixture(directory, 'Original handoff request', 'Parent assessed child evidence.', handoffTask);
   const { store, flow } = await timelineFixture(directory, { padding: 240 });
   const interrupted = await timelineFixture(directory, { interrupted: true });
   const live = await currentJsonlFixture(directory, 'Live completed-response fixture');
@@ -39,10 +58,10 @@ try {
   const mixed = all.find(item => item.blocks.some(block => block.callId === 'fixture-command'));
   const toolOnly = all.find(item => item.blocks.length === 1 && item.blocks[0].callId === 'session-local-call');
   let dispatches = 0;
-  server = createAppServer(undefined, store, 'test', { enabled: () => false, busy: () => false, submit: () => { dispatches++; } });
+  server = createAppServer(store, { enabled: () => false, busy: () => false, submit: () => { dispatches++; } });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch({ headless: true });
+  browser = await chromium.launch({ executablePath: process.env.REFAINERY_TEST_CHROMIUM, headless: true });
   const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
   const requests = [], errors = [], violations = [];
   page.on('request', request => requests.push(request));
@@ -321,19 +340,13 @@ try {
   assert.deepEqual(JSON.parse(await paddedCard.locator('.json-payload pre').textContent()), padded.payload);
 
   // Exact per-response tokens/cost/timing are visible without expanding payloads.
-  const intent = { schemaVersion: 2, id: 'call-browser', runId: live.flow.state.runId, sessionId: live.session.sessionId,
-    agentId: 'orchestrator', agentInstanceId: live.flow.state.rootAgentId, revision: 1, startedAt: new Date().toISOString(), endedAt: null, status: 'started',
-    provider: 'openrouter', requestedModel: 'fixture', actualModel: null, actualModelSource: null, providerResponseId: null,
-    registrySnapshotId: null, registryFreshness: 'unavailable', providerUsage: null, reportedCost: null, normalizedUsage: null };
-  await live.flow.recordInference(intent);
-  live.manager.appendMessage({ ...assistant('Completed response with accounting.'), provider: 'openrouter', responseId: 'browser-response', durationMs: 1250 });
+  const reply = assistant('Completed response with Pi usage.');
+  live.manager.appendMessage({ ...reply, provider: 'openrouter', durationMs: 1250,
+    usage: { ...reply.usage, cost: { ...reply.usage.cost, total: 0.001 } } });
   await live.publish();
-  await live.flow.recordInference({ ...intent, revision: 2, endedAt: new Date().toISOString(), status: 'stop', providerResponseId: 'browser-response',
-    reportedCost: { amount: '0.001', currency: 'USD', source: 'provider-stream.usage.cost' } });
   const liveBase = `${origin}/jobs/${live.flow.state.runId}`;
   await visit(`${liveBase}?order=desc&toolErrors=0`);
-  assert.match(await page.locator('.response-stats').first().textContent(), /Round 1.*1\.25s.*\$0\.001.*provider-reported/);
-  assert.match(await page.locator('#accounting-note').textContent(), /Cost coverage 1\/1/);
+  assert.match(await page.locator('.response-stats').first().textContent(), /1\.25s.*\$0\.001.*Pi estimate/);
   assert.equal(await page.locator('.record-body').count(), 0);
 
   // Optional completed-activity refresh: no overlap/streaming, hidden-tab pause,

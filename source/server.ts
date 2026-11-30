@@ -3,11 +3,9 @@ import { createServer } from "node:http";
 import { isIPv4 } from "node:net";
 import { hostname } from "node:os";
 import { Store, requireText } from "./backend/storage.ts";
-import { loadProduction, loadRun, UnsupportedRunError } from "./backend/workflow.ts";
+import { loadRequestHistory, loadRun, UnsupportedRunError } from "./backend/workflow.ts";
 import { readSession } from "./backend/sessions.ts";
-import { SCRIPT_FREE_DOCUMENT_POLICY } from "./backend/pi-export.ts";
 import { SubmissionError, type WebDispatch } from "./backend/web-dispatch.ts";
-import { loadTimeline, timelinePage } from "./backend/timeline.ts";
 import { loadAgentConfiguration, selectableRootCatalog } from "./backend/agent-config.ts";
 import { configRoot } from "./environment.ts";
 import { TimelineReader } from "./backend/timeline-reader.ts";
@@ -33,16 +31,13 @@ async function rootAgentCatalog(root: string) {
   return selectableRootCatalog(await loadAgentConfiguration(root));
 }
 
-// Preserve the saved-record API and existing caller argument positions.
-// Historical design-fixture serving has been retired.
-export function createAppServer(_preview?: undefined, production?: Store,
-  environment: "test" | "prod" = "prod", dispatch?: WebDispatch,
+export function createAppServer(store?: Store, dispatch?: WebDispatch,
   configurationRoot = configRoot, cacheDirectory?: string) {
   const network = process.env.REFAINERY_BIND === "0.0.0.0";
   const machine = hostname().toLowerCase();
   const hostnames = new Set([machine, `${machine.split(".")[0]}.local`,
     ...(process.env.REFAINERY_NETWORK_HOSTNAMES ?? "").toLowerCase().split(",").map(name => name.trim()).filter(Boolean)]);
-  const viewer = production ? new TimelineReader(production, cacheDirectory) : undefined;
+  const viewer = store ? new TimelineReader(store, cacheDirectory) : undefined;
   const assetResponses = new AssetResponses(assets);
   const server = createServer(async (request, response) => {
     response.setHeader("X-Content-Type-Options", "nosniff");
@@ -129,7 +124,7 @@ export function createAppServer(_preview?: undefined, production?: Store,
     }
 
     if (pathname === "/api/status") {
-      sendJSON(200, { environment, access: network ? "network" : "local", enabled: !!dispatch?.enabled(),
+      sendJSON(200, { access: network ? "network" : "local", enabled: !!dispatch?.enabled(),
         busy: dispatch?.busy() ?? false, halted: dispatch?.snapshot?.().halted ?? false });
       return;
     }
@@ -145,19 +140,19 @@ export function createAppServer(_preview?: undefined, production?: Store,
     // No user-supplied path is ever passed to the filesystem.
     if (pathname === "/api/requests") {
       try {
-        const data = production ? await loadProduction(production) : { requests: [], runs: [], asOf: new Date().toISOString() };
+        const data = store ? await loadRequestHistory(store) : { requests: [], runs: new Map<string, Awaited<ReturnType<typeof loadRun>>>(), asOf: new Date().toISOString() };
         const runtime = dispatch?.snapshot?.();
-        const queued = runtime && (runtime.requests.length || dispatch?.enabled()) ? runtime.requests : production ? await readQueue(production) : [];
+        const queued = runtime?.requests ?? (store ? await readQueue(store) : []);
         const queueById = new Map(queued.map(item => [item.request.id, item]));
         const activity = new Map(runtime?.activity.map(item => [item.requestId, item]) ?? []);
         const requests = data.requests.map(request => {
           const queuedItem = queueById.get(request.id);
           const scheduled = activity.get(request.id);
-          const run = data.runs.find(run => run.requestId === request.id);
-          const state = run?.checkpoints.at(-1);
+          const run = data.runs.get(request.id);
+          const state = run?.state;
           const binding = state?.configuration.agents.find(agent => agent.id === request.rootAgent)?.model;
           return { id: request.id, prompt: request.prompt, receivedAt: request.receivedAt,
-            runId: run?.id ?? queuedItem?.runId ?? null, status: queuedItem?.status ?? state?.status ?? "not-started",
+            runId: state?.runId ?? null, status: queuedItem?.status ?? state?.status ?? "not-started",
             priority: request.priority ?? "user-initiated", source: request.source,
             scheduling: scheduled ?? null,
             archived: run?.metadata.isArchived ?? false,
@@ -169,23 +164,9 @@ export function createAppServer(_preview?: undefined, production?: Store,
             provider: scheduled?.provider ?? (typeof binding === "object" ? binding.provider : undefined) ?? state?.configuration.models[0]?.provider ?? null,
             summary: state?.resultSummary ?? queuedItem?.error ?? null };
         }).sort((a, b) => b.receivedAt.localeCompare(a.receivedAt) || b.id.localeCompare(a.id));
-        sendJSON(200, { environment, asOf: data.asOf, enabled: !!dispatch?.enabled(),
+        sendJSON(200, { asOf: data.asOf, enabled: !!dispatch?.enabled(),
           busy: dispatch?.busy() ?? false, providers: runtime?.providers ?? [], halted: runtime?.halted ?? false, requests });
       } catch { sendJSON(503, { error: "Saved requests are unavailable or invalid. No work was resumed. Inspect storage before submitting." }); }
-      return;
-    }
-    if (pathname === "/api/preview" || pathname === "/api/v1/preview") {
-      try {
-        const data = production ? { ...await loadProduction(production), mode: environment === "test" ? "test" : "production", recordSource: "saved", environment } :
-          { mode: "production" };
-        response.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-        response.end(request.method === "HEAD" ? undefined : JSON.stringify(data));
-      } catch {
-        response.writeHead(503, { "Content-Type": "application/json; charset=utf-8" });
-        response.end(request.method === "HEAD" ? undefined : JSON.stringify({
-          error: "Production records unavailable or invalid. No rollback attempted.",
-        }));
-      }
       return;
     }
     const indexedAPI = /^\/api\/jobs\/(run-[a-zA-Z0-9-]+)\/(timeline|revision|records\/([a-zA-Z0-9_-]+))$/.exec(pathname);
@@ -194,7 +175,7 @@ export function createAppServer(_preview?: undefined, production?: Store,
       const params = new URL(request.url!, "http://localhost").searchParams;
       try {
         if (action === "timeline") {
-          sendJSON(200, { ...await viewer.page(runId, parseTimelineQuery(params)), environment });
+          sendJSON(200, await viewer.page(runId, parseTimelineQuery(params)));
         } else {
           const allowed = recordId ? ["revision", "download"] : ["revision"];
           if ([...params.keys()].some(key => !allowed.includes(key) || params.getAll(key).length !== 1) ||
@@ -218,37 +199,10 @@ export function createAppServer(_preview?: undefined, production?: Store,
       }
       return;
     }
-    const jobAPI = /^\/api\/jobs\/(run-[a-zA-Z0-9-]+)(\/snapshot)?$/.exec(pathname);
-    if (jobAPI && production) {
-      const query = new URL(request.url!, "http://localhost").searchParams;
-      const fullSnapshot = jobAPI[2] === "/snapshot";
-      const offset = Number(query.get("offset") ?? 0), limit = Number(query.get("limit") ?? 100);
-      if (fullSnapshot && [...query.keys()].some(key => key !== "revision")) {
-        sendJSON(400, { error: "A full snapshot does not accept paging parameters." }); return;
-      }
-      if (!fullSnapshot && (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 200 ||
-          (offset > 0 && !query.has("revision")))) {
-        sendJSON(400, { error: "Invalid page. Continuation pages require a snapshot revision." }); return;
-      }
-      try {
-        const timeline = await loadTimeline(production, jobAPI[1]);
-        if (query.has("revision") && query.get("revision") !== timeline.revision) {
-          sendJSON(409, { error: "Saved progress changed. Reload the page to read a new snapshot." }); return;
-        }
-        if (offset > timeline.totalItems) { sendJSON(400, { error: "Invalid offset." }); return; }
-        // The viewer reads one complete validated snapshot. Keep the existing
-        // bounded, revision-pinned page API for other saved-record consumers.
-        sendJSON(200, { ...(fullSnapshot ? timeline : timelinePage(timeline, offset, limit)), environment });
-      } catch (error) {
-        sendJSON(error instanceof UnsupportedRunError ? error.status : 503,
-          { error: error instanceof UnsupportedRunError ? error.message : "Job records are unavailable or invalid. Nothing was resumed or repaired." });
-      }
-      return;
-    }
     const sessionAPI = /^\/api\/v2\/sessions\/(run-[a-zA-Z0-9-]+)\/([a-zA-Z0-9-]+)(\/download)?$/.exec(pathname);
-    if (production && sessionAPI) {
+    if (store && sessionAPI) {
       try {
-        const run = await loadRun(production, sessionAPI[1]);
+        const run = await loadRun(store, sessionAPI[1], async () => {});
         const publication = run.sessions.find(session => session.sessionId === sessionAPI[2]);
         if (!publication) { response.writeHead(404); response.end(); return; }
         const query = new URL(request.url!, "http://localhost").searchParams;
@@ -258,7 +212,7 @@ export function createAppServer(_preview?: undefined, production?: Store,
         }
         const revision = query.get("revision");
         if (revision && revision !== publication.sha256) { response.writeHead(409); response.end(); return; }
-        const session = await readSession(production, `runs/${sessionAPI[1]}`, publication);
+        const session = await readSession(store, `runs/${sessionAPI[1]}`, publication);
         if (sessionAPI[3]) {
           response.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "Content-Disposition": `attachment; filename="${publication.sessionId}.jsonl"` });
           response.end(request.method === "HEAD" ? undefined : session.content);
@@ -267,27 +221,13 @@ export function createAppServer(_preview?: undefined, production?: Store,
           response.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
           response.end(request.method === "HEAD" ? undefined : JSON.stringify({ schemaVersion: 2,
             runId: run.state.runId, status: run.state.status, phase: run.state.phase,
-            savedAt: run.history.at(-1)!.savedAt, journal: run.journal, publication,
+            savedAt: run.state.savedAt, journal: run.journal, publication,
             header: session.header, entries: session.entries.slice(offset, end),
             offset, nextOffset: end < publication.entries ? end : null }));
         }
-      } catch { response.writeHead(503); response.end(request.method === "HEAD" ? undefined : "Session unavailable or invalid"); }
-      return;
-    }
-    const productionDocument = /^\/production\/v1\/documents\/(run-[a-zA-Z0-9-]+)\/((?:plans|handovers)\/[a-zA-Z0-9_-]+\.md)$/.exec(pathname);
-    if (production && productionDocument) {
-      try {
-        const [, runId, path] = productionDocument;
-        const data = await loadRun(production, runId);
-        const document = data.documents.find(doc => doc.path === path);
-        if (!document) {
-          response.writeHead(404); response.end(); return;
-        }
-        response.setHeader("Content-Security-Policy", SCRIPT_FREE_DOCUMENT_POLICY);
-        response.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
-        response.end(request.method === "HEAD" ? undefined : document.text);
-      } catch {
-        response.writeHead(503); response.end(request.method === "HEAD" ? undefined : "Production document unavailable\n");
+      } catch (error) {
+        response.writeHead(error instanceof UnsupportedRunError ? error.status : 503);
+        response.end(request.method === "HEAD" ? undefined : "Session unavailable or invalid");
       }
       return;
     }

@@ -1,5 +1,0 @@
-{
-  "schemaVersion": 3,
-  "rootAgent": "orchestrator",
-  "agents": ["orchestrator", "implementer", "tester"]
-}

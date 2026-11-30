@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 
-export type PiRecord = Record<string, any> & { type: string };
+type PiRecord = Record<string, any> & { type: string };
 const recordLimit = 64 * 1024 * 1024;
 const rpcTimeout = 20_000;
 
@@ -15,10 +15,8 @@ export class PiRpc {
   private failure?: Error;
   private closing?: Promise<void>;
   private exited: Promise<void>;
-  private readonly onEvent?: (event: PiRecord) => void;
 
-  constructor(executable: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, onEvent?: (event: PiRecord) => void) {
-    this.onEvent = onEvent;
+  constructor(executable: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
     this.child = spawn(executable, ["--mode", "rpc", ...args], { cwd, env, detached: true, stdio: "pipe" });
     const decoder = new StringDecoder("utf8");
     let buffer = "";
@@ -65,7 +63,6 @@ export class PiRpc {
       return;
     }
     if (record.type === "agent_settled") this.settled?.({ aborted: record.aborted === true });
-    this.onEvent?.(record);
   }
   async command<T = any>(type: string, data: Record<string, unknown> = {}, timeout = rpcTimeout): Promise<T> {
     if (this.failure) throw this.failure;

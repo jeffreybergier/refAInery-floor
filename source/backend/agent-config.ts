@@ -9,8 +9,8 @@ import { parseAgentYAML } from "./agent-yaml.ts";
 import { loadAgentGuidance, type AgentGuidance } from "./agent-guidance.ts";
 import { emptyPrompts, lifecycleNames, validateLifecycleTools, type LifecyclePrompts } from "./lifecycle-tools.ts";
 
-import type { HostTool } from "../extensions/host-tools.ts";
-import type { ModelBinding } from "./providers.ts";
+import type { ModelBinding } from "./models.ts";
+interface HostTool { description: string }
 
 interface AgentFields {
   id: string; name: string; instructions: string; model?: string | ModelBinding;
@@ -23,15 +23,13 @@ export interface AgentDefinition extends AgentFields {
 }
 export const agentTools = ["get_goal", "update_goal", "spawn_agent", "agent_type_list",
   "read", "write", "edit", "bash", "skill_list", "skill_read"];
-export const retiredWebTools = ["web_search", "web_fetch"];
 export interface AgentConfiguration {
   schemaVersion: 3; rootAgent: string; rootAgents?: string[]; agents: AgentDefinition[];
-  runtime: { schemaVersion: 1; maxInferenceCalls: number; promptTimeoutMs: number };
+  runtime: { schemaVersion: 1; promptTimeoutMs: number };
   skills: Awaited<ReturnType<typeof loadSkills>>;
   guidance: AgentGuidance;
   hostTools?: Record<string, HostTool>;
-  extensions: { name: string; code: string; sha256: string }[];
-  sdkVersion: string; toolCatalogVersion: string;
+  toolCatalogVersion: string;
 }
 const requiredRootTools = ["get_goal", "update_goal"];
 const canStart = (agent: AgentDefinition) => requiredRootTools.every(tool => agent.availableTools.includes(tool));
@@ -140,7 +138,7 @@ async function load(root: string): Promise<AgentConfiguration> {
   if (hasToolsFile) {
     const validate = await compile("host-tools");
     const value = JSON.parse(await safeRead(root, "tools.json"));
-    if (!validate(value) || Object.keys(value).some(name => agentTools.includes(name) || retiredWebTools.includes(name))) {
+    if (!validate(value) || Object.keys(value).some(name => agentTools.includes(name))) {
       throw new Error("Invalid tools.json: expected host tool descriptions with non-reserved names");
     }
     hostTools = value;
@@ -151,9 +149,6 @@ async function load(root: string): Promise<AgentConfiguration> {
     const agent = await resolve(`config:${id}`);
     if (!agent.name.trim()) throw new Error(`agents/${id}.yaml: concrete agent requires its own name`);
     validateLifecycleTools(agent.prompts, `agents/${id}.yaml`);
-    // Older catalogs still load after retirement; only the host pw tool can
-    // browse in new runs. Keep old grants readable in frozen run histories.
-    agent.availableTools = agent.availableTools.filter(tool => !retiredWebTools.includes(tool));
     const unknown = agent.availableTools.find(tool => !agentTools.includes(tool) && !Object.hasOwn(hostTools ?? {}, tool));
     if (unknown) throw new Error(`Invalid agent ${id}: undeclared tool ${unknown}`);
     const missing = agent.allowedAgents.filter(child => !manifest.agents.includes(child));
@@ -188,24 +183,18 @@ async function load(root: string): Promise<AgentConfiguration> {
       }
     }
   }
-  let runtime = { schemaVersion: 1 as const, maxInferenceCalls: 0, promptTimeoutMs: 0 };
+  let runtime = { schemaVersion: 1 as const, promptTimeoutMs: 0 };
   let hasRuntime = true;
   try { await lstat(join(root, "runtime.json")); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; hasRuntime = false; }
   if (hasRuntime) {
     const value = JSON.parse(await safeRead(root, "runtime.json"));
-    const schema = JSON.parse(await readFile(new URL("../../schemas/config/v1/runtime.schema.json", import.meta.url), "utf8"));
+    const schema = JSON.parse(await readFile(new URL("../../schemas/config/runtime.schema.json", import.meta.url), "utf8"));
     const validateRuntime = ajv.compile<AgentConfiguration["runtime"]>(schema);
     if (!validateRuntime(value)) throw new Error("Invalid runtime configuration");
     runtime = { ...value, promptTimeoutMs: value.promptTimeoutMs ?? 0 };
   }
-  const extensions = [];
-  for (const name of ["workflow", "skills", ...(hostTools ? ["host-tools"] : [])]) {
-    const code = await readFile(new URL(`../extensions/${name}.ts`, import.meta.url), "utf8");
-    extensions.push({ name, code, sha256: hash(code) });
-  }
   return { schemaVersion: 3, rootAgent: manifest.rootAgent,
     ...(manifest.rootAgents ? { rootAgents: manifest.rootAgents } : {}), agents, runtime, skills, guidance,
-    ...(hostTools ? { hostTools } : {}),
-    extensions, sdkVersion: "1.5.0", toolCatalogVersion: "refainery-tools-v14" };
+    ...(hostTools ? { hostTools } : {}), toolCatalogVersion: "refainery-tools-v14" };
 }

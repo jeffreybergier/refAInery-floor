@@ -7,8 +7,8 @@ const ajv = new Ajv2020({ strict: true });
 const addFormats = addFormatsModule as unknown as (instance: Ajv2020) => void;
 addFormats(ajv);
 const request = ajv.compile<RequestRecord>(JSON.parse(readFileSync(
-  new URL("../../schemas/storage/v1/request.schema.json", import.meta.url), "utf8")));
+  new URL("../../schemas/storage/v2/request.schema.json", import.meta.url), "utf8")));
 
 export function validateRequest(value: unknown): asserts value is RequestRecord {
-  if (!request(value)) throw new Error("Invalid production request");
+  if (!request(value)) throw new Error("Invalid intake request");
 }

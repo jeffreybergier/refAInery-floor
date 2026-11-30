@@ -43,8 +43,7 @@ function renderRequest(request) {
   card.append(element('p', 'request-meta', `Received ${date(request.receivedAt)} · ${request.endedAt ? 'Ended' : 'Saved'} ${date(request.endedAt ?? request.savedAt)}`));
   card.append(element('p', 'request-meta', [request.priority?.replaceAll('-', ' '), request.source,
     request.scheduling?.agentId ?? request.rootAgent, request.provider, request.model,
-    request.phase?.replaceAll('-', ' '), request.scheduling?.reserved ? 'Capacity reserved' :
-      request.scheduling?.phase === 'waiting-for-tool' && !request.scheduling.slotHeld ? 'Yielded' : null].filter(Boolean).join(' · ')));
+    request.phase?.replaceAll('-', ' ')].filter(Boolean).join(' · ')));
   if (request.summary) card.append(element('p', 'request-summary', request.summary));
   if (enabled && active) {
     const cancel = element('button', 'btn btn-sm btn-outline-secondary', 'Cancel request');
@@ -78,7 +77,7 @@ async function loadRequests() {
     historyStatus.hidden = data.requests.length > 0;
     const providers = document.querySelector('#provider-list');
     for (const provider of data.providers ?? []) {
-      providers.append(element('p', 'mb-1', `${provider.provider}: ${provider.occupiedSlots} / ${provider.allowedSimultaneousSessions || 'unlimited'} slots · ${provider.modelCalls} model calls · ${provider.waiting} waiting · ${provider.reservedSlots} reserved`));
+      providers.append(element('p', 'mb-1', `${provider.provider}: ${provider.occupiedSlots} / ${provider.allowedSimultaneousSessions || 'unlimited'} slots · ${provider.waiting} waiting`));
     }
     document.querySelector('#provider-capacity').hidden = !(data.providers?.length);
   } catch (error) {
@@ -103,7 +102,7 @@ async function loadRequests() {
   }
   if (!data) return;
   if (data.halted) showStatus('Scheduling halted after a storage failure. Inspect saved records before restarting.');
-  else if (!data.enabled) showStatus(data.environment === 'test' ? 'Viewing only. Execution is disabled in test mode.' : 'Submission is unavailable. Check the server status.');
+  else if (!data.enabled) showStatus('Submission is unavailable. Check the server status.');
   else if (retry) showStatus('An earlier submission was not confirmed. Submit unchanged to retry safely with the same request ID.');
   else showStatus('Goals are queued by priority. Runs may incur charges and modify shared storage and workspaces.');
 }

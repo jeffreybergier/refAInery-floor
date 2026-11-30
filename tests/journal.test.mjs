@@ -56,9 +56,9 @@ test('journal write failure poisons all later writes instead of continuing with 
   await assert.rejects(journal.append('document', { third: true }), /degraded/);
 });
 
-test('execution provenance records the shared container exactly once', async t => {
+test('execution provenance records the host RPC worker exactly once', async t => {
   const { flow, store } = await jsonlFixture(await directory(t));
-  const data = { mode: 'shared-container', tools: 'pi-built-in', workspace: '/storage-repo/test/workspaces/request-test' };
+  const data = { mode: 'host-pi-rpc', tools: 'pi-built-in', workspace: flow.workspace };
   await flow.journal.append('execution', data);
   const saved = await loadRun(store, flow.state.runId);
   assert.deepEqual(saved.execution, data);
@@ -95,7 +95,7 @@ test('native full-tree history retains abandoned branches and opaque custom entr
   assert.equal(native.entries.find(entry => entry.id === custom).parentId, userId);
   assert.equal(native.entries.find(entry => entry.id === active).parentId, custom);
   assert.equal(publication.leafId, active);
-  assert(!manager.buildSessionProjection().messages.some(message => message.customType === 'refainery.probe'));
+  assert.deepEqual(native.entries.find(entry => entry.id === custom).data, { marker: true });
 });
 
 test('publication validation rejects truncated files, symlinks, malformed trees and pending messages', async t => {
@@ -119,7 +119,7 @@ test('HTTP pagination is bounded and revision-pinned while a live session grows'
   const { flow, store, manager, publish } = await jsonlFixture(await directory(t));
   for (let i = 0; i < 205; i++) manager.appendMessage(assistant(`Message ${i}`));
   await publish();
-  const server = createAppServer(undefined, store, 'test');
+  const server = createAppServer(store);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
   const url = `http://127.0.0.1:${server.address().port}/api/v2/sessions/${flow.state.runId}/${flow.state.agents[0].sessions[0].sessionId}`;

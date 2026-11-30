@@ -1,4 +1,4 @@
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import type { PiMessage } from "../extensions/pi-api.ts";
 
 export const toolOnlyRoundInterval = 20;
 
@@ -10,15 +10,15 @@ export class ToolOnlyRounds {
   private rounds = 0;
   get due() { return this.rounds >= toolOnlyRoundInterval; }
 
-  observe(message: AssistantMessage) {
+  observe(message: PiMessage) {
     if (message.provider === "refainery") return;
-    if (message.content.some(block => block.type === "text" && block.text.trim())) {
+    if (message.content.some(block => block.type === "text" && block.text?.trim())) {
       this.rounds = 0;
       return;
     }
     // Failed/truncated attempts are not completed tool rounds. Leave existing
     // recovery/error handling alone; a loop check must not create a retry.
-    if (["error", "aborted", "length"].includes(message.stopReason)) return;
+    if (["error", "aborted", "length"].includes(message.stopReason ?? "")) return;
     if (message.content.some(block => block.type === "toolCall")) {
       this.rounds = Math.min(this.rounds + 1, toolOnlyRoundInterval);
     }

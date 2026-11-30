@@ -1,7 +1,5 @@
 import { open, realpath } from "node:fs/promises";
-import { dirname, relative } from "node:path";
-import type { AgentSession } from "@earendil-works/pi-coding-agent";
-import { Store, syncDirectory } from "./storage.ts";
+import type { Store } from "./storage.ts";
 import { digest } from "./journal.ts";
 
 export interface SessionPublication {
@@ -43,30 +41,6 @@ export function validateSessionEntry(entry: any, ids: Set<string>) {
     throw new Error("Invalid Pi session tree");
   }
   ids.add(entry.id);
-}
-
-/** Called only from awaited runner/agent boundaries, never public message_end. */
-export async function captureSession(store: Store, prefix: string, session: AgentSession): Promise<SessionPublication | null> {
-  if (!session.sessionFile) throw new Error("Persistent Pi session required");
-  const path = relative(store.path(prefix), session.sessionFile);
-  if (!sessionPath(path)) throw new Error("Invalid session path");
-  let handle;
-  try { handle = await open(session.sessionFile, "r"); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT" && !session.sessionManager.getEntries().some(e => e.type === "message" && ["user", "assistant"].includes(e.message.role))) return null;
-    throw error;
-  }
-  try {
-    await handle.sync();
-    const bytes = await handle.readFile();
-    const publication = { path, sessionId: session.sessionId, bytes: bytes.length, sha256: digest(bytes),
-      leafId: session.sessionManager.getLeafId(), entries: session.sessionManager.getEntries().length };
-    validatePublication(publication);
-    parseSession(bytes.toString("utf8"), publication);
-    await syncDirectory(dirname(session.sessionFile));
-    await syncDirectory(store.path(prefix));
-    return publication;
-  } finally { await handle.close(); }
 }
 
 /** Read exactly the durable prefix. Unpublished native appends are invisible. */

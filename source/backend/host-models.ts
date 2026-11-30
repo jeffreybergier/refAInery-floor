@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
-import { access, readFile } from "node:fs/promises";
+import { access } from "node:fs/promises";
 import { constants } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { bindingKey, modelBinding, providerConfiguration, type FrozenModel, type ModelBinding } from "./providers.ts";
+import { bindingKey, modelBinding, type FrozenModel, type ModelBinding } from "./models.ts";
+import { safeRead } from "./storage.ts";
 import { PiRpc } from "./pi-rpc.ts";
 import type { AgentDefinition } from "./agent-config.ts";
 
@@ -17,19 +18,12 @@ interface PiModel { provider: string; id: string; contextWindow: number; maxToke
 interface HostPolicy { defaultModel?: ModelBinding; capacity: Record<string, number> }
 
 /** Only refAInery policy lives here. Pi resolves all transports and credentials. */
-export async function hostPolicy(config: string): Promise<HostPolicy> {
+async function hostPolicy(config: string): Promise<HostPolicy> {
   let value: any;
-  try { value = JSON.parse(await readFile(join(config, "host.json"), "utf8")); }
+  try { value = JSON.parse(await safeRead(config, "host.json")); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new Error("Invalid host.json");
-    try {
-      const legacy = await providerConfiguration(config);
-      return { defaultModel: legacy.defaultModel,
-        capacity: Object.fromEntries(legacy.providers.map(p => [p.id, p.allowedSimultaneousSessions])) };
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-      return { capacity: {} };
-    }
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { capacity: {} };
+    throw new Error("Invalid host.json");
   }
   const obj = (x: unknown) => x !== null && typeof x === "object" && !Array.isArray(x);
   const binding = value?.defaultModel;
@@ -42,21 +36,20 @@ export async function hostPolicy(config: string): Promise<HostPolicy> {
   return { defaultModel: binding, capacity: value.capacity ?? {} };
 }
 
-export interface HostPiOptions { executable?: string; env?: NodeJS.ProcessEnv; toolAllowlist?: string }
 export interface HostPi {
   executable: string; env: NodeJS.ProcessEnv; version: string; toolAllowlist: string;
   defaultModel: ModelBinding; capacity: Record<string, number>;
   resolve(agents: AgentDefinition[]): { agents: AgentDefinition[]; models: FrozenModel[] };
 }
 
-export async function discoverHostPi(config: string, options: HostPiOptions = {}): Promise<HostPi> {
+export async function discoverHostPi(config: string): Promise<HostPi> {
   const policy = await hostPolicy(config);
-  const env = { ...(options.env ?? process.env) };
+  const env = { ...process.env };
   const home = env.HOME || homedir();
   const managed = join(home, ".pi/agent/bin/pi");
-  const executable = options.executable ?? env.REFAINERY_PI_BIN ??
+  const executable = env.REFAINERY_PI_BIN ??
     (await access(managed, constants.X_OK).then(() => managed, () => "pi"));
-  const toolAllowlist = options.toolAllowlist ?? env.REFAINERY_HOST_TOOL_ALLOWLIST ??
+  const toolAllowlist = env.REFAINERY_HOST_TOOL_ALLOWLIST ??
     join(env.XDG_CONFIG_HOME || join(home, ".config"), "refainery/host-tools.json");
   let version;
   try { version = (await exec(executable, ["--version"], { env, timeout: 10_000 })).stdout.trim(); }
@@ -86,7 +79,7 @@ export async function discoverHostPi(config: string, options: HostPiOptions = {}
         }
         // Do not publish a model's URL, headers, environment or credentials.
         return { id: index ? `model-${index + 1}` : "default", provider: model.provider, modelId: model.id,
-          contextWindow: model.contextWindow, reasoning: model.reasoning, input: [...model.input], pricing: null,
+          contextWindow: model.contextWindow, reasoning: model.reasoning, input: [...model.input],
           ...(Number.isSafeInteger(model.maxTokens) && model.maxTokens > 0 && model.maxTokens <= model.contextWindow
             ? { maxOutputTokens: model.maxTokens } : {}) };
       }) };

@@ -37,7 +37,7 @@ test('injected and model-requested goal results expose exact context and child p
     originalRequest: 'Original exact request\nwith details', status: 'active', completionDestination: 'parent',
     childResults: [{ agentInstanceId: 'agent-003', agent: 'tester', title: 'Verify', objective: 'Test', status: 'blocked', report: 'Exact child evidence' }],
     totalChildResults: 11, nextChildOffset: 10 };
-  for (const details of [goal, { source: 'harness-injection', result: goal }, undefined]) {
+  for (const details of [goal, undefined]) {
     const { item, summary } = project({ role: 'toolResult', toolName: 'get_goal', toolCallId: 'goal',
       details, content: [{ type: 'text', text: JSON.stringify(goal) }] });
     assert.equal(summary.level, 2);

@@ -3,18 +3,19 @@ import { createHash } from "node:crypto";
 import { mkdir, lstat, realpath, chmod, rm, open } from "node:fs/promises";
 import { resolve, relative, isAbsolute, join, sep } from "node:path";
 import { Store, safeReadBytes } from "./storage.ts";
-import { loadCurrentRun, type RequestRecord } from "./workflow.ts";
+import { loadRun, type RequestRecord } from "./workflow.ts";
 import { validateRequest } from "./validation.ts";
 import { readSessionBytes, validateSessionEntry, type SessionPublication } from "./sessions.ts";
 import { applyChanges, digest } from "./journal.ts";
-import { timelineAgents, nativeItem, type TimelineItem } from "./timeline.ts";
-import { summarize, clipped, searchText, responseStats, attachInference, reportedCost } from "./timeline-summary.ts";
+import { timelineAgents, type TimelineItem } from "./timeline.ts";
+import { nativeItem } from "./timeline-record.ts";
+import { summarize, clipped, searchText, responseStats } from "./timeline-summary.ts";
 
 type Row = Record<string, any>;
 type Manifest = { path: string; hash: string | null }[];
 type NativeLine = { entry: any; offset: number; length: number; line: number };
 // Bump for schema OR projection/classification changes; caches are disposable.
-const version = 7;
+const version = 8;
 const schema = `
 CREATE TABLE runs (id TEXT PRIMARY KEY, revision TEXT NOT NULL, journal_hash TEXT NOT NULL,
   journal_prefix TEXT NOT NULL, sequence INTEGER NOT NULL, projection TEXT, prior_active TEXT, manifest TEXT NOT NULL,
@@ -30,12 +31,11 @@ CREATE TABLE records (run TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   byte_start INTEGER NOT NULL, byte_length INTEGER NOT NULL, source_hash TEXT NOT NULL,
   entry_id TEXT, parent_id TEXT, active_branch INTEGER NOT NULL DEFAULT 1,
   annotation INTEGER NOT NULL, level INTEGER NOT NULL, tool_error INTEGER NOT NULL, preview TEXT NOT NULL,
-  search_text TEXT NOT NULL, response_id TEXT, stats TEXT, auxiliary TEXT,
+  search_text TEXT NOT NULL, stats TEXT, auxiliary TEXT,
   PRIMARY KEY(run, ordinal));
 CREATE INDEX record_levels ON records(run, level, ordinal);
 CREATE INDEX record_source ON records(run, path, source_line);
 CREATE INDEX record_entries ON records(run, session, entry_id);
-CREATE INDEX record_response ON records(run, session, response_id);
 CREATE INDEX record_groups ON records(run, group_number, ordinal);
 CREATE TABLE calls (run TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   number INTEGER NOT NULL, session TEXT NOT NULL, call_id TEXT NOT NULL,
@@ -210,7 +210,7 @@ export class TimelineIndex {
     const configBefore = await safeReadBytes(this.store.root, `runs/${runId}/config/frozen.json`);
     const metadataBefore = await optionalBytes(this.store, `runs/${runId}/metadata.json`);
     const contents = new Map<string, Buffer>();
-    const run = await loadCurrentRun(this.store, runId, async publication => {
+    const run = await loadRun(this.store, runId, async publication => {
       const content = await readSessionBytes(this.store, `runs/${runId}`, publication);
       this.metrics.sourceBytes += content.length;
       contents.set(publication.sessionId, content);
@@ -310,7 +310,7 @@ export class TimelineIndex {
       const counts = new Map((extend ? oldPublications : []).map(p => [p.sessionId, p.entries]));
       let projection: any = extend ? JSON.parse(cached!.projection) : null;
       let priorActive: string | null = extend ? cached!.prior_active : null;
-      const insert = writer.prepare("INSERT INTO records (run,ordinal,group_number,agent,session,sequence,path,source_line,byte_start,byte_length,source_hash,entry_id,parent_id,annotation,level,tool_error,preview,search_text,response_id,stats,auxiliary) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+      const insert = writer.prepare("INSERT INTO records (run,ordinal,group_number,agent,session,sequence,path,source_line,byte_start,byte_length,source_hash,entry_id,parent_id,annotation,level,tool_error,preview,search_text,stats,auxiliary) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
       const append = (item: Omit<TimelineItem, "id">, location: { offset: number; length: number }, buffer: Buffer) => {
         const full = { ...item, id: `item-${++ordinal}` };
         if (!group || group.agent !== item.agentId || (group.session && item.sessionId && group.session !== item.sessionId)) {
@@ -322,7 +322,7 @@ export class TimelineIndex {
           group.session = item.sessionId;
           writer.prepare("UPDATE groups SET session=? WHERE run=? AND number=?").run(group.session, runId, group.number);
         }
-        const preview = summarize(full), stats = responseStats((item.payload as any)?.message, run.state.configuration.models);
+        const preview = summarize(full), stats = responseStats((item.payload as any)?.message);
         const agent = agents.find(agent => agent.id === item.agentId);
         const searchable = searchText([item.title, item.kind, item.source.path, item.callId ?? "", agent?.name ?? "",
           ...item.blocks.flatMap(block => [block.title, block.text, block.callId ?? ""])].join("\n"));
@@ -330,7 +330,6 @@ export class TimelineIndex {
           item.source.line!, location.offset, location.length, digest(buffer.subarray(location.offset, location.offset + location.length)),
           item.source.entryId ?? null, item.source.parentId ?? null, item.source.annotation ? 1 : 0,
           preview.level, preview.toolError ? 1 : 0, JSON.stringify(preview), searchable,
-          typeof (item.payload as any)?.message?.responseId === "string" ? (item.payload as any).message.responseId : null,
           stats ? JSON.stringify(stats) : null,
           item.source.annotation || item.source.line === 1 ? JSON.stringify(item.blocks) : null);
         return full;
@@ -409,26 +408,12 @@ export class TimelineIndex {
           update.run(active.has(id) ? 1 : 0, runId, p.sessionId, id);
         }
       }
-      let attributed = 0;
-      for (const [index, inference] of run.inferences.entries()) {
-        if (inference.revision !== 2 || !inference.providerResponseId) continue;
-        const matches = writer.prepare("SELECT ordinal,stats FROM records WHERE run=? AND session=? AND response_id=? AND stats IS NOT NULL")
-          .all(runId, inference.sessionId, inference.providerResponseId);
-        if (matches.length !== 1) continue; // Never guess across synthetic messages or ambiguous imported IDs.
-        const record = matches[0]; attributed++;
-        const stats = JSON.stringify(attachInference(JSON.parse(String(record.stats)), inference, index + 1));
-        if (stats !== record.stats) writer.prepare("UPDATE records SET stats=? WHERE run=? AND ordinal=?")
-          .run(stats, runId, record.ordinal!);
-      }
-      const costs = run.inferences.filter(r => r.revision === 2).map(reportedCost).filter((n): n is number => n !== null);
       const prompt = clipped(request.prompt, 1600);
       const metadata = { schemaVersion: 3, runId, request: { ...request, prompt: prompt.text, truncated: prompt.truncated },
         status: run.state.status, phase: run.state.phase, startedAt: run.state.startedAt, endedAt: run.state.endedAt,
         savedAt: run.state.savedAt, publishedAt: run.journalEntries.at(-1)!.at,
         archived: run.metadata.isArchived, incomplete: run.journal.incomplete,
         agents: agents.map(({ instructions: _, ...agent }, index) => ({ ...agent, number: index + 1 })), totalItems: ordinal,
-        accounting: { calls: run.inferences.length, completed: run.inferences.filter(r => r.revision === 2).length,
-          attributed, reportedCost: costs.reduce((a, b) => a + b, 0), costCoverage: costs.length },
         sessions: run.sessions.map(p => ({ sessionId: p.sessionId, url: `/api/v2/sessions/${runId}/${p.sessionId}/download?revision=${p.sha256}` })) };
       writer.prepare("UPDATE runs SET revision=?,journal_hash=?,journal_prefix=?,sequence=?,projection=?,prior_active=?,manifest=?,watch=?,metadata=? WHERE id=?")
         .run(revision, run.journal.hash, JSON.stringify(journalPrefix), run.journal.sequence, JSON.stringify(projection), priorActive,

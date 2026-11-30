@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Type } from 'typebox';
 import { Ajv2020 } from 'ajv/dist/2020.js';
-import disabled, { createWorkflowExtension } from '../source/extensions/workflow.ts';
+import { createWorkflowExtension } from '../source/extensions/workflow.ts';
 
 import { fixtureGuidance } from './helpers/guidance.mjs';
 
@@ -88,9 +88,7 @@ test('catalog spawn accepts only an allowed kind, a 128-character title and a go
   }
 });
 
-test('host failure is not acknowledged; default load registers nothing', async () => {
-  const tools = []; disabled({ registerTool: tool => tools.push(tool) });
-  assert.equal(tools.length, 0);
+test('host failure is not acknowledged', async () => {
   const [tool] = register(['update_goal'], async () => { throw Error('disk failure'); });
   await assert.rejects(tool.execute('call', { status: 'complete' }), /disk failure/);
 });

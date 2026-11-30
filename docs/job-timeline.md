@@ -2,7 +2,7 @@
 
 Open a request title on `/` to visit `/jobs/<run-id>`. Viewing, filtering,
 refreshing, downloading, or opening details never executes/resumes a run or calls
-an inference provider. The request list and submission flow are unchanged.
+an inference provider.
 
 ## Source of truth and disposable cache
 
@@ -15,11 +15,9 @@ The authoritative records remain text in the storage repository:
 - Optional archive metadata bound to its journal revision.
 
 One SQLite index serves the storage layer, partitioned by run ID. It is created
-lazily for runs actually viewed. It lives at `/cache/timeline.sqlite` in the
-Compose `viewer-cache` volume, **outside `/storage-repo`**. SQLite WAL/SHM files
-also stay there. No index, database, generated HTML, or cache migration is added
-to the storage Git repository. The cache directory is rejected if it resolves
-inside storage, including through a symlink.
+lazily for runs actually viewed. Its database and SQLite auxiliary files live
+under the app's XDG cache directory (or `REFAINERY_CACHE_DIR`), outside the storage
+repository. A cache directory that resolves inside storage is rejected.
 
 The app uses Node's built-in SQLite support; there is no database daemon, ORM,
 browser SQLite/WASM dependency, or new package dependency. A worker thread in the
@@ -44,9 +42,8 @@ cache is reinitialized; requested runs are then rebuilt from source. A runtime
 cache error fails the viewer closed; restarting recreates its cache connections.
 Bump the version in `source/backend/timeline-index.ts` when changing the
 schema **or projection/classification rules**. Rebuilds have no source migration.
-`test stop` removes Compose volumes, including this cache; the next visit simply
-rebuilds it. Application tests use temporary source/cache directories under
-`/tmp`, never the shared cache or interactive history.
+Deleting the cache while the service is stopped only requires reindexing. Tests
+use temporary storage and caches, not interactive history.
 
 ## Validation, indexing and consistency
 
@@ -86,10 +83,6 @@ liveness claim and performs no indexing. A subsequent data read still verifies
 hashes. Signatures are captured before validation, so a writer racing a read is
 not accidentally acknowledged without ingesting its new revision. An unpublished
 native append can cause an advisory refresh with unchanged visible activity.
-
-The legacy full-snapshot reader also hashes historical prefixes in one forward
-pass and parses each native session once per request, rather than once for every
-overlapping publication. It remains a separate compatibility API.
 
 ## Browsing and information levels
 
@@ -208,16 +201,9 @@ Only adjacent original standalone pairs get connecting brackets; filtering canno
 create false adjacency. All branches remain visible, with off-branch records
 explicitly marked. Compaction/context edits never replace raw history here.
 
-The chat reader accepts only storage v3 with `refainery-tools-v14`. Storage v3
-alone is not sufficient: v12/v13 agent-tree runs also predate scoped reports and
-native compaction. Unsupported runs receive HTTP 422 from indexed, full-snapshot,
-offset-page, and record-detail reads; they are not adapted or migrated. There is
-no two-role adapter, legacy warning, or multi-session rollover presentation.
-The cache format was bumped so older projections cannot bypass this boundary.
-
-refAInery is pre-production: old runs may be deleted, while operator configuration
-should receive best-effort migration to newer schemas. This viewer restriction
-does not remove the separate legacy execution/inspection APIs.
+The viewer accepts current storage v3, tool protocol `refainery-tools-v14`, and
+native Pi frozen configuration. Unsupported runs return HTTP 422. No data is
+adapted or migrated.
 
 ## Full details and rendering safety
 
@@ -249,32 +235,17 @@ Complete records use the existing read-only renderer:
 
 All saved values/keys are text nodes, never HTML, links or extension renderers.
 CSP permits local scripts/styles and same-origin filter forms, not inline scripts,
-inline styles, eval, external resources or framing. Pi export sandboxing and
-submission's same-origin/custom-header protection are unchanged.
+inline styles, eval, external resources or framing. Submission's same-origin/custom-header protection are unchanged.
 
 Large detail expansion and full raw JSON formatting still have a user-initiated
 cost. Paging and lazy fetching prevent that cost being paid for unopened history.
 
 ## Per-response processing statistics
 
-The viewer uses already saved Pi messages and refAInery inference journal records:
-model, normalized input/output/cache/reasoning usage, response duration and cost.
-Inference rows join by exact provider response ID **within the same session**.
-Ambiguous/missing IDs are left unattributed; injected `provider: refainery`
-assistant history never becomes a billable round. Historical records without
-inference data can still show explicitly labeled native estimates.
-
-Round numbering follows inference intent order. Provider-reported USD cost is
-preferred and labeled `provider-reported`; otherwise native values are labeled
-`pi-estimate` or `faux-estimate`. The run total sums reported inference cost once,
-with explicit coverage. It does not also add native estimates or nested-tool
-usage. Reasoning tokens are shown as a subset of output, never added again.
-
-`durationMs` is Pi's saved elapsed time when available; a fallback start/end
-interval is labeled harness elapsed. Neither is presented as provider-specific
-latency or tool execution time. No generation/request-metadata endpoint is called
-on a page visit, refresh, or after a model response for this feature. Optional
-provider enrichment remains a future, separately authorized feature.
+The viewer displays usage and `durationMs` from saved Pi assistant records when
+available, with the cost labeled as a Pi estimate rather than a provider charge.
+Synthetic refAInery history is excluded. Viewing a run makes no billing or model
+metadata queries.
 
 ## Literal search
 
@@ -332,11 +303,8 @@ There is no SQL/query-language parameter. All SQL structure is server-owned;
 values are bound, with allowlisted sort directions and bounded IDs/limits.
 Read-only SQL is defense in depth, not an injection prevention substitute.
 
-Compatibility routes remain schema version 2:
-
-- `/api/jobs/<run>/snapshot`: full validated snapshot for older clients.
-- `/api/jobs/<run>?offset=0&limit=100`: old revision-pinned bounded page interface.
-- Existing accepted-document and native-session read/download routes.
+Native-session inspection is also available at
+`GET /api/v2/sessions/<run>/<session>` and its `/download` endpoint.
 
 Saved data and HTML use `Cache-Control: no-store`. Static assets have content-hash
 versions, immutable caching for matching versions, ETag revalidation otherwise,
@@ -345,30 +313,7 @@ fonts, frontend framework, database file download, or browser SQL engine is adde
 
 ## Validation
 
-`python3 refinery.py test check` runs all existing checks plus:
-
-- Indexed/canonical v14 timeline parity, pre-v14 rejection, all tiers and mixed blocks,
-  the independent tool-error override (including query scope, diagnostics, counts
-  and old-cache rebuilding), branch-safe tool links, keyset forward/back/reverse
-  pages and target seeking.
-- Cold/warm/restarted/incremental indexing, exact payload/raw downloads, corruption,
-  historical prefix boundaries, same-size edits, byte-preserving source hashes,
-  valid journal rewrites, unpublished tails, archive/config/request invalidation,
-  concurrent append detection, worker recovery and outside-storage caches.
-- Read-only SQL/HTTP, injection-shaped search, query/cursor validation, accounting
-  attribution/ambiguity, static cache headers/compression and no dispatch.
-- Chromium URL filters/history/BFCache, tool-error checkbox defaults/toggling and
-  persistence through navigation/refresh, bounded DOM, keyboard/mobile layouts, on-demand
-  disclosure reuse, safe structured tables/images/CSP, source links, accounting,
-  hidden-tab refresh pause, automatic latest-page reload and reading protection.
-- A 6,000-response / 3,000-tool-result offline performance fixture. It asserts structural budgets
-  (100 rows, fewer than 3,500 initial timeline DOM nodes, under 400 KB uncompressed
-  list JSON, zero initial detail requests, and one parse per new native line).
-  It also checks linear adjacent tool pairing and reclaimed WAL space.
-  Timings/transfer/cache sizes are reported, not brittle machine-specific gates.
-
-Fixtures stay under `/tmp`, never seed shared history and never make model calls.
-See [the validation report](validation-indexed-timeline.md) for measured results
-and coverage limits. The compact whole-run agent/group outline still scales with
-agent/group count; the row/DOM budgets apply to the paginated timeline, not an
-arbitrarily large navigation roster.
+`npm test` covers source validation, indexed/canonical timeline parity, search,
+revisions, pagination, downloads and cache recovery. `tests/browser-timeline.mjs`
+checks the UI with disposable journals and `tests/performance-timeline.mjs`
+checks a large synthetic run. Neither test calls a live model.

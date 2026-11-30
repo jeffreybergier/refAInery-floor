@@ -54,8 +54,8 @@ try {
   assert.equal(index.metrics.nativeParses - parses, 10, 'ten revisions parse ten new native records, not ten histories');
   assert.equal(index.metrics.builds, 1); assert.equal(index.metrics.updates, 10);
   assert.equal(Number(index.reader.prepare('SELECT count(*) AS n FROM records').get().n), first.totalItems + 10);
-  server = createAppServer(undefined, f.store, 'test'); server.listen(0, '127.0.0.1'); await once(server, 'listening');
-  browser = await chromium.launch({ headless: true });
+  server = createAppServer(f.store); server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  browser = await chromium.launch({ executablePath: process.env.REFAINERY_TEST_CHROMIUM, headless: true });
   const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
   let details = 0, reads = 0; const errors = [];
   page.on('request', request => {

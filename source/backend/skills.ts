@@ -1,6 +1,6 @@
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
+import { parseAgentYAML } from "./agent-yaml.ts";
 import { safeRead } from "./storage.ts";
 import type { Skill } from "../extensions/skills.ts";
 
@@ -23,8 +23,9 @@ export async function loadSkills(root: string): Promise<Skill[]> {
     }
     const content = await safeRead(root, `skills/${filename}`);
     try {
-      if (!/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.test(content)) throw new Error("Missing frontmatter");
-      const { frontmatter } = parseFrontmatter<Record<string, unknown>>(content);
+      const match = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content);
+      if (!match) throw new Error("Missing frontmatter");
+      const frontmatter = parseAgentYAML(match[1], filename) as Record<string, unknown>;
       if (!frontmatter || typeof frontmatter !== "object" || Array.isArray(frontmatter) ||
           Object.keys(frontmatter).some(key => !["name", "description"].includes(key)) ||
           typeof frontmatter.name !== "string" || !frontmatter.name.trim() ||

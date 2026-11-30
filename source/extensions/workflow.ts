@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ToolRegistry } from "./pi-api.ts";
 import type { Type as SchemaType, TSchema } from "typebox";
 
 // AGENT INSTRUCTION: Workflow tool names and descriptions are user-authored.
@@ -16,7 +16,7 @@ type Host = (callId: string, name: Action, args: Record<string, unknown>) => Pro
 export function createWorkflowExtension(
   Type: typeof SchemaType, availableTools: readonly string[], host: Host,
   allowedAgents: readonly string[], descriptions: Partial<Record<Action, string>>,
-): (pi: ExtensionAPI) => void {
+): (pi: ToolRegistry) => void {
   const text = () => Type.String({ minLength: 1, maxLength: 65536 });
   const definitions = [
     { name: "get_goal", description: descriptions.get_goal ?? "",
@@ -50,6 +50,3 @@ export function createWorkflowExtension(
     }
   };
 }
-
-// Loading without an explicitly bound backend grants no workflow tools.
-export default function disabled(_pi: ExtensionAPI): void {}

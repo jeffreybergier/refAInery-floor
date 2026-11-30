@@ -1,11 +1,10 @@
 import test from 'node:test';
 import { writeGuidance } from './helpers/guidance.mjs';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
 import { stringify } from 'yaml';
 import { parseAgentYAML } from '../source/backend/agent-yaml.ts';
 import { loadAgentConfiguration, AgentConfigurationError } from '../source/backend/agent-config.ts';
@@ -99,12 +98,6 @@ test('YAML definitions retain schema validation, inheritance and exact source pr
     instructions: 'First line\n\n  Exact indentation.\n', prompts: { firstReply: { text: '', tools: [] } } };
   const text = stringify(value); await writeFile(file, text);
   const configuration = await loadAgentConfiguration(root), agent = configuration.agents[0];
-  const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
-  const installed = JSON.parse(await readFile(new URL('../package.json',
-    import.meta.resolve('@earendil-works/pi-coding-agent')), 'utf8'));
-  assert.equal(configuration.sdkVersion, manifest.dependencies['@earendil-works/pi-coding-agent']);
-  assert.equal(configuration.sdkVersion, manifest.dependencies['@earendil-works/pi-ai']);
-  assert.equal(configuration.sdkVersion, installed.version);
   assert.equal(agent.instructions, value.instructions);
   assert.deepEqual(agent.prompts.firstReply, { text: '', tools: [] });
   assert.deepEqual(agent.availableTools, ['get_goal', 'update_goal']);
@@ -122,21 +115,4 @@ test('YAML definitions retain schema validation, inheritance and exact source pr
   await rm(file);
   await writeFile(join(root, 'agents/worker.json'), JSON.stringify(value));
   await assert.rejects(loadAgentConfiguration(root), /worker\.yaml/, 'v3 never silently falls back to old JSON');
-});
-
-test('JSON migration utility preserves every decoded value and never rewrites its input', async t => {
-  const root = await directory(t), file = join(root, 'worker.json');
-  const convert = () => spawnSync(process.execPath, ['scripts/agent-json-to-yaml.mjs', file], { encoding: 'utf8' });
-  for (const instructions of ['', 'No final newline', '\nLeading newline\n', '  Leading spaces\n  Trailing spaces  \n\n',
-    'Quotes: "hi"; slash \\; café 😀; {{ SUPER }}\nnext', 'Carriage\r\nreturn\tand tab']) {
-    const value = { schemaVersion: 3, id: 'worker', extends: 'builtin:agent', instructions,
-      allowedAgents: [], prompts: { firstReply: { text: instructions, tools: [] } } };
-    const original = JSON.stringify(value, null, 2); await writeFile(file, original);
-    const result = convert(); assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(parse(result.stdout), value);
-    assert.doesNotMatch(result.stdout, /[ \t]+$/m, 'significant trailing spaces are safely quoted');
-    assert.equal(await readFile(file, 'utf8'), original);
-  }
-  await writeFile(file, '{');
-  const bad = convert(); assert.notEqual(bad.status, 0); assert.equal(bad.stdout, '');
 });

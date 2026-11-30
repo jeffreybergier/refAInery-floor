@@ -10,8 +10,7 @@ const execute = promisify(execFile);
 export interface PublishedFile { path: string; source: string }
 /** Trusted controller only. Explicit files, private index, no pushes or hooks.
  * The managed working files must be quiescent until this returns.
- * All publishers share a repository lock, including registry refreshes in other
- * processes. Wait for normal contention, but never reclaim an uncertain lock.
+ * Wait for normal repository contention, but never reclaim an uncertain lock.
  */
 export class GitPublisher {
   readonly root: string;
@@ -50,7 +49,6 @@ export class GitPublisher {
   private static pending = new Map<string, Promise<void>>();
   publish(files: PublishedFile[], message: string): Promise<void> {
     // Serialize in-process callers before acquiring the cross-process lock.
-    // Registry and concurrent requests must not spin or exhaust the lock wait.
     const previous = GitPublisher.pending.get(this.root) ?? Promise.resolve();
     const operation = previous.then(() => this.publishLocked(files, message));
     const settled = operation.catch(() => {});
@@ -66,7 +64,7 @@ export class GitPublisher {
     try {
       const paths: string[] = [];
       for (const file of files) {
-        if (!/^(requests\/[\w-]+\.json|runs\/run-[\w-]+\/(workflow\.jsonl|metadata\.json|config\/frozen\.json|config\/extensions\/[\w-]+\.ts|sessions\/[\w-]+\.jsonl)|registry\/(?:providers\/[\w-]+\/)?snapshots\/[\w.-]+\.json|queue\/workflow\.jsonl)$/.test(file.path)) throw new Error("Forbidden Git publication path");
+        if (!/^(requests\/[\w-]+\.json|runs\/run-[\w-]+\/(workflow\.jsonl|metadata\.json|config\/frozen\.json|config\/extensions\/[\w-]+\.ts|sessions\/[\w-]+\.jsonl)|queue\/workflow\.jsonl)$/.test(file.path)) throw new Error("Forbidden Git publication path");
         const path = file.path, target = join(this.root, path);
         if (await realpath(target) !== target || digest(await readFile(target)) !== digest(await readFile(file.source))) throw new Error("Git publication source mismatch");
         paths.push(path);

@@ -3,14 +3,9 @@ import test from 'node:test';
 import { mkdtemp, mkdir, rm, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { once } from 'node:events';
 import { Store } from '../source/backend/storage.ts';
-import { AgentWorkflow } from '../source/backend/agent-workflow.ts';
-import { enqueue, loadRun, loadCurrentRun } from '../source/backend/workflow.ts';
-import { loadTimeline } from '../source/backend/timeline.ts';
 import { TimelineIndex } from '../source/backend/timeline-index.ts';
-import { createAppServer } from '../source/server.ts';
-import { currentConfiguration, currentJsonlFixture } from './helpers/current-run.mjs';
+import { currentJsonlFixture } from './helpers/current-run.mjs';
 
 async function setup(t) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-current-viewer-'));
@@ -33,7 +28,7 @@ test('current runs have no legacy projection fields and pre-cutoff caches are di
     const rebuilt = await index.page(flow.state.runId, query);
     assert.deepEqual(rebuilt, first);
     const path = f.store.path(flow.prefix, 'config/frozen.json'), original = await readFile(path);
-    await writeFile(path, original.toString().replace('refainery-tools-v14', 'refainery-tools-v13'));
+    await writeFile(path, original.toString().replace('piVersion', 'sdkVersion'));
     await assert.rejects(index.page(flow.state.runId, query), { status: 422 });
     await assert.rejects(index.detail(flow.state.runId, 'item-1', first.revision), { status: 422 });
     await writeFile(path, original);

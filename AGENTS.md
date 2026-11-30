@@ -7,11 +7,9 @@
   `npm run test:host` (Pi 1.7.x). The host integration tests use a temporary Pi
   profile, disposable Git repositories and a loopback model fixture. Never
   authorize live or paid execution to validate changes.
-- `refinery.py` and `compose.yaml` still define the legacy SDK fallback. Its
-  full check is `python3 refinery.py test check` after `test build`. Do not
-  switch or restart a live service without an explicit request.
+- Do not restart a live service without an explicit request.
 - Agent definitions, lifecycle prompts, and shared `guidance.json` live in
-  `../config`. Keep best-effort operator migration; do not rewrite saved runs.
+  `../config`. Only the current format is supported; do not rewrite saved runs.
   Live Pi history is for local continuation. The workflow journal and its
   published native-session prefixes are the authoritative saved run; the
   SQLite viewer index is disposable and stays out of Git.
@@ -30,11 +28,8 @@
   socket private. Preserve Host and same-origin checks, rendered-content
   sandboxing, and scoped local Git commits. One coordinator owns the storage
   writer lock. Never auto-replay interrupted work, including during a cutover.
-- In the legacy Compose backend, keep one service; do not mount the engine
-  socket, SSH directory, general home, or unrelated repos. Keep `/app`,
-  `/config-repo`, and SDK archives read-only. Preserve the opt-in bridge for
-  legacy execution only. Do not copy credentials into service configuration,
-  prompts, snapshots, logs or remote URLs.
+- Do not copy credentials into service configuration, prompts, snapshots, logs
+  or remote URLs.
 - `update_goal({status, report})` accepts only `complete`, `failed`, or `blocked`
   and a nonblank report saved verbatim. It must be called alone. A persisted
   receipt ends the prompted phase without another inference. Dispatch a child
@@ -45,8 +40,6 @@
 
 ## Deployment
 
-See [native operation and cutover](docs/host-pi.md) for the systemd unit.
-Use temporary storage and a fake provider for
-service checks. The native Quickshell panel (where installed) manages the
-native unit; the old 1Password unit is for legacy rollback. Do not silently run
-both against the same storage checkout.
+See [host operation](docs/host-pi.md) for the systemd unit. Use temporary storage
+and a fake provider for service checks. The Quickshell panel (where installed)
+manages the native unit.

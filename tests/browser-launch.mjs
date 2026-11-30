@@ -14,7 +14,7 @@ await webConfig(config);
 const networkHost = 'refainery-network.test';
 process.env.REFAINERY_BIND = '0.0.0.0';
 process.env.REFAINERY_NETWORK_HOSTNAMES = networkHost;
-const server = createAppServer(undefined, undefined, 'test', {
+const server = createAppServer(undefined, {
   enabled: () => true, busy: () => true,
   cancel: async id => { cancelled.push(id); },
   submit: async (prompt, rootAgent, options) => { submitted.push({ prompt, rootAgent, ...options }); return { requestId: 'request-new', runId: null, status: 'queued' }; },
@@ -23,7 +23,7 @@ let browser;
 try {
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch({ headless: true, args: [
+  browser = await chromium.launch({ executablePath: process.env.REFAINERY_TEST_CHROMIUM, headless: true, args: [
     '--no-proxy-server', `--host-resolver-rules=MAP ${networkHost} 127.0.0.1`,
   ] });
   const page = await browser.newPage();
@@ -42,8 +42,8 @@ try {
   await page.route('**/api/requests', async route => {
     if (route.request().method() !== 'GET') return route.continue();
     snapshots++;
-    await route.fulfill({ json: { enabled: true, busy: true, environment: 'test',
-      providers: [{ provider: 'provider-one', allowedSimultaneousSessions: 1, occupiedSlots: 1, modelCalls: 1, waiting: 3, reservedSlots: 0 }],
+    await route.fulfill({ json: { enabled: true, busy: true,
+      providers: [{ provider: 'provider-one', allowedSimultaneousSessions: 1, occupiedSlots: 1, waiting: 3 }],
       asOf: '2026-10-30T10:03:00Z', requests: records } });
   });
   await page.goto(origin);
@@ -160,10 +160,10 @@ try {
   await networkPage.close();
   const viewer = await browser.newPage();
   await viewer.route('**/api/requests', route => route.fulfill({ json: {
-    enabled: false, busy: false, environment: 'prod', asOf: new Date().toISOString(), requests: [],
+    enabled: false, busy: false, asOf: new Date().toISOString(), requests: [],
   } }));
   await viewer.goto(origin);
-  await viewer.waitForFunction(() => document.querySelector('#submit-status').textContent.includes('Viewing only'));
+  await viewer.waitForFunction(() => document.querySelector('#submit-status').textContent.includes('Submission is unavailable'));
   assert(await viewer.locator('#submit-request').isDisabled());
   assert.match(await viewer.locator('#history-status').textContent(), /No goals yet/);
   assert(await viewer.locator('#root-agent').isDisabled());
@@ -185,18 +185,6 @@ try {
   assert(await noJS.getByRole('button', { name: 'Submit Goal' }).isDisabled());
   assert.match(await noJS.locator('noscript').textContent(), /Enable JavaScript/);
   await noJS.close();
-  const reference = await browser.newPage();
-  const external = [];
-  reference.on('request', request => {
-    if (!request.url().startsWith('file:') && !request.url().startsWith('data:')) external.push(request.url());
-  });
-  await reference.goto(new URL('../docs/reference/dashboard-v1.html', import.meta.url).href);
-  assert.equal(await reference.locator('script, link[rel="stylesheet"]').count(), 0);
-  assert.equal(await reference.locator('#request-list article').count(), 3);
-  assert.equal(await reference.locator('.floor-bar').count(), 9);
-  assert.match(await reference.locator('#test-notice').textContent(), /STATIC DESIGN REFERENCE/);
-  assert.equal(await reference.locator('button:enabled').count(), 0);
-  assert.deepEqual(external, []); assert.deepEqual(errors, []);
   console.log('Request UI passed: durable busy intake, priority, provider capacity, cancellation, reload-safe retry identity, snapshot history, no polling/replay, escaping, mobile and keyboard.');
 } finally {
   await browser?.close();

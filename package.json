@@ -9,16 +9,13 @@
   },
   "scripts": {
     "start": "node source/main.ts",
-    "authorize": "node source/enable-submission.ts",
-    "submit": "REFAINERY_MODE=prod node source/run-once.ts",
-    "archive": "REFAINERY_MODE=prod node source/archive-run.ts",
+    "submit": "node source/submit.ts",
+    "archive": "node source/archive-run.ts",
     "test:host": "node --test tests/host-pi.mjs",
-    "test": "node --test tests/*.test.mjs && python3 -B -m unittest discover -s tests -v",
+    "test": "node --test tests/*.test.mjs",
     "check": "tsc --noEmit"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "1.5.0",
-    "@earendil-works/pi-coding-agent": "1.5.0",
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
     "bootstrap": "5.3.8",

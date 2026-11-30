@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { TimelineIndex, parseTimelineQuery } from '../source/backend/timeline-index.ts';
 import { TimelineReader } from '../source/backend/timeline-reader.ts';
-import { loadTimeline } from '../source/backend/timeline.ts';
+import { loadTimeline } from './helpers/reference-timeline.ts';
 import { digest } from '../source/backend/journal.ts';
 import { timelineFixture } from './helpers/timeline-fixture.mjs';
 import { assistant } from './helpers/jsonl.mjs';
@@ -290,33 +290,6 @@ test('cache loss/corruption rebuilds without changing IDs; unsafe cache and sess
   await assert.rejects(next.page(run, query()), /Invalid session location/);
 });
 
-test('per-response accounting joins exact provider IDs, labels reported vs estimated cost, and never double-counts tokens', async t => {
-  const f = await setup(t, {}, true); const run = f.flow.state.runId;
-  const startedAt = new Date().toISOString();
-  const intent = { schemaVersion: 2, id: 'call-accounting', runId: run, sessionId: f.session.sessionId,
-    agentId: 'orchestrator', agentInstanceId: f.flow.state.rootAgentId, revision: 1, startedAt, endedAt: null, status: 'started',
-    provider: 'openrouter', requestedModel: 'alias', actualModel: null, actualModelSource: null,
-    providerResponseId: null, registrySnapshotId: null, registryFreshness: 'unavailable',
-    providerUsage: null, reportedCost: null, normalizedUsage: null };
-  await f.flow.recordInference(intent);
-  const msg = assistant('A billable response.');
-  Object.assign(msg, { provider: 'openrouter', responseId: 'gen-accounting', durationMs: 1250 });
-  msg.usage = { input: 12, output: 7, reasoning: 3, totalTokens: 19, cacheRead: 0, cacheWrite: 0,
-    cost: { input: 0.002, output: 0.002, cacheRead: 0, cacheWrite: 0, total: 0.004 } };
-  f.manager.appendMessage(msg); await f.publish();
-  const before = await f.index.page(run, query());
-  assert.equal(flat(before).at(-1).stats.cost.source, 'pi-estimate');
-  await f.flow.recordInference({ ...intent, revision: 2, endedAt: new Date().toISOString(), status: 'stop',
-    providerResponseId: 'gen-accounting', actualModel: 'resolved', actualModelSource: 'provider-stream.model',
-    reportedCost: { amount: '0.001', currency: 'USD', source: 'provider-stream.usage.cost' } });
-  const page = await f.index.page(run, query()), stats = flat(page).at(-1).stats;
-  assert.equal(stats.round, 1); assert.equal(stats.model, 'resolved'); assert.equal(stats.durationMs, 1250);
-  assert.deepEqual(stats.cost, { amount: 0.001, source: 'provider-reported' });
-  assert.equal(stats.usage.output, 7); assert.equal(stats.usage.reasoning, 3); assert.equal(stats.usage.totalTokens, 19);
-  assert.deepEqual(page.accounting, { calls: 1, completed: 1, attributed: 1, reportedCost: 0.001, costCoverage: 1 });
-  assert.equal(f.index.metrics.nativeParses, 3, 'inference completion updates stats without reparsing native records');
-});
-
 test('query validation rejects arbitrary SQL, wild sort fields, oversized input and malformed cursors', async t => {
   for (const text of ['sql=select+*+from+runs', 'level=0', 'level=5', 'level=2&level=3', 'limit=201', 'limit=NaN',
     'order=ordinal;DROP+TABLE+runs', 'q=' + 'x'.repeat(513), 'anchor=../../etc/passwd', 'cursor=x&anchor=item-1',
@@ -386,32 +359,12 @@ test('a writer racing a warm verification is not acknowledged by the next revisi
   const latest = await f.index.page(run, query()); assert.equal(latest.totalItems, page.totalItems + 1);
 });
 
-test('ambiguous provider IDs never guess accounting links or charge synthetic assistant history', async t => {
-  const f = await setup(t, {}, true); const run = f.flow.state.runId;
-  const intent = { schemaVersion: 2, id: 'call-ambiguous', runId: run, sessionId: f.session.sessionId,
-    agentId: 'orchestrator', agentInstanceId: f.flow.state.rootAgentId, revision: 1, startedAt: new Date().toISOString(), endedAt: null, status: 'started',
-    provider: 'openrouter', requestedModel: 'fixture', actualModel: null, actualModelSource: null, providerResponseId: null,
-    registrySnapshotId: null, registryFreshness: 'unavailable', providerUsage: null, reportedCost: null, normalizedUsage: null };
-  await f.flow.recordInference(intent);
-  for (const provider of ['openrouter', 'openrouter', 'refainery']) {
-    f.manager.appendMessage({ ...assistant('Imported response'), provider, responseId: 'duplicate' });
-  }
-  await f.publish();
-  await f.flow.recordInference({ ...intent, revision: 2, endedAt: new Date().toISOString(), status: 'stop',
-    providerResponseId: 'duplicate', reportedCost: { amount: '0.01', currency: 'USD', source: 'provider-stream.usage.cost' } });
-  const page = await f.index.page(run, query());
-  assert.equal(flat(page).filter(i => i.stats).length, 2);
-  assert(flat(page).filter(i => i.stats).every(i => i.stats.round === null));
-  assert.equal(page.accounting.reportedCost, 0.01); assert.equal(page.accounting.costCoverage, 1);
-  assert.equal(page.accounting.attributed, 0);
-});
-
 test('HTTP indexed reads are bounded, compressed, revision-pinned, GET-only and cannot dispatch', async t => {
   const f = await setup(t, {}, true); let dispatched = 0;
   f.manager.appendMessage({ role: 'toolResult', toolName: 'read', toolCallId: 'http-error', isError: true,
     content: [{ type: 'text', text: 'HTTP tool failure fixture' }], timestamp: Date.now() });
   await f.publish();
-  const server = createAppServer(undefined, f.store, 'test', { enabled: () => true, busy: () => false, submit: () => { dispatched++; } });
+  const server = createAppServer(f.store, { enabled: () => true, busy: () => false, submit: () => { dispatched++; } });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
   const origin = `http://127.0.0.1:${server.address().port}`, api = `${origin}/api/jobs/${f.flow.state.runId}`;

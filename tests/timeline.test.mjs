@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { once } from 'node:events';
 import { mkdtemp, rm, appendFile, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { loadTimeline, nativeItem, timelinePage } from '../source/backend/timeline.ts';
+import { loadTimeline, nativeItem, timelinePage } from './helpers/reference-timeline.ts';
 import { timelineFixture } from './helpers/timeline-fixture.mjs';
-import { jsonlFixture, assistant } from './helpers/jsonl.mjs';
-import { createAppServer } from '../source/server.ts';
-
+import { assistant } from './helpers/jsonl.mjs';
 async function fixture(t, options) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-timeline-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -140,64 +137,4 @@ test('archived interrupted jobs keep errors inside their assistant record and un
   assert.equal(data.archived, true); assert.equal(data.status, 'interrupted');
   assert(flat(data).some(i => i.kind === 'agent' && i.isError && i.blocks.some(b => b.kind === 'notice')));
   assert(blocks(data).some(b => b.callId === 'unfinished-call' && !b.relatedItemId));
-});
-test('full job snapshots include all records once, preserve provenance, and stay read-only', async t => {
-  const { store, flow } = await fixture(t, { padding: 240 });
-  const expected = await loadTimeline(store, flow.state.runId);
-  assert(expected.totalItems > 200, 'the full endpoint is not a larger first page');
-  let calls = 0;
-  const server = createAppServer(undefined, store, 'test', { enabled: () => true, busy: () => false, submit: () => { calls++; } });
-  server.listen(0, '127.0.0.1'); await once(server, 'listening');
-  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
-  const origin = `http://127.0.0.1:${server.address().port}`;
-  const api = `${origin}/api/jobs/${flow.state.runId}/snapshot`;
-  const response = await fetch(api);
-  assert.equal(response.status, 200);
-  assert.equal(response.headers.get('cache-control'), 'no-store');
-  const snapshot = await response.json();
-  assert.deepEqual(snapshot, { ...expected, environment: 'test' });
-  assert.equal(snapshot.nextOffset, undefined);
-  assert.equal(flat(snapshot).length, snapshot.totalItems);
-  assert.equal(new Set(flat(snapshot).map(item => item.id)).size, snapshot.totalItems);
-  assert(snapshot.sessions.every(session => session.url.includes('?revision=')));
-  const head = await fetch(api, { method: 'HEAD' });
-  assert.equal(head.status, 200); assert.equal(await head.text(), '');
-  assert.equal((await fetch(api, { method: 'POST' })).status, 405);
-  assert.equal((await fetch(api + `?revision=${snapshot.revision}`)).status, 200);
-  assert.equal((await fetch(api + '?revision=stale')).status, 409);
-  for (const query of ['?offset=0', '?limit=100', '?limit=all', '?unknown=1']) {
-    assert.equal((await fetch(api + query)).status, 400, query);
-  }
-  for (const path of ['/api/jobs/run-../snapshot', `/api/jobs/${flow.state.runId}/snapshot/config`]) {
-    assert.equal((await fetch(origin + path)).status, 404);
-  }
-  assert.equal((await fetch(`${origin}/api/jobs/run-missing/snapshot`)).status, 503);
-  // An already returned snapshot remains a value; later calls validate storage anew.
-  await flow.save();
-  assert.equal((await fetch(api + `?revision=${snapshot.revision}`)).status, 409);
-  assert.deepEqual(snapshot.groups, expected.groups);
-  const path = store.path(flow.prefix, flow.state.agents[0].sessions[0].sessionPath);
-  const changed = await readFile(path); changed[10] ^= 1;
-  await writeFile(path, changed);
-  assert.equal((await fetch(api)).status, 503, 'invalid history never becomes a partial snapshot');
-  assert.equal(calls, 0);
-});
-test('job HTTP routes enforce bounded revision-pinned record pages and never execute work', async t => {
-  const { store, flow } = await fixture(t);
-  let calls = 0;
-  const server = createAppServer(undefined, store, 'test', { enabled: () => true, busy: () => false, submit: () => { calls++; } });
-  server.listen(0, '127.0.0.1'); await once(server, 'listening');
-  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
-  const origin = `http://127.0.0.1:${server.address().port}`, api = `${origin}/api/jobs/${flow.state.runId}`;
-  const first = await (await fetch(api + '?limit=3')).json();
-  assert.equal(flat(first).length, 3);
-  assert.equal((await fetch(api + `?offset=3&limit=3&revision=${first.revision}`)).status, 200);
-  for (const query of ['?offset=-1', '?offset=1', '?limit=201', '?limit=0', '?offset=NaN']) assert.equal((await fetch(api + query)).status, 400, query);
-  assert.equal((await fetch(api + '?revision=stale')).status, 409);
-  assert.equal((await fetch(api, { method: 'POST' })).status, 405);
-  assert.equal((await fetch(api, { method: 'HEAD' })).status, 200);
-  const page = await fetch(`${origin}/jobs/${flow.state.runId}`);
-  assert.equal(page.status, 200); assert.match(await page.text(), /job\.js/);
-  for (const path of ['/jobs/%2e%2e%2f', '/api/jobs/run-../config', '/assets/../config/frozen.json']) assert.equal((await fetch(origin + path)).status, 404);
-  assert.equal(calls, 0);
 });

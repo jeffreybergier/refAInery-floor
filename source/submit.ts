@@ -2,18 +2,15 @@ import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { randomUUID } from "node:crypto";
 import { controlRequest } from "./backend/web-dispatch.ts";
-import { environment } from "./environment.ts";
 import { priorities } from "./backend/scheduler.ts";
 
 // The CLI is an intake client of the same coordinator, never another runner.
-// Authorization, if requested by the host launcher, precedes this invocation.
 try {
   const { values } = parseArgs({ options: {
     "prompt-file": { type: "string" }, "prompt-stdin": { type: "boolean" },
     "root-agent": { type: "string" }, "priority": { type: "string", default: "user-initiated" },
     "request-key": { type: "string" },
   } });
-  if (environment() !== "prod") throw new Error("Test mode is viewer-only; use disposable checks for offline execution");
   if (!priorities.includes(values.priority as typeof priorities[number])) throw new Error("Invalid priority");
   if (values["prompt-file"] && values["prompt-stdin"]) throw new Error("Choose one prompt source");
   let prompt = values["prompt-file"] ? await readFile(values["prompt-file"], "utf8") : undefined;
@@ -30,7 +27,7 @@ try {
     priority: values.priority, sourceRequestId });
   if (reply.startsWith("rejected")) {
     const reason = reply.slice("rejected".length).replace(/^:\s*/, "");
-    throw new Error(`Submission rejected${reason ? `: ${reason}` : ""}. Verify authorization/configuration or retry with the same key after inspecting storage.`);
+    throw new Error(`Submission rejected${reason ? `: ${reason}` : ""}. Check the coordinator status or retry with the same key after inspecting storage.`);
   }
   let accepted;
   try { accepted = JSON.parse(reply); } catch { /* Lost acknowledgment is not success. */ }

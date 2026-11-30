@@ -84,9 +84,9 @@ export function nativeItem(entry: any): RecordPreview {
       childReport(message.details.result, "details.result");
     }
     if (role === "toolResult" && ["get_goal", "spawn_agent", "update_goal"].includes(message.toolName) && !submitted) {
-      let value = message.details?.source === "harness-injection" ? message.details.result : message.details;
+      let value = message.details;
       if (!value || !Object.keys(value).length) {
-        try { value = JSON.parse(message.content?.find((b: any) => b.type === "text")?.text); } catch { /* Historical/unstructured result. */ }
+        try { value = JSON.parse(message.content?.find((b: any) => b.type === "text")?.text); } catch { /* Unstructured result. */ }
       }
       if (message.toolName === "get_goal" && typeof value?.objective === "string" && !message.isError) {
         result.title = "Goal context received";

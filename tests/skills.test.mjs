@@ -10,11 +10,6 @@ import { promisify } from 'node:util';
 import { Type } from 'typebox';
 import { loadAgentConfiguration } from '../source/backend/agent-config.ts';
 import { createSkillsExtension } from '../source/extensions/skills.ts';
-import { PiAdapter } from '../source/backend/pi.ts';
-import { ScriptedResponses } from '../source/backend/scenario.ts';
-import { Store } from '../source/backend/storage.ts';
-import { validateAgentCheckpoint } from '../source/backend/agent-validation.ts';
-import { testWorkflow } from './helpers/catalog.mjs';
 
 const content = '---\nname: "Careful review"\ndescription: Review changes and report findings.\n---\n\n# Review\nCheck edge cases.\n';
 const definition = (id, allowedSkills = []) => ({ schemaVersion: 3, id, name: id,
@@ -119,7 +114,7 @@ test('malformed skill metadata and symlinks fail closed, even for unused skills'
 test('actual server boot rejects invalid catalogs before model setup', async t => {
   const root = await setup(t);
   const env = { ...process.env, REFAINERY_CONFIG_DIR: root, REFAINERY_STORAGE_DIR: join(root, 'storage'),
-    REFAINERY_EXECUTION: 'host', REFAINERY_BIND: '127.0.0.1', REFAINERY_MODE: 'test' };
+    REFAINERY_BIND: '127.0.0.1' };
   for (const [value, pattern] of [
     [definition('orchestrator', ['missing.md']), /orchestrator allows missing skill/],
     [definition('worker', ['missing.md']), /worker allows missing skill/],
@@ -133,41 +128,4 @@ test('actual server boot rejects invalid catalogs before model setup', async t =
       assert.doesNotMatch(error.stdout, /listening/); return true;
     });
   }
-});
-
-test('real Pi sessions call skill tools without workspace tools and preserve frozen contents', async t => {
-  const root = await setup(t);
-  for (const id of ['orchestrator', 'worker']) await save(root, id, definition(id, ['review.md']));
-  const config = await loadAgentConfiguration(root), store = new Store(root);
-  const flow = await testWorkflow(store, config, 'Test skills');
-  validateAgentCheckpoint(flow.state);
-  assert.equal(JSON.parse(JSON.stringify(flow.state)).configuration.skills[0].content, content);
-  await rm(join(root, 'skills'), { recursive: true });
-  const workspace = join(root, 'workspace'); await mkdir(workspace);
-  const registry = { current: { models: [{ id: 'test', context_length: 250000, supported_parameters: ['tools'] }] },
-    reference: () => ({ registrySnapshotId: null, registryFreshness: 'fresh' }) };
-  const scripted = new ScriptedResponses({ prompt: 'Test skills', responses: [
-    { agent: 'orchestrator', tool: 'skill_list', arguments: {} },
-    { agent: 'orchestrator', tool: 'skill_read', arguments: { filename: 'review.md' } },
-    { agent: 'orchestrator', text: 'Done' },
-  ] });
-  const adapter = new PiAdapter(store, flow, registry, 'test', '', workspace, 20, scripted);
-  await adapter.initialize();
-  const id = flow.state.rootAgentId, rootDefinition = config.agents[0];
-  const agent = await adapter.create(rootDefinition, id, {
-    instanceId: id, root: true, allowedAgents: rootDefinition.allowedAgents, prompts: {}, lifecycle: rootDefinition.prompts,
-    action: (sessionId, callId, name, args) => flow.action(id, sessionId, callId, name, args),
-    yielded: () => !!flow.state.pendingAction,
-  });
-  t.after(() => agent.session.dispose());
-  await flow.startSession(id, agent.sessionId, agent.path);
-  assert.ok(agent.session.getActiveToolNames().includes('skill_read'));
-  assert.ok(agent.session.getActiveToolNames().includes('skill_list'));
-  assert.ok(!agent.session.getActiveToolNames().includes('read'));
-  await agent.prompt({ event: 'firstPrompt', message: { text: 'Use your skills', tools: [] } });
-  const results = agent.session.messages.filter(m => m.role === 'toolResult');
-  assert.equal(results.length, 2);
-  assert.equal(JSON.parse(results[0].content[0].text)[0].filename, 'review.md');
-  assert.equal(results[1].content[0].text, content);
-  assert.ok(results.every(result => !result.isError));
 });

@@ -41,12 +41,7 @@ prompts:
     tools: ["{{ SUPER }}", skill_list]
 ```
 
-## YAML authoring and migration
-
-For catalogs that used `builtin:worker` or `builtin:orchestrator`, move the old
-role definition into the config repository and point descendants at `config:<id>`.
-If the catalog already has a concrete definition with that ID, merge the old
-role text and inherited fields into it and extend `builtin:agent` instead.
+## YAML authoring
 
 Current v3 definitions use `.yaml` exclusively, including built-ins and abstract
 parents. The catalog (`agents.json`), model/runtime settings, schemas, and saved
@@ -74,20 +69,6 @@ The nesting-related advisory GHSA-48c2-rrv3-qjmp was patched in yaml 2.8.3;
 2.9.1 includes that fix. These restrictions and regression tests are defense in
 depth, not a claim that any dependency is permanently free of vulnerabilities.
 Keep the pinned dependency reviewed and updated.
-
-A conversion utility runs inside the development container:
-
-```sh
-node scripts/agent-json-to-yaml.mjs /path/to/agent.json
-```
-
-It writes YAML to stdout, leaves its input unchanged, and checks that every
-decoded value round-trips exactly (including leading/trailing whitespace). Capture
-stdout as the adjacent `.yaml` file, review/validate it, then remove the old active
-`.json` file. Host-mounted config is read-only inside the container, so redirect
-stdout on the host when migrating shared config. Do not overwrite manual changes
-with an older Git version. `test check` validates the built-ins, shared definitions
-and offline fixtures using the same YAML parser as production.
 
 ## Inheritance and SUPER
 
@@ -207,15 +188,12 @@ cancellation stops remaining work. No automatic retry/replay occurs after
 uncertain execution. There are no context-limit injections. Native compaction
 summary calls count as inference, unlike configured tool injections.
 
-## Goal authority and compatibility
+## Goal authority
 
-New runs retain config schema v3 but freeze **tool protocol v14**. This is a
-breaking change: `update_goal` now requires `report` and affects only the caller's
-assigned goal. Child complete/blocked/paused outcomes all return to the parent;
-root outcomes close the request. Tool grants still come from configuration, not
-position. A non-submitting stop never fabricates completion at any depth.
+Tool protocol v14 requires `update_goal({status, report})` to close the caller's
+assignment. Child `complete`, `failed`, and `blocked` outcomes return to the
+parent; root outcomes close the request. Tool grants come from configuration,
+not tree position. A non-submitting stop never fabricates completion.
 
-Grant `update_goal` to every agent that must report an outcome; the root's
-submission closes the request and a child's submission returns to its parent.
-Native Pi compaction owns context handling; there are no rollover prompts.
-See `docs/agent-trees.md`.
+Native Pi handles compaction in the same session. See
+[agent trees](../../../docs/agent-trees.md) for execution semantics.

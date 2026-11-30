@@ -12,8 +12,8 @@ function invoke(reply, args = []) {
     return next(url, context);
   }});`;
   return spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(hook)}`,
-    'source/run-once.ts', '--prompt-stdin', '--priority', 'background', '--root-agent', 'worker', '--request-key', 'repeatable', ...args], {
-    input: 'Keep my goal.\n', encoding: 'utf8', env: { ...process.env, REFAINERY_MODE: 'prod' }, timeout: 15000,
+    'source/submit.ts', '--prompt-stdin', '--priority', 'background', '--root-agent', 'worker', '--request-key', 'repeatable', ...args], {
+    input: 'Keep my goal.\n', encoding: 'utf8', timeout: 15000,
   });
 }
 

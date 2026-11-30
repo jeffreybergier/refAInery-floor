@@ -4,9 +4,8 @@ import { Journal, changes, digest } from "./journal.ts";
 import { readSession, validatePublication, type SessionPublication } from "./sessions.ts";
 import { validateAgentCheckpoint } from "./agent-validation.ts";
 import type { AgentConfiguration } from "./agent-config.ts";
-import type { Inference } from "./pi.ts";
-import type { FrozenModel } from "./providers.ts";
-import { notDue, type Goal, type RequestRecord, type TranscriptState } from "./workflow.ts";
+import type { FrozenModel } from "./models.ts";
+import type { Goal, RequestRecord, TranscriptState } from "./workflow.ts";
 
 export interface AgentConversation {
   sessionId: string; sessionPath: string; transcript: TranscriptState;
@@ -28,7 +27,8 @@ export interface AgentCheckpoint {
   startedAt: string; endedAt: string | null;
   status: "running" | "completed" | "failed" | "blocked" | "interrupted";
   phase: "created" | "executing" | "dispatching" | "awaiting-review" | "finalizing" | "ended" | "waiting-for-user" | "recovery-required";
-  configuration: AgentConfiguration & { id: string; models: FrozenModel[] };
+  configuration: AgentConfiguration & { id: string; models: FrozenModel[]; piVersion: string;
+    extensions: { name: string; code: string; sha256: string }[] };
   goal: Goal; rootAgentId: string; activeAgentId: string | null; agents: AgentInstance[];
   receipts: Record<string, { action: string; argsHash: string; result: unknown }>;
   pendingAction: { kind: "assign"; parentId: string; childId: string } | { kind: "finish"; outcome: string; report?: string } | null;
@@ -40,7 +40,7 @@ export const agentDocuments = (state: AgentCheckpoint) => [...new Set([
   state.pendingAction?.kind === "finish" ? state.pendingAction.report : null,
 ].filter((path): path is string => typeof path === "string"))];
 
-/** One sequential agent tree. A session rollover never creates an instance. */
+/** One sequential agent tree, with one conversation per instance. */
 export class AgentWorkflow {
   state: AgentCheckpoint;
   readonly store: Store;
@@ -60,7 +60,7 @@ export class AgentWorkflow {
     this.state = { schemaVersion: 3, runId: identity("run"), requestId: request.id,
       number: 0, savedAt: at, startedAt: at, endedAt: null, status: "running", phase: "created",
       configuration, goal: { objective: request.prompt, status: "active" },
-      rootAgentId: id, activeAgentId: id, agents: [{ id, agent: request.rootAgent!, parentId: null,
+      rootAgentId: id, activeAgentId: id, agents: [{ id, agent: request.rootAgent, parentId: null,
         title: "Request", assignment: request.prompt, status: "pending", startedAt: at,
         endedAt: null, sessions: [], result: null, outcome: null }],
       receipts: {}, pendingAction: null, failure: null, resultSummary: null };
@@ -96,9 +96,8 @@ export class AgentWorkflow {
     await this.journal.append("session", publication);
     this.publications.set(publication.path, publication);
   }
-  async recordInference(record: Inference) { await this.journal.append("inference", record); }
   async document(path: string, text: string) {
-    if (!/^(plans|handovers)\/[a-zA-Z0-9_-]+\.md$/.test(path) || this.documents.has(path)) throw new Error("Invalid or duplicate document");
+    if (!/^handovers\/[a-zA-Z0-9_-]+\.md$/.test(path) || this.documents.has(path)) throw new Error("Invalid or duplicate document");
     const content = requireText(text, Number.MAX_SAFE_INTEGER);
     try { await this.journal.append("document", { path, text: content }); }
     catch (error) { this.poisoned = true; throw error; }
@@ -113,7 +112,7 @@ export class AgentWorkflow {
     const agent = this.instance(id);
     if (this.state.status !== "running" || this.state.activeAgentId !== id || this.state.pendingAction ||
         agent.sessions.length) throw new Error("Agent already has a conversation");
-    agent.sessions.push({ sessionId, sessionPath, transcript: notDue(), startedAt: now(),
+    agent.sessions.push({ sessionId, sessionPath, transcript: { state: "not-due", path: null, error: null }, startedAt: now(),
       endedAt: null, stopReason: null, handover: null });
     agent.status = "running"; this.state.phase = "executing";
     await this.save();

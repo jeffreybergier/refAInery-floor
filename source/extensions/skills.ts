@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ToolRegistry } from "./pi-api.ts";
 import type { Type as SchemaType } from "typebox";
 
 export interface Skill {
@@ -14,7 +14,7 @@ export interface Skill {
 export function createSkillsExtension(
   Type: typeof SchemaType, skills: readonly Skill[], allowedSkills: readonly string[],
   descriptions: Partial<Record<"skill_list" | "skill_read", string>>,
-): (pi: ExtensionAPI) => void {
+): (pi: ToolRegistry) => void {
   const allowed = new Map(allowedSkills.map(filename => {
     const skill = skills.find(skill => skill.filename === filename);
     if (!skill) throw new Error(`Missing allowed skill: ${filename}`);
@@ -47,5 +47,3 @@ export function createSkillsExtension(
     });
   };
 }
-
-export default function disabled(_pi: ExtensionAPI): void {}

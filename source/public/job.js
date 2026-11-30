@@ -88,15 +88,14 @@ async function openDisclosure(element) {
 }
 function statsView(stats) {
   const text = [];
-  if (stats.round !== null) text.push(`Round ${stats.round}`);
   if (stats.provider) text.push(stats.provider);
   if (stats.model) text.push(stats.model);
-  if (stats.durationMs !== null) text.push(`${(stats.durationMs / 1000).toFixed(2)}s · ${stats.timingSource === 'pi-elapsed' ? 'Pi elapsed' : 'harness elapsed'}`);
+  if (stats.durationMs !== null) text.push(`${(stats.durationMs / 1000).toFixed(2)}s · Pi elapsed`);
   for (const [key, name] of [['input', 'input'], ['output', 'output'], ['cacheRead', 'cache read'], ['cacheWrite', 'cache write']]) {
     if (stats.usage[key] !== undefined) text.push(`${stats.usage[key].toLocaleString()} ${name}`);
   }
   if (stats.usage.reasoning !== undefined) text.push(`${stats.usage.reasoning.toLocaleString()} reasoning (included in output)`);
-  if (stats.cost) text.push(`${money.format(stats.cost.amount)} · ${stats.cost.source === 'frozen-pricing' ? 'estimated from frozen prices' : stats.cost.source}`);
+  if (stats.cost !== null) text.push(`${money.format(stats.cost)} · Pi estimate`);
   else text.push('Cost unknown');
   const result = node('p', 'response-stats', text.join(' · '));
   result.title = 'Saved response accounting, not an independently verified invoice. Tool execution time is separate.';
@@ -113,14 +112,11 @@ function renderHeader(data) {
   badge.textContent = `${data.archived ? 'Archived · ' : ''}${label(data.status)}`;
   badge.classList.add(data.status === 'completed' ? 'badge-completed' : data.status === 'running' ? 'badge-running' : 'badge-attention');
   for (const [value, name] of [[data.agents.length, 'Agent instances'], [data.sessions.length, 'Conversations'],
-    [data.totalItems, 'Saved records / annotations'], [data.accounting.calls, 'Recorded model calls']]) {
+    [data.totalItems, 'Saved records / annotations']]) {
     const stat = node('div', 'job-stat'); stat.append(node('strong', '', String(value)), node('span', '', name));
     document.querySelector('#job-stats').append(stat);
   }
-  document.querySelector('#accounting-note').textContent = data.accounting.calls
-    ? `Provider-reported cost: ${data.accounting.costCoverage ? money.format(data.accounting.reportedCost) : 'not recorded'} · Cost coverage ${data.accounting.costCoverage}/${data.accounting.calls} calls. ${data.accounting.attributed} responses linked by provider ID. Estimates and nested-tool usage are not added to this total.`
-    : 'No inference accounting was recorded for this historical or synthetic run.';
-  document.querySelector('#job-meta').textContent = `${data.environment === 'prod' ? 'Production' : 'Test'} · ${data.runId} · Started ${date(data.startedAt)}${data.endedAt ? ` · Ended ${date(data.endedAt)}` : ''}`;
+  document.querySelector('#job-meta').textContent = `${data.runId} · Started ${date(data.startedAt)}${data.endedAt ? ` · Ended ${date(data.endedAt)}` : ''}`;
   document.querySelector('#snapshot-note').textContent = `Published ${date(data.publishedAt)}. Status is a saved checkpoint, not proof that a worker is alive. Details are pinned to this revision.`;
   const warnings = [];
   if (data.incomplete) warnings.push('The journal has an unpublished tail. Only committed events are shown; recovery may be required.');

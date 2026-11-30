@@ -2,8 +2,7 @@ import { Worker } from "node:worker_threads";
 import type { Store } from "./storage.ts";
 import { TimelineQueryError, type TimelineQuery } from "./timeline-index.ts";
 
-/** Lazy, application-local worker. Disposable test stores get disposable caches;
- * only the shared storage mount uses the dedicated Compose cache volume. */
+/** Lazy application-local worker; indexes stay outside authoritative storage. */
 export class TimelineReader {
   private worker?: Worker;
   private serial = 0;
@@ -13,7 +12,7 @@ export class TimelineReader {
   private cacheDirectory?: string;
   constructor(store: Store, cacheDirectory?: string) {
     this.root = store.root;
-    this.cacheDirectory = cacheDirectory ?? (store.root === "/storage-repo" ? process.env.REFAINERY_CACHE_DIR ?? "/cache" : undefined);
+    this.cacheDirectory = cacheDirectory;
   }
   private call(action: string, args: unknown[]): Promise<any> {
     if (this.closed) return Promise.reject(new Error("Viewer closed"));

@@ -1,29 +1,27 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "refAInery work request v1",
+  "title": "refAInery work request v2",
   "description": "Immutable prompt-based intake record. Queue and execution state are stored separately. This record must not contain credentials.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "id", "prompt", "receivedAt", "source"],
-  "allOf": [{"if": {"properties": {"schemaVersion": {"const": 1}}}, "then": {"properties": {"source": {"const": "manual"}}}, "else": {"properties": {"priority": {}, "rootAgent": {}}, "required": ["priority", "rootAgent"]}}],
+  "required": ["schemaVersion", "id", "prompt", "receivedAt", "source", "priority", "rootAgent"],
   "properties": {
     "priority": {"enum": ["user-interactive", "user-initiated", "background"]},
     "sourceRequestId": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},
     "schemaVersion": {
-      "type": "integer",
-      "enum": [1, 2]
+      "const": 2
     },
     "id": {
       "type": "string",
       "minLength": 1,
       "maxLength": 128,
-      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+      "pattern": "^request-[A-Za-z0-9-]+$",
       "description": "Application-assigned stable request identity, unique within storage. Uniqueness is enforced by the storage writer, not this schema."
     },
     "rootAgent": {
       "type": "string", "maxLength": 128,
       "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*(?![\\s\\S])",
-      "description": "Resolved config agent ID selected at intake; absent in historical requests."
+      "description": "Resolved config agent ID selected at intake."
     },
     "prompt": {
       "type": "string",
@@ -40,7 +38,7 @@
     "source": {
       "type": "string",
       "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$",
-      "description": "Registered intake adapter identity; v1 records retain manual."
+      "description": "Registered intake adapter identity."
     }
   }
 }

@@ -8,9 +8,8 @@ import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAppServer } from '../source/server.ts';
 import { Store } from '../source/backend/storage.ts';
-import { enqueue } from '../source/backend/workflow.ts';
 import { AgentWorkflow } from '../source/backend/agent-workflow.ts';
-import { currentConfiguration } from './helpers/current-run.mjs';
+import { currentConfiguration, fixtureRequest } from './helpers/current-run.mjs';
 import { SubmissionError } from '../source/backend/web-dispatch.ts';
 import { webConfig } from './helpers/web-config.mjs';
 import { loadAgentConfiguration } from '../source/backend/agent-config.ts';
@@ -20,7 +19,7 @@ async function setup(t, dispatch) {
   const store = new Store(directory);
   const config = join(directory, 'config');
   await webConfig(config);
-  const server = createAppServer(undefined, store, 'test', dispatch, config);
+  const server = createAppServer(store, dispatch, config);
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(async () => {
     await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
@@ -35,13 +34,13 @@ async function setup(t, dispatch) {
 test('history reads saved requests newest first, without dispatch or frozen config disclosure', async t => {
   let calls = 0;
   const { store, origin } = await setup(t, { enabled: () => true, busy: () => false, submit: () => { calls++; } });
-  const old = await enqueue(store, 'first <script>prompt</script>', 'orchestrator');
+  const old = await fixtureRequest(store, 'first <script>prompt</script>', 'orchestrator');
   const config = currentConfiguration();
   config.models[0] = { ...config.models[0], modelId: 'test-model' };
   const flow = new AgentWorkflow(store, old, config);
   await flow.save();
   await new Promise(resolve => setTimeout(resolve, 5));
-  const newer = await enqueue(store, 'second');
+  const newer = await fixtureRequest(store, 'second');
   const response = await fetch(origin + '/api/requests');
   assert.equal(response.status, 200);
   const data = await response.json();

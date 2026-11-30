@@ -4,20 +4,33 @@ import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { digest } from "./journal.ts";
-import { now, identity, type Store } from "./storage.ts";
+import { identity, type Store } from "./storage.ts";
 import { parseSession, readSessionBytes, type SessionPublication } from "./sessions.ts";
 import { PiRpc } from "./pi-rpc.ts";
 import { listenForWorker } from "./pi-worker-protocol.ts";
 import { hostResourceFlags, type HostPi } from "./host-models.ts";
-import { modelBinding } from "./providers.ts";
-import { hasMessage, lifecycleTools } from "./lifecycle-tools.ts";
+import { modelBinding } from "./models.ts";
+import { hasMessage, lifecycleTools, type LifecycleInput, type LifecyclePrompts } from "./lifecycle-tools.ts";
+import type { ExecutionSlot, Priority, ProviderScheduler } from "./scheduler.ts";
 import type { AgentDefinition } from "./agent-config.ts";
 import type { AgentWorkflow } from "./agent-workflow.ts";
-import type { AgentSessionBinding, LifecycleInput, ScheduledExecution } from "./pi.ts";
 import type { HostWorkerOptions } from "../extensions/host-pi.ts";
 
-const extension = fileURLToPath(new URL("../extensions/host-pi.ts", import.meta.url));
-export const hostExtensionSource = () => readFile(extension, "utf8");
+type BoundAction = (sessionId: string, callId: string, name: string, args: Record<string, unknown>) => Promise<unknown>;
+interface AgentSessionBinding {
+  instanceId: string;
+  lifecycle: LifecyclePrompts;
+  action: BoundAction;
+  injectedAction: BoundAction;
+  yielded: () => boolean;
+}
+export interface ScheduledExecution { scheduler: ProviderScheduler; priority: Priority; initialSlot: ExecutionSlot }
+const extensionPath = (name: string) => fileURLToPath(new URL(`../extensions/${name}.ts`, import.meta.url));
+const extension = extensionPath("host-pi");
+export async function sourceExtension(name: string) {
+  const code = await readFile(extensionPath(name), "utf8");
+  return { name, code, sha256: digest(code) };
+}
 interface SessionState { sessionId: string; sessionFile: string; model?: { provider: string; id: string; contextWindow: number } }
 
 /** Each Pi process owns the live session. The run journal refers only to durable
@@ -29,8 +42,8 @@ export class HostAdapter {
   private store: Store;
   private workflow: AgentWorkflow;
   private workspace: string;
-  private execution?: ScheduledExecution;
-  constructor(pi: HostPi, store: Store, workflow: AgentWorkflow, workspace: string, execution?: ScheduledExecution) {
+  private execution: ScheduledExecution;
+  constructor(pi: HostPi, store: Store, workflow: AgentWorkflow, workspace: string, execution: ScheduledExecution) {
     this.pi = pi; this.store = store; this.workflow = workflow; this.workspace = workspace; this.execution = execution;
     workflow.flushSessions = async () => { for (const worker of this.workers) await worker.persist(); };
   }
@@ -38,8 +51,8 @@ export class HostAdapter {
     const chosen = modelBinding(agent.model, this.pi.defaultModel);
     const scope = this.workflow.state.configuration;
     const model = scope.models.find(m => m.provider === chosen.provider && m.modelId === chosen.model)!;
-    const slot = binding.instanceId === "agent-001" && this.execution?.initialSlot?.phase !== "closed"
-      ? this.execution?.initialSlot : this.execution?.scheduler.session({ requestId: this.workflow.state.requestId,
+    const slot = binding.instanceId === "agent-001"
+      ? this.execution.initialSlot : this.execution.scheduler.session({ requestId: this.workflow.state.requestId,
         agentId: binding.instanceId, provider: model.provider, model: model.modelId, priority: this.execution.priority });
     const tmp = await mkdtemp(join(tmpdir(), "refainery-pi-"));
     const sessionId = `${this.workflow.state.runId}-${name}`;
@@ -51,7 +64,7 @@ export class HostAdapter {
     let rpc: PiRpc | undefined;
     try {
       const expectedExtension = scope.extensions.find(e => e.name === "host-pi");
-      if (!expectedExtension || digest(await hostExtensionSource()) !== expectedExtension.sha256) throw new Error("Host Pi extension changed; reauthorize");
+      if (!expectedExtension || (await sourceExtension("host-pi")).sha256 !== expectedExtension.sha256) throw new Error("Host Pi extension changed; restart the coordinator");
       const tools: HostWorkerOptions["tools"] = Object.create(null);
       const named = Object.entries(scope.hostTools ?? {}).filter(([key]) => agent.availableTools.includes(key));
       if (named.length) {
@@ -108,7 +121,7 @@ export class HostAdapter {
       this.workers.add(worker);
       return worker;
     } catch (error) {
-      slot?.close();
+      slot.close();
       await rpc?.close(true);
       await server?.close();
       await rm(tmp, { recursive: true, force: true });
@@ -120,7 +133,7 @@ export class HostAdapter {
   }
 }
 
-class HostConversation {
+export class HostConversation {
   private snapshot?: SessionPublication;
   private cursor?: string;
   private last: any;
@@ -142,15 +155,14 @@ class HostConversation {
   private rpc: PiRpc;
   private server: Awaited<ReturnType<typeof listenForWorker>>;
   private tmp: string;
-  private slot?: ScheduledExecution["initialSlot"];
+  private slot: ExecutionSlot;
   constructor(store: Store, flow: AgentWorkflow, workspace: string, sessionFile: string,
     sessionId: string, path: string, agent: AgentDefinition, binding: AgentSessionBinding,
-    rpc: PiRpc, server: Awaited<ReturnType<typeof listenForWorker>>, tmp: string, slot?: ScheduledExecution["initialSlot"]) {
+    rpc: PiRpc, server: Awaited<ReturnType<typeof listenForWorker>>, tmp: string, slot: ExecutionSlot) {
     this.store = store; this.flow = flow; this.workspace = workspace; this.sessionFile = sessionFile;
     this.sessionId = sessionId; this.path = path; this.agent = agent; this.binding = binding;
     this.rpc = rpc; this.server = server; this.tmp = tmp; this.slot = slot;
   }
-  get schedulingWaitMs() { return this.slot?.waitingMs ?? 0; }
   get lastMessage() { return this.last; }
   assertActive() {
     if (!this.active || this.controller.signal.aborted || this.flow.requiresRecovery) throw new Error("Pi worker is not active");
@@ -161,9 +173,8 @@ class HostConversation {
     const phase = this.phase;
     this.phase = undefined;
     const scope = this.flow.state.configuration;
-    const tools = lifecycleTools(this.workspace, (id, name, args) => {
+    const tools = lifecycleTools((id, name, args) => {
       this.assertActive();
-      if (!this.binding.injectedAction) throw new Error("No lifecycle tool host");
       return this.binding.injectedAction(this.sessionId, id, name, args);
     }, scope.skills, this.agent.allowedSkills);
     const text: string[] = [];
@@ -232,19 +243,13 @@ class HostConversation {
       return publication;
     } finally { await file.close(); }
   }
-  async prompt(input: string | LifecycleInput, deadline?: number) {
-    // Host seats are held for a whole prompted phase (including tool calls and
-    // native compaction); no provider hook is relied on to enforce admission.
-    const waiting = this.schedulingWaitMs;
-    await this.slot?.beforeModel(this.controller.signal);
-    const timeout = deadline === undefined ? undefined : deadline - Date.now() + this.schedulingWaitMs - waiting;
+  async prompt(input: LifecycleInput, timeout: number) {
+    // Hold one provider seat throughout the prompt, tools and compaction.
+    await this.slot.acquire(this.controller.signal);
     let timer: ReturnType<typeof setTimeout> | undefined;
     this.active = true;
     try {
-      if (timeout !== undefined) {
-        if (timeout <= 0) throw new Error("Host Pi prompt deadline expired");
-        timer = setTimeout(() => { void this.abort(); }, timeout);
-      }
+      if (timeout > 0) timer = setTimeout(() => { void this.abort().catch(() => {}); }, timeout);
       const send = async (phase: LifecycleInput) => {
         this.assertActive();
         this.phase = phase;
@@ -258,14 +263,14 @@ class HostConversation {
           throw new Error("Host Pi did not settle successfully");
         }
       };
-      await send(typeof input === "string" ? { event: "firstPrompt", message: { text: input, tools: [] } } : input);
+      await send(input);
       const reminder = this.binding.lifecycle.finalAnswer;
       while (!this.binding.yielded() && hasMessage(reminder) && this.last?.role === "assistant" && this.last.stopReason === "stop") {
         await send({ event: "finalAnswer", message: reminder });
       }
     } finally {
       clearTimeout(timer); this.active = false; this.phase = undefined;
-      this.slot?.release(this.binding.yielded() ? "assignment-handoff" : "prompt-settled");
+      this.slot.release();
     }
   }
   abort() {
@@ -282,9 +287,8 @@ class HostConversation {
       }
     })();
   }
-  waitForIdle() { return this.aborting ?? Promise.resolve(); }
   async close() {
-    this.controller.abort(); this.slot?.close();
+    this.controller.abort(); this.slot.close();
     try { await this.rpc.close(); }
     finally { await this.server.close(); await rm(this.tmp, { recursive: true, force: true }); }
   }

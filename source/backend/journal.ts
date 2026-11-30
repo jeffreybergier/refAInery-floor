@@ -8,7 +8,7 @@ export interface JournalEntry {
   schemaVersion: 2; sequence: number; at: string; type: string;
   data: unknown; previous: string | null; hash: string;
 }
-const types = new Set(["checkpoint", "document", "inference", "session", "execution", "intake", "request-state"]);
+const types = new Set(["checkpoint", "document", "session", "execution", "intake", "request-state"]);
 
 /** Each event is followed by a commit marker written ONLY after event fsync.
  * Readers cannot mistake a complete but not-yet-synced event for publication.

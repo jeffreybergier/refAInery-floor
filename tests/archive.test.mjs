@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../source/backend/storage.ts';
 import { archiveRun } from '../source/backend/archive.ts';
-import { loadRun, loadProduction, queuedRequests, enqueue } from '../source/backend/workflow.ts';
+import { loadRun, loadRequestHistory } from '../source/backend/workflow.ts';
+import { fixtureRequest } from './helpers/current-run.mjs';
 import { jsonlFixture } from './helpers/jsonl.mjs';
 
 async function fixture(t, interrupted = true) {
@@ -16,25 +17,23 @@ async function fixture(t, interrupted = true) {
   return result;
 }
 
-test('archive preserves interrupted history and unblocks fresh intake without replay', async t => {
+test('archive preserves interrupted history without replay', async t => {
   const { store, flow } = await fixture(t);
   const path = store.path(flow.prefix, 'workflow.jsonl');
   const before = await readFile(path, 'utf8');
   assert.equal((await loadRun(store, flow.state.runId)).metadata.isArchived, false);
-  await assert.rejects(queuedRequests(store), /requires explicit recovery/);
   const result = await archiveRun(store, flow.state.runId);
   assert.equal(result.isArchived, true);
   assert.equal(await readFile(path, 'utf8'), before);
   await writeFile(store.path('runs', '.DS_Store'), 'Finder metadata');
-  const saved = await loadProduction(store);
-  assert.equal(saved.runs.length, 1);
-  assert.equal(saved.runs[0].metadata.isArchived, true);
-  assert.equal(saved.runs[0].checkpoints[0].status, 'interrupted');
-  assert.deepEqual(await queuedRequests(store), []);
+  const saved = await loadRequestHistory(store);
+  assert.equal(saved.runs.size, 1);
+  assert.equal(saved.runs.get(flow.state.requestId).metadata.isArchived, true);
+  assert.equal(saved.runs.get(flow.state.requestId).state.status, 'interrupted');
   assert.deepEqual(await archiveRun(store, flow.state.runId), result);
-  const fresh = await enqueue(store, 'Same request again');
+  const fresh = await fixtureRequest(store, 'Same request again');
   assert.notEqual(fresh.id, flow.state.requestId);
-  assert.deepEqual((await queuedRequests(store)).map(r => r.id), [fresh.id]);
+  assert.equal((await loadRequestHistory(store)).requests.length, 2);
   await assert.rejects(lstat(store.path('.writer-lock')), { code: 'ENOENT' });
 });
 
@@ -52,7 +51,7 @@ test('archive refuses incomplete or corrupt journals and invalid run IDs', async
   const { store, flow } = await fixture(t);
   for (const id of ['../escape', 'run-missing']) await assert.rejects(archiveRun(store, id));
   await writeFile(store.path('runs', 'unexpected'), 'Not a run');
-  await assert.rejects(queuedRequests(store), /Invalid run directory/);
+  await assert.rejects(loadRequestHistory(store), /Invalid run directory/);
   await rm(store.path('runs', 'unexpected'));
   const path = store.path(flow.prefix, 'workflow.jsonl');
   const before = await readFile(path, 'utf8');
@@ -69,13 +68,13 @@ test('invalid metadata, symlinks, and post-archive journal changes fail closed',
   const metadata = await readFile(path, 'utf8');
   for (const value of ['{', '{"isArchived":"true"}', metadata.replace('true', 'false')]) {
     await writeFile(path, value);
-    await assert.rejects(queuedRequests(store));
+    await assert.rejects(loadRequestHistory(store));
   }
   await rm(path); await symlink(store.path('missing'), path);
-  await assert.rejects(queuedRequests(store), /Invalid run metadata/);
+  await assert.rejects(loadRequestHistory(store), /Invalid run metadata/);
   await rm(path); await writeFile(path, metadata);
   await flow.save();
-  await assert.rejects(queuedRequests(store), /Archived run has active or changed history/);
+  await assert.rejects(loadRequestHistory(store), /Archived run has active or changed history/);
 });
 
 test('archive publication is scoped; failure retains the writer lock', async t => {

@@ -96,7 +96,7 @@ async function fixture(t, respond) {
   const socket = join(runtime, 'refainery-native', 'control.sock');
   const env = { HOME: root, PATH: '/usr/bin:/bin', PI_CODING_AGENT_DIR: profile, PI_OFFLINE: '1',
     XDG_RUNTIME_DIR: runtime, XDG_CACHE_HOME: join(root, 'cache'),
-    REFAINERY_EXECUTION: 'host', REFAINERY_PORT: String(port),
+    REFAINERY_PORT: String(port),
     REFAINERY_CONFIG_DIR: config, REFAINERY_STORAGE_DIR: storage, REFAINERY_WORKSPACE_DIR: workspace,
     REFAINERY_PI_BIN: pi, REFAINERY_HOST_TOOL_ALLOWLIST: toolAllowlist };
   const control = message => controlRequest(message, socket);
@@ -126,7 +126,6 @@ async function fixture(t, respond) {
       return await Promise.all([access(socket), fetch(url + '/api/status').then(async r => {
         assert.equal(r.status, 200);
         const status = await r.json();
-        assert.equal(status.environment, 'prod');
         assert.equal(status.enabled, true);
       })]).then(() => true, () => false);
     });
@@ -188,13 +187,14 @@ test('host process delegates, reacts, saves native sessions, and allows interact
   assert.equal(accepted.status, 'queued');
   const ended = await f.settled(accepted.requestId);
   assert.deepEqual(f.fixtureErrors, []);
-  const read = await fetch(`${f.url}/api/jobs/${ended.runId}/snapshot`);
+  const read = await fetch(`${f.url}/api/jobs/${ended.runId}/timeline`);
   assert.equal(read.status, 200, JSON.stringify(ended));
   const timeline = await read.json();
   assert.equal(ended.status, 'completed', JSON.stringify(timeline).slice(-3000));
   assert.equal(f.calls.length, 6);
-  const indexed = await fetch(`${f.url}/api/jobs/${ended.runId}/timeline`);
-  assert.equal(indexed.status, 200);
+  assert.equal(timeline.status, 'completed');
+  assert.equal((await fetch(`${f.url}/api/jobs/${ended.runId}/snapshot`)).status, 404);
+  assert.equal((await fetch(`${f.url}/api/preview`)).status, 404);
   const saved = join(f.storage, 'runs', ended.runId);
   const [parentPath, childPath] = (await readdir(join(saved, 'sessions'))).sort();
   const parent = await readFile(join(saved, 'sessions', parentPath), 'utf8');
@@ -289,7 +289,7 @@ exec "$REFAINERY_WRAPPED_PI" "$@"
   process.kill(worker, 'SIGKILL');
   const interrupted = await f.settled(first.requestId);
   assert.equal(interrupted.status, 'interrupted');
-  const failedRun = await fetch(`${f.url}/api/jobs/${interrupted.runId}/snapshot`);
+  const failedRun = await fetch(`${f.url}/api/jobs/${interrupted.runId}/timeline?level=3`);
   assert.equal(failedRun.status, 200);
   assert.match(await failedRun.text(), /get_goal/);
   const next = await f.submit('Run after the other process died.');

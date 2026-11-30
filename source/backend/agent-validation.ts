@@ -7,19 +7,16 @@ import type { AgentCheckpoint } from "./agent-workflow.ts";
 const ajv = new Ajv2020({ strict: true });
 (addFormatsModule as unknown as (instance: Ajv2020) => void)(ajv);
 const schema = (path: string) => JSON.parse(readFileSync(new URL(`../../schemas/${path}`, import.meta.url), "utf8"));
-ajv.addSchema(schema("config/v1/providers.schema.json"), "providers");
 ajv.addSchema(schema("config/v3/guidance.schema.json"), "agent-guidance");
 ajv.addSchema(schema("config/v3/host-tools.schema.json"), "host-tools");
-// Frozen definitions are resolved: SUPER is authoring syntax, never a permission,
-// and the assigned goal historically freezes the retired firstPrompt slot too.
+// Frozen definitions are resolved: SUPER is authoring syntax, never a grant.
 const resolvedDefinition = schema("config/v3/agent.schema.json");
 delete resolvedDefinition.properties.extends;
 for (const field of ["availableTools", "allowedAgents", "allowedSkills"]) {
   resolvedDefinition.properties[field].items = resolvedDefinition.properties[field].items.anyOf[0];
 }
-resolvedDefinition.properties.prompts.properties.firstPrompt = { $ref: "#/$defs/message" };
 resolvedDefinition.required = ["schemaVersion", "id", "name", "instructions", "availableTools", "allowedAgents", "allowedSkills", "prompts", "sources"];
-resolvedDefinition.properties.prompts.required = ["firstPrompt", "firstReply", "finalAnswer", "spawnFinished"];
+resolvedDefinition.properties.prompts.required = ["firstReply", "finalAnswer", "spawnFinished"];
 resolvedDefinition.$defs.message.required = ["text", "tools"];
 resolvedDefinition.properties.sources = {
   type: "array", minItems: 1, items: {
@@ -51,21 +48,14 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
         agent.allowedAgents.some(id => !definitionIds.has(id)) ||
         (agent.availableTools.includes("spawn_agent") !== (agent.allowedAgents.length > 0)) ||
         agent.allowedSkills.some(file => !state.configuration.skills.some(skill => skill.filename === file))) ||
-      state.configuration.models.some(model => (model.compactionReserveTokens !== undefined && model.compactionReserveTokens >= model.contextWindow) ||
-        (model.maxOutputTokens !== undefined && model.maxOutputTokens > model.contextWindow))) {
+      state.configuration.models.some(model => model.maxOutputTokens !== undefined && model.maxOutputTokens > model.contextWindow)) {
     throw new Error("Invalid frozen agent catalog");
   }
   const hostTools = state.configuration.hostTools ?? {};
-  const hasHostTools = state.configuration.hostTools !== undefined;
-  if (state.configuration.extensions.filter(ext => ext.name === "host-tools").length !== Number(hasHostTools) ||
-      Object.keys(hostTools).some(tool => agentTools.includes(tool)) ||
+  if (Object.keys(hostTools).some(tool => agentTools.includes(tool)) ||
       definitions.some(agent => agent.availableTools.some(tool =>
         !agentTools.includes(tool) && !Object.hasOwn(hostTools, tool)))) {
     throw new Error("Invalid tools in frozen agent catalog");
-  }
-  if (definitions.some(agent =>
-      Object.keys(agent.prompts).some(name => !["firstPrompt", "firstReply", "finalAnswer", "spawnFinished"].includes(name)))) {
-    throw new Error("Rollover prompts in scoped goal protocol");
   }
   if (state.configuration.schemaVersion !== 3 || definitions.some(agent => agent.schemaVersion !== 3)) {
     throw new Error("Frozen configuration version mismatch");
@@ -97,8 +87,7 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
           (session.stopReason === "interrupted" && agent.status !== "interrupted") ||
           (session.stopReason === "goal-submitted" && (agent.status !== "completed" || agent.result !== session.handover)) ||
           ((session.transcript.state === "saved") !== (session.transcript.path !== null)) ||
-          (session.transcript.path !== null && session.transcript.path !== session.sessionPath) ||
-          ((session.transcript.state === "failed") !== (session.transcript.error !== null))) throw new Error("Invalid agent session history");
+          (session.transcript.path !== null && session.transcript.path !== session.sessionPath)) throw new Error("Invalid agent session history");
       sessions.add(session.sessionId); paths.add(session.sessionPath);
       if (session.handover) {
         if (documents.has(session.handover)) throw new Error("Duplicate agent document");

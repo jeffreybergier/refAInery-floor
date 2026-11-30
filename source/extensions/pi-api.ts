@@ -1,0 +1,30 @@
+import type { Static, TSchema } from "typebox";
+
+// The narrow extension surface refAInery uses inside the installed Pi CLI.
+interface Tool<T extends TSchema> {
+  name: string; label: string; description: string; parameters: T; executionMode?: "sequential";
+  execute(callId: string, args: Static<T>, signal?: AbortSignal): Promise<{
+    content: { type: "text"; text: string }[]; details?: unknown; terminate?: boolean; isError?: boolean;
+  }>;
+}
+export interface ToolRegistry { registerTool<T extends TSchema>(tool: Tool<T>): void }
+
+interface Block { type: string; text?: string; name?: string }
+export interface PiMessage { role: string; content: Block[]; provider?: string; stopReason?: string }
+interface Context {
+  signal?: AbortSignal;
+  abort(): void;
+  sessionManager: { getSessionId(): string; getBranch(): { type: string; message?: PiMessage }[] };
+}
+interface Events {
+  session_start: unknown; before_agent_start: unknown; before_provider_request: unknown;
+  tool_call: { toolName: string; input: Record<string, unknown> };
+  session_before_compact: unknown; cache_warming_decision: unknown;
+  turn_end: { message: PiMessage };
+}
+export interface PiExtension extends ToolRegistry {
+  getActiveTools(): string[];
+  setActiveTools(tools: string[]): void;
+  on<K extends keyof Events>(name: K, hook: (event: Events[K], context: Context) => unknown): void;
+  sendMessage(message: { customType: string; content: string; display: boolean; details?: unknown }, options: { deliverAs: "steer" }): void;
+}

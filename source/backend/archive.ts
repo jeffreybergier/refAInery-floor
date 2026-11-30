@@ -1,5 +1,5 @@
 import { Store, now } from "./storage.ts";
-import { loadRun, runExecutions } from "./workflow.ts";
+import { loadRun } from "./workflow.ts";
 import type { GitPublisher } from "./git-publisher.ts";
 
 /** Explicit operator action; never dispatches work or removes recovery locks.
@@ -14,8 +14,7 @@ export async function archiveRun(store: Store, runId: string, publisher?: GitPub
     await publisher?.preflight();
     const run = await loadRun(store, runId);
     if (run.journal.incomplete) throw new Error("Incomplete journal requires explicit recovery before archiving");
-    const executions = runExecutions(run.state);
-    if (run.state.status === "running" || executions.some(execution => !execution.endedAt)) {
+    if (run.state.status === "running" || run.state.agents.some(agent => !agent.endedAt)) {
       throw new Error("Active run cannot be archived; stop it and inspect its records first");
     }
     if (run.metadata.isArchived) return { runId, ...run.metadata };
