@@ -64,7 +64,8 @@ function summarize(content: string, key: string, modified: number): Summary | nu
     if (!managed && entry?.type === "custom" && entry.customType === managedEntryType) {
       const data = object(entry.data);
       if (data?.v === 1 && data.sessionId === header.id && typeof data.runId === "string" && typeof data.agentId === "string") {
-        managed = { v: 1, sessionId: header.id, runId: data.runId, agentId: data.agentId };
+        managed = { v: 1, sessionId: header.id, runId: data.runId, agentId: data.agentId,
+          ...(typeof data.requestId === "string" ? { requestId: data.requestId } : {}) };
       }
     }
   }

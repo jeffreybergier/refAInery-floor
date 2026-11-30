@@ -90,16 +90,16 @@ async function listen(t, server, bind = '127.0.0.1') {
   return { port, origin: `http://127.0.0.1:${port}` };
 }
 
-function status(port, path, headers) {
+function status(port, path, headers, localAddress) {
   return new Promise((resolve, reject) => {
-    const req = request({ host: '127.0.0.1', port, path, headers }, response => {
+    const req = request({ host: '127.0.0.1', port, path, headers, localAddress }, response => {
       response.resume(); resolve(response.statusCode);
     });
     req.on('error', reject); req.end();
   });
 }
 
-test('session pages and APIs are limited to direct loopback access', async t => {
+test('the same page and session data are available on both binds regardless of client address', async t => {
   const f = await fixture(t);
   function make(bind) {
     const original = process.env.REFAINERY_BIND;
@@ -108,8 +108,8 @@ test('session pages and APIs are limited to direct loopback access', async t => 
     finally { if (original === undefined) delete process.env.REFAINERY_BIND; else process.env.REFAINERY_BIND = original; }
   }
   const local = await listen(t, make('127.0.0.1'));
-  assert.match(await fetch(local.origin).then(r => r.text()), /href="\/sessions"/);
-  assert.equal(await status(local.port, '/sessions', {}), 200);
+  const home = await fetch(local.origin).then(r => r.text());
+  assert.match(home, /id="sessions"/);
   const response = await fetch(local.origin + '/api/pi-sessions');
   assert.equal(response.headers.get('cache-control'), 'no-store');
   assert.equal(response.headers.get('cross-origin-resource-policy'), 'same-origin');
@@ -118,10 +118,13 @@ test('session pages and APIs are limited to direct loopback access', async t => 
   assert.equal(await status(local.port, url, {}), 200);
   assert.equal(await status(local.port, url + '?offset=1&offset=2', {}), 400);
   for (const headers of [{ host: 'rebind.invalid' }, { origin: 'https://unrelated.invalid' },
-    { 'sec-fetch-site': 'same-site' }, { 'x-forwarded-for': '192.0.2.1' }]) {
+    { 'sec-fetch-site': 'same-site' }]) {
     assert.equal(await status(local.port, url, headers), 404);
   }
   const network = await listen(t, make('0.0.0.0'), '0.0.0.0');
-  assert.doesNotMatch(await fetch(network.origin).then(r => r.text()), /href="\/sessions"/);
-  for (const route of ['/sessions', '/api/pi-sessions', url]) assert.equal(await status(network.port, route, {}), 404);
+  assert.equal(await fetch(network.origin).then(r => r.text()), home);
+  assert.deepEqual(await fetch(network.origin + '/api/pi-sessions').then(r => r.json()), { sessions });
+  for (const bind of [local, network]) for (const route of ['/', '/api/pi-sessions', url]) {
+    assert.equal(await status(bind.port, route, {}, '127.0.0.2'), 200);
+  }
 });

@@ -11,8 +11,9 @@ capacity, the agent tree, and durable run publication. There is one runtime.
   Reusing the same source key with identical input returns the same request;
   reusing it with different input fails. Intake is Git-published before acknowledgment.
 - The service accepts work at startup. It binds to `127.0.0.1` by default, or
-  `0.0.0.0` by explicit choice. There is no login. Reachable clients can view
-  saved goals, submit and cancel. HTTP mutations require a matching Host/Origin and the
+  `0.0.0.0` by explicit choice. There is no login or client-address visibility
+  policy. Reachable clients can view Pi sessions, submit and cancel. HTTP
+  mutations require a matching Host/Origin and the
   submission header. Local CLI control uses a private Unix socket.
 - Providers and credentials come from the user's Pi profile. `host.json` can
   set a default provider/model and capacities. One seat covers a prompted phase,
@@ -39,16 +40,16 @@ capacity, the agent tree, and durable run publication. There is one runtime.
   not replay tools or claimed jobs. Work still queued can start at the next
   boot; a stopped Pi conversation can be opened manually without resuming
   refAInery's workflow.
-- The run viewer displays current Pi RPC records. Its SQLite cache is disposable
-  and outside authoritative storage. It uses validated revisions, bounded pages,
-  lazy record details and exact JSONL downloads. Viewer requests do not run an
-  agent, and saved values are rendered as text, not executable content.
-- A separate, loopback-only session browser reads the service user's Pi session
-  files directly, without rewriting them. It displays the last persisted branch
-  by default and exposes native entries and alternate branches. A namespaced
-  Pi custom entry matching the session header identifies sessions created by
-  refAInery; it does not confer control or signal job status. A separate,
-  disposable SQLite index caches list metadata, not transcripts.
+- The only browser page lists the service user's native Pi sessions and offers
+  goal intake. A queued goal's session appears once Pi starts and persists it.
+  The browser reads the last persisted branch by default, exposes native entries
+  and alternate branches, and never rewrites a Pi file. A namespaced Pi custom
+  entry matching the session header identifies refAInery-created sessions; it
+  does not confer control or signal job status. A disposable SQLite index caches
+  list metadata, not transcripts.
+- Saved-run inspection APIs still read the Git-backed journal and published Pi
+  prefixes. They use a separate disposable cache, validated revisions, bounded
+  pages and exact JSONL downloads. The UI does not consume these APIs.
 
 See [agent trees](docs/agent-trees.md), [host operation](docs/host-pi.md), and
 [the timeline](docs/job-timeline.md) for implementation and operational detail.

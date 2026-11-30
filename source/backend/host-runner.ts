@@ -78,7 +78,8 @@ export class HostAdapter {
       }
       const file = join(tmp, "worker.json"), instructions = join(tmp, "instructions.md");
       const options: HostWorkerOptions = { socket, agent, tools, home: this.pi.env.HOME || homedir(),
-        provenance: { v: 1, sessionId, runId: this.workflow.state.runId, agentId: binding.instanceId },
+        provenance: { v: 1, sessionId, runId: this.workflow.state.runId,
+          requestId: this.workflow.state.requestId, agentId: binding.instanceId },
         workflowPath: this.store.path(this.workflow.prefix, "config/extensions/workflow.ts"),
         skillsPath: this.store.path(this.workflow.prefix, "config/extensions/skills.ts"),
         skills: scope.skills.filter(skill => agent.allowedSkills.includes(skill.filename)), guidance: scope.guidance };

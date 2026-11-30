@@ -1,29 +1,60 @@
-// Local-only browser check using synthetic Pi JSONL and no model calls.
+// Browser check using synthetic Pi JSONL and no model calls.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { appendFile, mkdtemp, rm } from 'node:fs/promises';
+import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { createAppServer } from '../source/server.ts';
-import { entry, jsonl, message, piSessionsFixture } from './helpers/pi-sessions.mjs';
+import { SubmissionError } from '../source/backend/web-dispatch.ts';
+import { entry, header, jsonl, marker, message, piSessionsFixture } from './helpers/pi-sessions.mjs';
 
 const root = await mkdtemp(join(tmpdir(), 'refainery-browser-sessions-'));
-process.env.REFAINERY_BIND = '127.0.0.1';
+process.env.REFAINERY_BIND = '0.0.0.0';
 let browser, server;
 try {
   const f = await piSessionsFixture(root);
   await appendFile(f.managed, jsonl(...Array.from({ length: 50 }, (_, i) =>
     message('assistant', `page-${i}`, i ? `page-${i - 1}` : 'new', `Page reply ${i}`))));
-  server = createAppServer(undefined, undefined, undefined, f.cache, f.sessions);
-  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const submissions = [];
+  server = createAppServer(undefined, {
+    enabled: () => true, busy: () => true,
+    catalog: () => ({ rootAgent: 'root', agents: [{ id: 'root', name: 'Root' }, { id: 'alternate', name: 'Alternate' }] }),
+    async submit(prompt, rootAgent, options) {
+      submissions.push({ prompt, rootAgent, ...options });
+      if (submissions.length === 1) throw new SubmissionError(503, 'Fixture: acknowledgment lost.');
+      await writeFile(join(f.directory, 'created.jsonl'), jsonl(header('created'),
+        { ...marker, data: { ...marker.data, sessionId: 'created', requestId: 'request-fixture' } },
+        message('user', 'request', 'mark', prompt)));
+      return { requestId: 'request-fixture', runId: null, status: 'queued' };
+    },
+  }, undefined, f.cache, f.sessions);
+  server.listen(0, '0.0.0.0'); await once(server, 'listening');
   const origin = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ executablePath: process.env.REFAINERY_TEST_CHROMIUM, headless: true, args: ['--no-proxy-server'] });
   const page = await browser.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(origin);
-  await page.getByRole('link', { name: 'Pi sessions' }).click();
+  await page.getByRole('heading', { name: 'Pi sessions', exact: true }).waitFor();
+  assert.equal(await page.locator('#request-list').count(), 0);
+  const dialog = page.getByRole('dialog');
+  const open = page.locator('#open-goal');
+  await open.click();
+  await dialog.getByLabel('Goal', { exact: true }).fill('Create a fixture session');
+  await dialog.getByLabel('Root agent').selectOption('alternate');
+  await dialog.getByLabel('Priority').selectOption('background');
+  await dialog.getByRole('button', { name: 'Submit Goal' }).click();
+  await dialog.getByText('Fixture: acknowledgment lost.').waitFor();
+  await page.reload();
+  await open.click();
+  assert.equal(await dialog.getByLabel('Goal', { exact: true }).inputValue(), 'Create a fixture session');
+  await dialog.getByRole('button', { name: 'Retry Submission' }).click();
+  await page.getByRole('link', { name: 'Open session', exact: true }).click();
+  await page.locator('#session-entries').getByText('Create a fixture session', { exact: true }).waitFor();
+  assert.deepEqual(submissions[0], submissions[1]);
+  assert.equal(submissions[1].priority, 'background');
+  assert.equal(submissions[1].rootAgent, 'alternate');
   const list = page.locator('#sessions');
   await list.getByText('Desktop conversation').waitFor();
   await page.getByRole('checkbox', { name: 'Managed only' }).check();

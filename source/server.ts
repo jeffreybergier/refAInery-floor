@@ -17,14 +17,10 @@ import { PiSessionError, PiSessionIndex } from "./backend/pi-session-index.ts";
 
 // Explicit routes keep source, configuration, and credentials out of the web root.
 const assets = new Map([
-  ["/", ["./public/index.html", "text/html; charset=utf-8"]],
-  ["/sessions", ["./public/sessions.html", "text/html; charset=utf-8"]],
+  ["/", ["./public/sessions.html", "text/html; charset=utf-8"]],
+  ["/assets/submit-goal.js", ["./public/submit-goal.js", "text/javascript; charset=utf-8"]],
   ["/assets/sessions.js", ["./public/sessions.js", "text/javascript; charset=utf-8"]],
   ["/assets/sessions.css", ["./public/sessions.css", "text/css; charset=utf-8"]],
-  ["/assets/launch.js", ["./public/launch.js", "text/javascript; charset=utf-8"]],
-  ["/assets/job.js", ["./public/job.js", "text/javascript; charset=utf-8"]],
-  ["/assets/json-preview.js", ["./public/json-preview.js", "text/javascript; charset=utf-8"]],
-  ["/assets/job.css", ["./public/job.css", "text/css; charset=utf-8"]],
   ["/assets/refainery.css", ["./public/refainery.css", "text/css; charset=utf-8"]],
   ["/assets/bootstrap.min.css", [
     "../node_modules/bootstrap/dist/css/bootstrap.min.css", "text/css; charset=utf-8",
@@ -38,7 +34,7 @@ async function rootAgentCatalog(root: string) {
 export function createAppServer(store?: Store, dispatch?: WebDispatch,
   configurationRoot = configRoot, cacheDirectory?: string, piSessionsDirectory?: string) {
   const network = process.env.REFAINERY_BIND === "0.0.0.0";
-  const piSessions = !network && piSessionsDirectory ? new PiSessionIndex(piSessionsDirectory, cacheDirectory) : undefined;
+  const piSessions = piSessionsDirectory ? new PiSessionIndex(piSessionsDirectory, cacheDirectory) : undefined;
   const machine = hostname().toLowerCase();
   const hostnames = new Set([machine, `${machine.split(".")[0]}.local`,
     ...(process.env.REFAINERY_NETWORK_HOSTNAMES ?? "").toLowerCase().split(",").map(name => name.trim()).filter(Boolean)]);
@@ -60,20 +56,22 @@ export function createAppServer(store?: Store, dispatch?: WebDispatch,
     const host = request.headers.host ?? "";
     const name = /^([\w.-]+)(?::\d+)?$/.exec(host)?.[1].toLowerCase() ?? "";
     const localName = name === "127.0.0.1" || name === "localhost";
-    const fetchSite = request.headers["sec-fetch-site"];
-    const localSessions = piSessions && localName && request.socket.localAddress === "127.0.0.1" &&
-      request.socket.remoteAddress === "127.0.0.1" && (!fetchSite || fetchSite === "none" || fetchSite === "same-origin") &&
-      (!request.headers.origin || request.headers.origin === `http://${host}`) &&
-      !request.headers.forwarded && !request.headers["x-forwarded-for"] && !request.headers["x-forwarded-host"];
+    const acceptedHost = localName || isIPv4(name) || hostnames.has(name);
     const piSessionAPI = pathname === "/api/pi-sessions" || pathname.startsWith("/api/pi-sessions/");
-    if (piSessionAPI || pathname === "/sessions") {
+    if (piSessionAPI) {
+      // Browser origin and Host checks protect session data from unrelated sites.
+      // Neither the configured bind nor the client's address changes the API.
+      const fetchSite = request.headers["sec-fetch-site"];
       response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
-      if (!localSessions) { sendJSON(404, { error: "Not found." }); return; }
+      if (!piSessions || !acceptedHost || (fetchSite && fetchSite !== "none" && fetchSite !== "same-origin") ||
+          (request.headers.origin && request.headers.origin !== `http://${host}`)) {
+        sendJSON(404, { error: "Not found." }); return;
+      }
     }
     const cancellation = /^\/api\/requests\/(request-[A-Za-z0-9-]+)\/cancel$/.exec(pathname);
     if ((pathname === "/api/requests" || cancellation) && request.method === "POST") {
       // Keep cross-site requests and arbitrary DNS Host headers out.
-      const validHost = localName || (network && (isIPv4(name) || hostnames.has(name)));
+      const validHost = localName || (network && acceptedHost);
       if (!validHost ||
           request.headers.origin !== `http://${host}` ||
           request.headers["x-refainery-request"] !== "submit" ||
@@ -266,8 +264,7 @@ export function createAppServer(store?: Store, dispatch?: WebDispatch,
       }
       return;
     }
-    const asset = /^\/jobs\/run-[a-zA-Z0-9-]+$/.test(pathname)
-      ? ["./public/job.html", "text/html; charset=utf-8"] : assets.get(pathname);
+    const asset = assets.get(pathname);
     if (!asset) {
       response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
       response.end(request.method === "HEAD" ? undefined : "Not found\n");
@@ -277,10 +274,7 @@ export function createAppServer(store?: Store, dispatch?: WebDispatch,
     try {
       if (pathname.startsWith("/assets/")) await assetResponses.send(pathname, request, response);
       else {
-        let html = await readFile(new URL(asset[0], import.meta.url));
-        if (pathname === "/" && localSessions) html = Buffer.from(html.toString().replace("<!-- Pi sessions -->",
-          '<a href="/sessions" class="btn btn-outline-secondary">Pi sessions</a>'));
-        const content = await assetResponses.html(html);
+        const content = await assetResponses.html(await readFile(new URL(asset[0], import.meta.url)));
         await sendBytes(request, response, 200, content, asset[1]);
       }
     } catch {

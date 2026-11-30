@@ -129,12 +129,16 @@ async function show(tip = null, offset = 0) {
   }
 }
 
+async function updateSessionList() {
+  ({ sessions } = await read('/api/pi-sessions'));
+  renderList();
+  return sessions;
+}
+
 async function reload() {
   refresh.disabled = true;
-  try {
-    ({ sessions } = await read('/api/pi-sessions'));
-    renderList();
-  } catch (error) { listStatus.textContent = error.message; }
+  try { await updateSessionList(); }
+  catch (error) { listStatus.textContent = error.message; }
   finally { refresh.disabled = false; }
   await show();
 }

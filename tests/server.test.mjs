@@ -16,7 +16,7 @@ after(() => new Promise((resolve, reject) => {
   server.closeAllConnections();
 }));
 
-test("launch page contains the branded form and saved request history", async () => {
+test("the only page contains Pi sessions and goal intake", async () => {
   const response = await fetch(origin);
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type"), /text\/html/);
@@ -24,13 +24,10 @@ test("launch page contains the branded form and saved request history", async ()
   assert.match(page, /data-bs-theme="dark"/);
   assert.match(page, /brand-mark/);
   assert.match(page, /ref<span>AI<\/span>nery/);
-  assert.match(page, /<label for="request"/);
-  assert.equal([...page.matchAll(/<textarea\b/g)].length, 1);
-  assert.equal([...page.matchAll(/<button\b/g)].length, 1);
-  assert.match(page, /type="submit" disabled>Submit/);
-  assert.doesNotMatch(page, /Factory Operations|Factory Floor|Specification|<footer|\/v[12]/);
-  assert.match(page, /id="request-list"/);
-  assert.match(page, /no live view|not a live view/);
+  assert.match(page, /<label for="goal-prompt"/);
+  assert.match(page, /id="open-goal"[^>]+>Submit Goal/);
+  assert.match(page, /id="sessions"/);
+  assert.doesNotMatch(page, /id="request-list"|href="\/goals"|href="\/jobs\//);
   assert.match(page, /Skip to Content/);
   assert.doesNotMatch(page, /(?:src|href)="https?:\/\//);
   for (const [, asset] of page.matchAll(/(?:src|href)="(\/assets\/[^"#]+)"/g)) {
@@ -38,11 +35,12 @@ test("launch page contains the branded form and saved request history", async ()
   }
 });
 
-test("serves only the launch assets with correct types", async () => {
+test("serves the session browser assets with correct types", async () => {
   for (const [path, type, content] of [
     ["bootstrap.min.css", /text\/css/, /Bootstrap/],
     ["refainery.css", /text\/css/, /--furnace/],
-    ["launch.js", /text\/javascript/, /preventDefault/],
+    ["sessions.js", /text\/javascript/, /api\/pi-sessions/],
+    ["submit-goal.js", /text\/javascript/, /api\/requests/],
   ]) {
     const response = await fetch(`${origin}/assets/${path}?v=1`);
     assert.equal(response.status, 200);
@@ -52,7 +50,8 @@ test("serves only the launch assets with correct types", async () => {
 });
 
 test("retired dashboards, assets, fixtures and reference are not web routes", async () => {
-  for (const path of ['/v1', '/v1/', '/v2', '/v2/',
+  for (const path of ['/goals', '/jobs/run-fixture', '/sessions', '/assets/launch.js', '/assets/job.js', '/assets/job.css',
+    '/assets/json-preview.js', '/v1', '/v1/', '/v2', '/v2/',
     '/assets/intake.js', '/assets/preview.js', '/assets/floor.js',
     '/assets/workflow.js', '/assets/session.js', '/assets/markdown.js',
     '/assets/marked.min.js', '/assets/bootstrap.bundle.min.js',

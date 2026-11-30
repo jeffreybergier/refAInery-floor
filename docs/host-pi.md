@@ -44,8 +44,9 @@ npm run submit -- --prompt-file request.md
 Start and submit in separate terminals. The server accepts work at startup and
 may run previously queued requests. `REFAINERY_PORT` defaults to `8000`. Use
 `REFAINERY_BIND=0.0.0.0` only on a trusted network: anyone who can reach the
-chosen address and port can view runs, submit jobs and cancel them without a
-login. Host and same-origin checks still apply. The machine's hostname, `.local`
+chosen address and port can view desktop and managed Pi sessions and submit
+or cancel jobs without a login. The same UI is served on either bind. Host and
+same-origin checks still apply. The machine's hostname, `.local`
 name and IPv4 address work; use `REFAINERY_NETWORK_HOSTNAMES` for additional names.
 
 The [systemd user unit](../examples/systemd/refainery-native.service) is an

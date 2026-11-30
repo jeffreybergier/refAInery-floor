@@ -1,3 +1,5 @@
+#goal-dialog { width: min(36rem, calc(100% - 2rem)); }
+#goal-dialog::backdrop { background: #0009; }
 #sessions { max-height: 70vh; overflow: auto; }
 .session-detail { min-width: 0; overflow-wrap: anywhere; }
 .session-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; }

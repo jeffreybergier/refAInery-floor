@@ -9,7 +9,7 @@ const brotli = (bytes: Buffer) => compress(bytes, { params: { [constants.BROTLI_
 type Asset = { bytes: Buffer; hash: string; compressed: Map<string, Promise<Buffer>> };
 
 /** Only explicit, credential-free application assets are cacheable. Hashes cover
- * imported viewer modules too; HTML/API responses never inherit this policy. */
+ * the served bytes; HTML/API responses never inherit this policy. */
 export class AssetResponses {
   private cache = new Map<string, Asset>();
   private routes: Map<string, string[]>;
@@ -17,11 +17,7 @@ export class AssetResponses {
   private async load(path: string): Promise<Asset> {
     const route = this.routes.get(path);
     if (!route) throw new Error("Unknown asset");
-    let bytes = await readFile(new URL(route[0], import.meta.url));
-    if (path === "/assets/job.js") {
-      const dependency = await this.load("/assets/json-preview.js");
-      bytes = Buffer.from(bytes.toString("utf8").replace("'./json-preview.js'", `'./json-preview.js?v=${dependency.hash}'`));
-    }
+    const bytes = await readFile(new URL(route[0], import.meta.url));
     const hash = createHash("sha256").update(bytes).digest("hex");
     const existing = this.cache.get(path);
     if (existing?.hash === hash) return existing;

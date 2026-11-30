@@ -205,10 +205,12 @@ test('host process delegates, reacts, saves native sessions, and allows interact
     const [header, ...entries] = transcript.trimEnd().split('\n').map(line => JSON.parse(line));
     const markers = entries.filter(entry => entry.type === 'custom' && entry.customType === 'refainery.session');
     assert.deepEqual(markers.map(marker => marker.data), [
-      { v: 1, sessionId: header.id, runId: ended.runId, agentId: `agent-00${index + 1}` },
+      { v: 1, sessionId: header.id, runId: ended.runId, requestId: accepted.requestId, agentId: `agent-00${index + 1}` },
     ]);
   }
-  assert.equal((await fetch(f.url + '/api/pi-sessions')).status, 404);
+  const sessions = await fetch(f.networkUrl + '/api/pi-sessions').then(response => response.json());
+  assert.equal(sessions.sessions.length, 2);
+  assert.ok(sessions.sessions.every(session => session.managed?.runId === ended.runId));
   assert.doesNotMatch(parent + child + JSON.stringify(timeline), new RegExp(f.fixtureKey));
   assert.doesNotMatch(await readFile(join(saved, 'config/frozen.json'), 'utf8'), new RegExp(f.fixtureURL));
   const head = JSON.parse(parent.split('\n', 1)[0]);
