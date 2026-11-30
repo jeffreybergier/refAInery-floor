@@ -5,14 +5,14 @@
 - Work from the application checkout. The primary runtime is the host Node
   server and the user's installed Pi CLI. Run `npm run check`, `npm test`, and
   `npm run test:host` (Pi 1.7.x). The host integration tests use a temporary Pi
-  profile, disposable Git repositories and a loopback model fixture. Never
+  profile, temporary coordinator state and a loopback model fixture. Never
   authorize live or paid execution to validate changes.
 - Do not restart a live service without an explicit request.
 - Agent definitions, lifecycle prompts, and shared `guidance.json` live in
-  `../config`. Only the current format is supported; do not rewrite saved runs.
-  Live Pi history is for local continuation. The workflow journal and its
-  published native-session prefixes are the authoritative saved run; the
-  SQLite viewer index is disposable and stays out of Git.
+  the tracked `../config` checkout and are deployed to the XDG config directory.
+  Pi history is the transcript source; a private SQLite database owns the queue
+  and workflow receipts. The separate session index is disposable. Do not
+  rewrite Pi history or modify the offline `../storage` archive.
 
 ## Runtime invariants
 
@@ -26,8 +26,8 @@
   API available on IPv4. Native production accepts submissions at startup;
   do not add a separate write mode or client-location rules. Keep the control
   socket private. Preserve Host and same-origin checks, rendered-content
-  sandboxing, and scoped local Git commits. One coordinator owns the storage
-  writer lock. Never auto-replay interrupted work, including during a cutover.
+  sandboxing. One coordinator owns the state writer lock. Never auto-replay
+  interrupted work, including during a cutover.
 - Do not copy credentials into service configuration, prompts, snapshots, logs
   or remote URLs.
 - `update_goal({status, report})` accepts only `complete`, `failed`, or `blocked`
@@ -40,6 +40,6 @@
 
 ## Deployment
 
-See [host operation](docs/host-pi.md) for the systemd unit. Use temporary storage
+See [host operation](docs/host-pi.md) for the systemd unit. Use temporary state
 and a fake provider for service checks. The Quickshell panel (where installed)
 manages the native unit.

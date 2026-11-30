@@ -2,14 +2,14 @@
 
 refAInery is a local coordinator for configured Pi agents. The installed Pi CLI
 runs each agent through `pi --mode rpc`; the Node service owns intake, provider
-capacity, the agent tree, and durable run publication. There is one runtime.
+capacity, the agent tree, and durable coordination. There is one runtime.
 
 ## Intake and execution
 
 - The web UI and local submission CLI use the same coordinator. An accepted
   request preserves the goal text, selected root, priority and source identity.
   Reusing the same source key with identical input returns the same request;
-  reusing it with different input fails. Intake is Git-published before acknowledgment.
+  reusing it with different input fails. Intake is committed to SQLite before acknowledgment.
 - The service accepts work at startup. It binds to `127.0.0.1` by default, or
   `0.0.0.0` by explicit choice. There is no login or client-address visibility
   policy. Reachable clients can view Pi sessions, submit and cancel. HTTP
@@ -34,23 +34,23 @@ capacity, the agent tree, and durable run publication. There is one runtime.
   host executable wrappers. Tool grants are not OS isolation. Shell-capable
   agents run with the service user's permissions.
 
-## Publication and inspection
+## Durable state and inspection
 
-- A single storage writer owns the intake queue and Git-publishes the workflow
-  journal and verified prefixes of native Pi session files. Interruption does
+- A single coordinator owns the SQLite queue, workflow checkpoints, and tool
+  receipts. Cancellation is committed before aborting execution. A child starts
+  only after its parent’s matching Pi tool result is synced. Interruption does
   not replay tools or claimed jobs. Work still queued can start at the next
   boot; a stopped Pi conversation can be opened manually without resuming
   refAInery's workflow.
 - The only browser page lists the service user's native Pi sessions and offers
-  goal intake. A queued goal's session appears once Pi starts and persists it.
+  goal intake and active-goal cancellation. Goals without persisted Pi sessions
+  appear only as coordinator records.
   The browser reads the last persisted branch by default, exposes native entries
   and alternate branches, and never rewrites a Pi file. A namespaced Pi custom
   entry matching the session header identifies refAInery-created sessions; it
   does not confer control or signal job status. A disposable SQLite index caches
   list metadata, not transcripts.
-- Saved-run inspection APIs still read the Git-backed journal and published Pi
-  prefixes. They use a separate disposable cache, validated revisions, bounded
-  pages and exact JSONL downloads. The UI does not consume these APIs.
+- The coordinator does not copy Pi transcripts or access the legacy Git archive.
 
-See [agent trees](docs/agent-trees.md), [host operation](docs/host-pi.md), and
-[the timeline](docs/job-timeline.md) for implementation and operational detail.
+See [agent trees](docs/agent-trees.md) and [host operation](docs/host-pi.md)
+for implementation and operational detail.

@@ -1,7 +1,7 @@
 # Provider capacity and request scheduling
 
 The native coordinator persists intake before acknowledging it. Web and local
-CLI submissions share one queue and one storage writer. A source key makes
+CLI submissions share one SQLite queue. A source key makes
 retrying an uncertain acknowledgment idempotent; a different payload under the
 same key is rejected. Startup drains queued work but never replays work that a
 previous coordinator already claimed.
@@ -15,6 +15,6 @@ first; admission is FIFO within a priority class. A parent releases its seat
 before its child is prompted and competes for capacity again on resumption.
 
 Cancellation removes queued jobs or aborts the active Pi operation. Existing
-published output remains inspectable. A cancelled or interrupted request does
+persisted Pi history remains inspectable. A cancelled or interrupted request does
 not silently become a new request. The viewer shows provider capacity and uses
 saved Pi message statistics; it does not query providers for billing metadata.

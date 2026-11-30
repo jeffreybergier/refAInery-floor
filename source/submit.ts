@@ -27,7 +27,7 @@ try {
     priority: values.priority, sourceRequestId });
   if (reply.startsWith("rejected")) {
     const reason = reply.slice("rejected".length).replace(/^:\s*/, "");
-    throw new Error(`Submission rejected${reason ? `: ${reason}` : ""}. Check the coordinator status or retry with the same key after inspecting storage.`);
+    throw new Error(`Submission rejected${reason ? `: ${reason}` : ""}. Check the coordinator status or retry unchanged with the same key.`);
   }
   let accepted;
   try { accepted = JSON.parse(reply); } catch { /* Lost acknowledgment is not success. */ }

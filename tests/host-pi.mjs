@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { spawn, execFile, execFileSync } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { access, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
@@ -27,7 +27,7 @@ async function fixture(t, respond) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-host-test-'));
   let clean = async () => {};
   t.after(async () => { try { await clean(); } finally { await rm(root, { recursive: true, force: true }); } });
-  const config = join(root, 'config'), storage = join(root, 'storage'), workspace = join(root, 'workspace');
+  const config = join(root, 'config'), storage = join(root, 'offline-archive'), workspace = join(root, 'workspace');
   const profile = join(root, 'profile'), runtime = join(root, 'runtime');
   for (const dir of [join(config, 'agents'), storage, workspace, profile, runtime]) await mkdir(dir, { recursive: true });
   const calls = [], fixtureErrors = [];
@@ -83,8 +83,7 @@ async function fixture(t, respond) {
     await writeFile(join(config, 'agents', id + '.yaml'), stringify({ schemaVersion: 3, id, name: id,
       extends: 'builtin:agent', instructions: `Act as the ${id} fixture.`, ...extra }));
   }
-  const git = args => execFileSync('git', ['-C', storage, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { env: { HOME: root, PATH: '/usr/bin:/bin' }, encoding: 'utf8' }).trim();
-  git(['init', '-q']); git(['commit', '-qm', 'fixture: initialize', '--allow-empty']);
+  await writeFile(join(storage, 'saved.txt'), 'offline archive fixture');
   const allocate = createServer(); allocate.listen(0, '127.0.0.1'); await once(allocate, 'listening');
   const port = allocate.address().port; await new Promise(r => allocate.close(r));
   const url = `http://127.0.0.1:${port}`;
@@ -93,7 +92,7 @@ async function fixture(t, respond) {
   const env = { HOME: root, PATH: '/usr/bin:/bin', PI_CODING_AGENT_DIR: profile, PI_OFFLINE: '1',
     XDG_RUNTIME_DIR: runtime, XDG_CACHE_HOME: join(root, 'cache'),
     REFAINERY_PORT: String(port),
-    REFAINERY_CONFIG_DIR: config, REFAINERY_STORAGE_DIR: storage, REFAINERY_WORKSPACE_DIR: workspace,
+    REFAINERY_CONFIG_DIR: config, REFAINERY_STORAGE_DIR: storage, XDG_STATE_HOME: join(root, 'state'), REFAINERY_WORKSPACE_DIR: workspace,
     REFAINERY_PI_BIN: pi };
   const control = message => controlRequest(message, socket);
   let child, diagnostics = '', sequence = 0, unit;
@@ -133,7 +132,7 @@ async function fixture(t, respond) {
   }).catch(async error => { throw new Error(`${error.message}; state=${JSON.stringify(await item(id))}; calls=${calls.length}\n${diagnostics}`, { cause: error }); });
   const post = (path, data, destination = url, origin = destination) => fetch(destination + path, { method: 'POST', headers: { origin,
     'content-type': 'application/json', 'x-refainery-request': 'submit' }, body: JSON.stringify(data) });
-  return { root, profile, workspace, storage, config, env, calls, fixtureErrors, url, networkUrl, control, start, stop, submit, item, settled, git, post,
+  return { root, profile, workspace, storage, config, env, calls, fixtureErrors, url, networkUrl, control, start, stop, submit, item, settled, post,
     fixtureKey, fixtureURL };
 }
 
@@ -184,18 +183,16 @@ test('host process delegates, reacts, saves native sessions, and allows interact
   assert.equal(accepted.status, 'queued');
   const ended = await f.settled(accepted.requestId);
   assert.deepEqual(f.fixtureErrors, []);
-  const read = await fetch(`${f.url}/api/jobs/${ended.runId}/timeline`);
-  assert.equal(read.status, 200, JSON.stringify(ended));
-  const timeline = await read.json();
-  assert.equal(ended.status, 'completed', JSON.stringify(timeline).slice(-3000));
+  assert.equal(ended.status, 'completed', JSON.stringify(ended));
   assert.equal(f.calls.length, 6);
-  assert.equal(timeline.status, 'completed');
-  assert.equal((await fetch(`${f.url}/api/jobs/${ended.runId}/snapshot`)).status, 404);
+  assert.equal((await fetch(`${f.url}/api/jobs/${ended.runId}/timeline`)).status, 404);
   assert.equal((await fetch(`${f.url}/api/preview`)).status, 404);
-  const saved = join(f.storage, 'runs', ended.runId);
-  const [parentPath, childPath] = (await readdir(join(saved, 'sessions'))).sort();
-  const parent = await readFile(join(saved, 'sessions', parentPath), 'utf8');
-  const child = await readFile(join(saved, 'sessions', childPath), 'utf8');
+  const native = join(f.profile, 'sessions');
+  const paths = (await readdir(native, { recursive: true })).filter(path => path.endsWith('.jsonl'));
+  assert.equal(paths.length, 2);
+  const saved = await Promise.all(paths.map(path => readFile(join(native, path), 'utf8')));
+  const parent = saved.find(text => text.includes('"agentId":"agent-001"'));
+  const child = saved.find(text => text.includes('"agentId":"agent-002"'));
   assert.match(parent, /Root finished/); assert.match(child, /Exact child report/);
   for (const [index, transcript] of [parent, child].entries()) {
     const [header, ...entries] = transcript.trimEnd().split('\n').map(line => JSON.parse(line));
@@ -207,13 +204,11 @@ test('host process delegates, reacts, saves native sessions, and allows interact
   const sessions = await fetch(f.networkUrl + '/api/pi-sessions').then(response => response.json());
   assert.equal(sessions.sessions.length, 2);
   assert.ok(sessions.sessions.every(session => session.managed?.runId === ended.runId));
-  assert.doesNotMatch(parent + child + JSON.stringify(timeline), new RegExp(f.fixtureKey));
-  assert.doesNotMatch(await readFile(join(saved, 'config/frozen.json'), 'utf8'), new RegExp(f.fixtureURL));
+  assert.doesNotMatch(parent + child, new RegExp(f.fixtureKey));
   const head = JSON.parse(parent.split('\n', 1)[0]);
   await assert.rejects(access(join(head.cwd, 'unsafe-batch-marker')), { code: 'ENOENT' });
-  const download = await fetch(`${f.url}/api/v2/sessions/${ended.runId}/${head.id}/download`);
-  assert.equal(download.status, 200); assert.equal(await download.text(), parent);
-  assert.match(f.git(['ls-files']), new RegExp(ended.runId + '/sessions/' + parentPath));
+  assert.deepEqual(await readdir(f.storage), ['saved.txt']);
+  assert.equal(await readFile(join(f.storage, 'saved.txt'), 'utf8'), 'offline archive fixture');
   const rpc = new PiRpc(pi, ['--no-approve', '--no-extensions', '--no-mcp', '--session-id', head.id], head.cwd, f.env);
   try {
     const state = await rpc.command('get_state');
@@ -222,7 +217,6 @@ test('host process delegates, reacts, saves native sessions, and allows interact
     assert.equal(await readFile(state.sessionFile, 'utf8'), parent);
     await rpc.prompt('Manual continuation from Pi.');
     assert.match(await readFile(state.sessionFile, 'utf8'), /Local continuation, not a new workflow result/);
-    assert.equal(await readFile(join(saved, 'sessions', parentPath), 'utf8'), parent);
     assert.deepEqual(f.fixtureErrors, []);
   } finally { await rpc.close(); }
 });
@@ -241,7 +235,7 @@ test('host cancellation frees capacity and restart does not replay interrupted w
   assert.equal(cancel.status, 200);
   assert.deepEqual(await cancel.json(), { cancelled: true });
   await until(() => f.calls[0].closed);
-  assert.equal((await f.settled(first.requestId)).status, 'interrupted');
+  assert.equal((await f.settled(first.requestId)).status, 'cancelled');
   assert.equal((await f.settled(next.requestId)).status, 'completed');
   assert.equal(f.calls.length, 2);
   await f.stop(); await f.start();
@@ -250,7 +244,7 @@ test('host cancellation frees capacity and restart does not replay interrupted w
   assert.equal(sessions.length, 2);
   assert.ok(sessions.every(session => session.managed?.sessionId === session.sessionId));
   await assert.rejects(fetch(f.networkUrl + '/api/status'));
-  assert.equal((await f.item(first.requestId)).status, 'interrupted');
+  assert.equal((await f.item(first.requestId)).status, 'cancelled');
   assert.equal(f.calls.length, 2);
 });
 
@@ -275,7 +269,7 @@ test('native startup takes queued work without replaying an interrupted request'
   assert.deepEqual(f.fixtureErrors, []);
 });
 
-test('a killed Pi worker leaves the last published transcript and does not halt other jobs', { timeout: 30_000 }, async t => {
+test('a killed Pi worker leaves the native transcript and does not halt other jobs', { timeout: 30_000 }, async t => {
   let release;
   const held = new Promise(resolve => { release = resolve; });
   const f = await fixture(t, async (_call, n) => {
@@ -299,9 +293,12 @@ exec "$REFAINERY_WRAPPED_PI" "$@"
   process.kill(worker, 'SIGKILL');
   const interrupted = await f.settled(first.requestId);
   assert.equal(interrupted.status, 'interrupted');
-  const failedRun = await fetch(`${f.url}/api/jobs/${interrupted.runId}/timeline?level=3`);
-  assert.equal(failedRun.status, 200);
-  assert.match(await failedRun.text(), /get_goal/);
+  const { sessions } = await fetch(`${f.url}/api/pi-sessions`).then(r => r.json());
+  const session = sessions.find(item => item.managed?.requestId === first.requestId);
+  assert.ok(session);
+  const detail = await fetch(`${f.url}/api/pi-sessions/${session.key}`);
+  assert.equal(detail.status, 200);
+  assert.match(await detail.text(), /get_goal/);
   const next = await f.submit('Run after the other process died.');
   assert.equal((await f.settled(next.requestId)).status, 'completed');
   assert.equal(f.calls.length, 3);

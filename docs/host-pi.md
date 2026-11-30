@@ -1,7 +1,7 @@
 # Running refAInery with Pi
 
 Use Node 22.19+ and the installed Pi CLI 1.7.x. The Node coordinator owns
-intake, provider capacity, depth-first delegation and Git-backed storage. Each
+intake, provider capacity, depth-first delegation and SQLite coordinator state. Each
 agent instance runs in its own native `pi --mode rpc` process in the request
 workspace; a parent resumes its original session when a child returns.
 
@@ -13,7 +13,7 @@ workspace; a parent resumes its original session when a child returns.
   resources or enable MCP, prompt templates or themes. Extensions are trusted
   code and may alter tools or provider requests. Native skills appear in Pi's
   prompt when the worker has `read` or `bash`.
-- `../config/host.json` is optional. Set `defaultModel` to an exact Pi
+- `host.json` in the deployed configuration is optional. Set `defaultModel` to an exact Pi
   `{provider, model}` pair, and `capacity` to concurrent prompted phases per
   provider (omitted = 1, 0 = unlimited). Without a default, Pi's startup model
   is used. Agent model bindings override that default. No credentials or provider
@@ -24,10 +24,15 @@ workspace; a parent resumes its original session when a child returns.
   `browser-use` with `bash` for browsing, or delegate to an agent with that grant.
 - The Pi binary is `~/.pi/agent/bin/pi` if present, otherwise `pi` on `PATH`.
   `REFAINERY_PI_BIN` overrides it. Verify upgrades with `npm run test:host`.
-- Config, storage and workspace default to `../config`, `../storage` and
-  `../workspace`. Override them with `REFAINERY_CONFIG_DIR`,
-  `REFAINERY_STORAGE_DIR` and `REFAINERY_WORKSPACE_DIR`. Storage needs a Git repo
-  with an initial commit on an attached branch. The SQLite cache is under XDG
+- Deploy only `agents.json`, its referenced `agents/*.yaml` files, `guidance.json`,
+  and optional `host.json` and `runtime.json` into
+  `${XDG_CONFIG_HOME:-$HOME/.config}/refainery` (override: `REFAINERY_CONFIG_DIR`).
+  Keep the source configuration in its tracked checkout.
+- The durable queue and workflow receipts live in `coordinator.sqlite` under
+  `${XDG_STATE_HOME:-$HOME/.local/state}/refainery` (override: `REFAINERY_STATE_DIR`).
+  One coordinator may own this private directory at a time. Do not delete it
+  as a cache. `../workspace` still holds working files; override with
+  `REFAINERY_WORKSPACE_DIR`. The disposable SQLite session index is under XDG
   cache unless `REFAINERY_CACHE_DIR` overrides it. The CLI control socket is
   private under `$XDG_RUNTIME_DIR/refainery-native/` (XDG state fallback).
 
@@ -65,13 +70,13 @@ can submit while the coordinator is running; submitting does not start it.
 ## Records and privacy
 
 Shell-capable agents and user extensions have the user's OS permissions. Tool
-and skill selections are not a sandbox. Tool results can enter model context,
-local Pi history and Git-backed storage. Keep unattended inputs and grants scoped.
-Nothing pushes by default.
+and skill selections are not a sandbox. Tool results can enter model context
+and local Pi history. Keep unattended inputs and grants scoped. The old Git
+repository is an offline archive and is not imported or accessed.
 
 Pi sessions are named `refAInery · …` in `pi --resume`. Wait for the worker to
 exit before opening a session for writes. Interactive continuation does not
-resume the saved workflow or change refAInery's verified session snapshot. A
-crash can leave additional work in live Pi history; inspect effects before
+resume the saved workflow; it appends to Pi history. A crash can leave partial
+work in Pi history; inspect effects before
 retrying. The coordinator never replays requests already claimed by a stopped
 process. The viewer does not import older on-disk formats or modify saved runs.

@@ -2,14 +2,12 @@ import { createServer, connect } from "node:net";
 import { chmod, rm, lstat, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { once } from "node:events";
-import { Store } from "./storage.ts";
-import { GitPublisher } from "./git-publisher.ts";
-import { RequestQueue, IntakeConflict, type QueueItem, type QueueStatus } from "./request-queue.ts";
-import { ProviderScheduler, priorityRank, type Priority, type SchedulingEvent } from "./scheduler.ts";
+import { CoordinatorState, IntakeConflict, activeStatus, type QueueItem, type QueueStatus } from "./coordinator-state.ts";
+import { ProviderScheduler, priorityRank, type Priority } from "./scheduler.ts";
 import { modelBinding, type FrozenModel } from "./models.ts";
 import { loadAgentConfiguration, selectableRootCatalog, type AgentConfiguration } from "./agent-config.ts";
 import { runAgentTree, type RunOptions } from "./agent-runner.ts";
-import { configRoot, storageRoot, workspaceRoot, controlDirectory } from "../environment.ts";
+import { configRoot, stateRoot, workspaceRoot, controlDirectory } from "../environment.ts";
 import { discoverHostPi, type HostPi } from "./host-models.ts";
 
 export const controlSocket = join(controlDirectory, "control.sock");
@@ -19,8 +17,9 @@ export interface WebDispatch {
   enabled(): boolean;
   busy(): boolean;
   submit(prompt: string, rootAgent?: string, options?: SubmitOptions): Promise<Acceptance>;
-  snapshot?(): { providers: ReturnType<ProviderScheduler["snapshot"]>; requests: QueueItem[];
-    activity: SchedulingEvent[]; halted: boolean };
+  activeRequests?(): QueueItem[];
+  requestStatus?(id: string): QueueItem | undefined;
+  halted?(): boolean;
   cancel?(requestId: string): Promise<void>;
   catalog?(): ReturnType<typeof selectableRootCatalog> | undefined;
 }
@@ -31,45 +30,32 @@ export class SubmissionError extends Error {
 
 /** One coordinator owns storage, intake and all provider capacity pools. */
 export class RequestDispatcher implements WebDispatch {
-  private runtime?: { pi: HostPi; queue: RequestQueue; scheduler: ProviderScheduler; agents: AgentConfiguration;
-    models: FrozenModel[]; publisher: GitPublisher };
+  private runtime?: { pi: HostPi; db: CoordinatorState; scheduler: ProviderScheduler; agents: AgentConfiguration;
+    models: FrozenModel[] };
   private active = new Map<string, { controller: AbortController; done: Promise<void> }>();
-  private activity = new Map<string, SchedulingEvent>();
   private stopping = false;
   private failed = false;
   private shutdown?: Promise<void>;
-  private ownsStore = false;
-  private store = new Store(storageRoot);
 
   enabled() { return !!this.runtime && !this.stopping && !this.failed; }
   busy() { return this.active.size > 0; }
   catalog() { return this.runtime && selectableRootCatalog(this.runtime.agents); }
-  snapshot() {
-    return { providers: this.runtime?.scheduler.snapshot() ?? [], requests: this.runtime?.queue.snapshot() ?? [],
-      activity: structuredClone([...this.activity.values()]), halted: this.failed };
-  }
+  activeRequests() { return this.runtime?.db.active() ?? []; }
+  requestStatus(id: string) { return typeof id === "string" ? this.runtime?.db.get(id) : undefined; }
+  halted() { return this.failed; }
   async start() {
     const agents = await loadAgentConfiguration(configRoot);
     const pi = await discoverHostPi(configRoot);
     const { agents: definitions, models } = pi.resolve(agents.agents);
-    const publisher = new GitPublisher(this.store.root);
-    await this.store.acquire(); this.ownsStore = true;
-    const queue = new RequestQueue(this.store, publisher, () => this.halt());
-    await publisher.preflight();
-    await queue.open();
-    const scheduler = new ProviderScheduler(pi.capacity, event => {
-      if (event.phase === "finished") this.activity.delete(event.requestId);
-      else this.activity.set(event.requestId, event);
-    });
-    this.runtime = { pi, queue, scheduler, agents: { ...agents, agents: definitions }, models, publisher };
-    // A process that stopped after claiming work is never replayed.
-    for (const item of queue.snapshot()) if (["starting", "running"].includes(item.status)) {
-      await queue.transition(item.request.id, "interrupted", undefined,
-        "Previous coordinator stopped after claiming this request. Inspect its saved work; no automatic replay.");
-    }
+    const db = await CoordinatorState.open(stateRoot, () => this.halt());
+    try {
+      db.recoverInterrupted();
+      const scheduler = new ProviderScheduler(pi.capacity);
+      this.runtime = { pi, db, scheduler, agents: { ...agents, agents: definitions }, models };
+    } catch (error) { db.close(); throw error; }
   }
   resumeQueue() {
-    for (const item of this.snapshot().requests.filter(i => i.status === "queued").sort((a, b) =>
+    for (const item of this.activeRequests().filter(i => i.status === "queued").sort((a, b) =>
       priorityRank(a.request.priority!) - priorityRank(b.request.priority!) || a.request.receivedAt.localeCompare(b.request.receivedAt))) {
       this.launch(item);
     }
@@ -86,15 +72,15 @@ export class RequestDispatcher implements WebDispatch {
     if (!rootAgent || !catalog.agents.some(agent => agent.id === rootAgent)) {
       throw new SubmissionError(400, "Choose a selectable root agent from the current catalog.");
     }
-    const { queue } = this.runtime!;
+    const { db } = this.runtime!;
     try {
-      const item = await queue.submit({ prompt, rootAgent, source: options.source ?? "web",
+      const item = db.submit({ prompt, rootAgent, source: options.source ?? "web",
         priority: options.priority, sourceRequestId: options.sourceRequestId });
       if (item.status === "queued") this.launch(item);
       return { requestId: item.request.id, runId: item.runId, status: item.status };
     } catch (error) {
       if (error instanceof IntakeConflict) throw new SubmissionError(409, error.message);
-      if (queue.degraded) throw new SubmissionError(503, "Queue publication failed. Execution halted; inspect storage before retrying.");
+      if (db.degraded) throw new SubmissionError(503, "Coordinator state write failed. Execution halted; inspect state before retrying.");
       throw new SubmissionError(400, "Invalid request, priority, or source request ID.");
     }
   }
@@ -104,11 +90,11 @@ export class RequestDispatcher implements WebDispatch {
     const task = { controller, done: Promise.resolve() };
     this.active.set(item.request.id, task);
     task.done = this.execute(item, controller.signal).catch(() => this.halt()).finally(() => {
-      this.active.delete(item.request.id); this.activity.delete(item.request.id);
+      this.active.delete(item.request.id);
     });
   }
   private async execute({ request }: QueueItem, signal: AbortSignal) {
-    const { pi, queue, scheduler, agents, models, publisher } = this.runtime!;
+    const { pi, db, scheduler, agents, models } = this.runtime!;
     let slot: ReturnType<ProviderScheduler["session"]> | undefined;
     try {
       const definition = agents.agents.find(a => a.id === request.rootAgent);
@@ -118,37 +104,27 @@ export class RequestDispatcher implements WebDispatch {
         model: binding.model, priority: request.priority! });
       // Queued jobs do not construct Pi sessions or workspaces until admitted.
       await slot.acquire(signal);
-      if (!this.enabled() || signal.aborted) return;
-      await queue.transition(request.id, "starting");
-      const options: RunOptions = { store: this.store, workspaceRoot, request, pi, models, publisher, signal,
-        configuration: agents, execution: { scheduler, priority: request.priority!, initialSlot: slot },
-        onStorageFailure: () => this.halt(),
-        onAccepted: async runId => { await queue.transition(request.id, "running", runId); },
-      };
-      const result = await runAgentTree(options);
-      await queue.transition(request.id, result.outcome, result.runId);
+      if (!this.enabled() || signal.aborted || !db.claim(request.id)) return;
+      const options: RunOptions = { db, workspaceRoot, request, pi, models, signal,
+        configuration: agents, execution: { scheduler, priority: request.priority, initialSlot: slot } };
+      await runAgentTree(options);
     } catch {
       // Never expose arbitrary provider/tool errors (they can echo secrets).
-      if (!this.failed && !queue.degraded) {
-        const state = queue.item(request.id);
-        if (state?.status === "queued" && !signal.aborted) {
-          await queue.transition(request.id, "starting");
-          await queue.transition(request.id, "failed", undefined, "Queued configuration is no longer executable. Inspect configuration and resubmit deliberately.");
-        } else if (state && ["starting", "running"].includes(state.status)) {
-          await queue.transition(request.id, signal.aborted || state.runId ? "interrupted" : "failed", undefined,
-            "Execution stopped. Inspect saved records; no automatic retry or tool replay.");
-        }
+      if (!db.degraded && (!signal.aborted || db.get(request.id)?.status === "starting")) {
+        db.failToStart(request.id, signal.aborted);
       }
     } finally { slot?.close(); }
   }
   async cancel(requestId: string) {
     if (!this.enabled()) throw new SubmissionError(503, "The coordinator is not ready to cancel jobs.");
-    const { queue } = this.runtime!;
-    if (!queue.item(requestId)) throw new SubmissionError(404, "Unknown request.");
-    const task = this.active.get(requestId);
-    task?.controller.abort();
-    await task?.done;
-    if (queue.item(requestId)?.status === "queued") await queue.transition(requestId, "cancelled");
+    const { db } = this.runtime!;
+    const item = this.requestStatus(requestId);
+    if (!item) throw new SubmissionError(404, "Unknown request.");
+    if (item.status === "cancelled") return;
+    if (!activeStatus(item.status)) throw new SubmissionError(409, "Request is no longer active.");
+    try { db.cancel(requestId); }
+    catch { throw new SubmissionError(503, "Could not durably record cancellation."); }
+    this.active.get(requestId)?.controller.abort();
   }
   stop(): Promise<void> {
     if (this.shutdown) return this.shutdown;
@@ -157,8 +133,8 @@ export class RequestDispatcher implements WebDispatch {
       this.runtime?.scheduler.stop();
       for (const task of this.active.values()) task.controller.abort();
       await Promise.allSettled([...this.active.values()].map(t => t.done));
-      await this.runtime?.queue.idle();
-      if (this.ownsStore && !this.failed && !this.runtime?.queue.degraded) await this.store.release();
+      this.runtime?.db.close();
+      this.runtime = undefined;
     })();
     return this.shutdown;
   }
@@ -208,7 +184,7 @@ export async function listenForControl(dispatcher: RequestDispatcher, path = con
               { priority: data.priority, sourceRequestId: data.sourceRequestId, source: "cli" });
             socket.end(JSON.stringify(accepted) + "\n");
           } else if (data.type === "status") {
-            socket.end(JSON.stringify(dispatcher.snapshot().requests.find(i => i.request.id === data.requestId) ?? null) + "\n");
+            socket.end(JSON.stringify(dispatcher.requestStatus(data.requestId) ?? null) + "\n");
           } else if (data.type === "cancel") {
             await dispatcher.cancel(data.requestId); socket.end("cancelled\n");
           } else socket.end("rejected: Unknown control command\n");

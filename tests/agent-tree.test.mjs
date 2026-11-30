@@ -6,11 +6,8 @@ import { join } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { tmpdir } from 'node:os';
 import { loadAgentConfiguration } from '../source/backend/agent-config.ts';
-import { Store } from '../source/backend/storage.ts';
+import { CoordinatorState } from '../source/backend/coordinator-state.ts';
 import { AgentWorkflow } from '../source/backend/agent-workflow.ts';
-import { validateAgentCheckpoint } from '../source/backend/agent-validation.ts';
-import { fixtureRequest, currentConfiguration } from './helpers/current-run.mjs';
-import { timelineFixture } from './helpers/timeline-fixture.mjs';
 
 const json = (path, value) => writeFile(path, JSON.stringify(value));
 const yaml = (path, value) => writeFile(path, stringify(value));
@@ -57,12 +54,13 @@ test('catalog defines every agent, tools and delegation without reserved roles',
 });
 
 test('backend enforces frozen permissions, active identity, root authority and idempotent spawn', async t => {
-  const { config, storage } = await setup(t);
-  const value = await loadAgentConfiguration(config), store = new Store(storage);
-  const flow = new AgentWorkflow(store, await fixtureRequest(store, 'Test', 'coordinator'), {
-    ...currentConfiguration(), ...value, id: 'config-test',
-  });
-  await flow.save(); await flow.startSession('agent-001', 'session-root', 'sessions/root.jsonl');
+  const { config } = await setup(t);
+  const value = await loadAgentConfiguration(config), db = CoordinatorState.memory();
+  t.after(() => db.close());
+  const { request } = db.submit({ prompt: 'Test', rootAgent: 'coordinator', source: 'test' });
+  db.claim(request.id);
+  const flow = new AgentWorkflow(db, request, value);
+  flow.startSession('agent-001', 'session-root');
   const action = spawn('coordinator', 'implementer').arguments;
   await assert.rejects(flow.action('agent-001', 'session-root', 'retired', 'update_plan', { plan: [] }), /authorized/);
   await assert.rejects(flow.action('agent-001', 'wrong-session', 'bad', 'spawn_agent', action), /authorized/);
@@ -79,27 +77,15 @@ test('backend enforces frozen permissions, active identity, root authority and i
   assert.deepEqual(flow.state.receipts['session-root:spawn'].result, result);
   assert.deepEqual(await flow.action('agent-001', 'session-root', 'spawn', 'spawn_agent', action), result);
   assert.equal(flow.state.agents.length, 2);
-  await assert.rejects(flow.action('agent-001', 'session-root', 'spawn', 'spawn_agent', { ...action, title: 'Other' }), /identity reused/);
+  await assert.rejects(flow.action('agent-001', 'session-root', 'spawn', 'spawn_agent', { ...action, title: 'Other' }), /identity reused/i);
   await assert.rejects(flow.action('agent-001', 'session-root', 'later', 'get_goal', {}), /authorized/);
-  await assert.rejects(flow.dispatch(), /not durable/);
-  // Directly exercise authorization with an active child; no fake session publication is saved.
-  flow.state.activeAgentId = 'agent-002'; flow.state.pendingAction = null;
-  await flow.startSession('agent-002', 'session-child', 'sessions/child.jsonl');
+  assert.throws(() => flow.startSession('agent-002', 'session-child'), /cannot start/);
+  const message = { role: 'toolResult', toolCallId: 'spawn', toolName: 'spawn_agent', details: result };
+  assert.throws(() => flow.settle('agent-001', { ...message, toolCallId: 'wrong' }), /durable Pi tool result/);
+  assert.throws(() => flow.startSession('agent-002', 'session-child'), /cannot start/);
+  flow.settle('agent-001', message);
+  flow.startSession('agent-002', 'session-child');
   await assert.rejects(flow.action('agent-002', 'session-child', 'finish', 'update_goal', { status: 'complete' }), /Invalid goal submission/);
   await assert.rejects(flow.action('agent-002', 'session-child', 'spawn', 'spawn_agent', { ...action, kind: 'coordinator' }), /allowlist/);
   await assert.rejects(flow.action('agent-001', 'session-root', 'read', 'get_goal', {}), /authorized/);
-});
-
-test('reader validation rejects changed parents, catalog, retired plans and conversation history', async t => {
-  const { storage } = await setup(t);
-  const { flow } = await timelineFixture(storage), state = flow.state;
-  for (const mutate of [s => { s.agents[1].parentId = 'agent-003'; },
-    s => { s.agents[2].parentId = null; }, s => { s.agents[1].agent = 'missing'; },
-    s => { s.agents[1].sessions[0].sessionId = s.agents[0].sessions[0].sessionId; },
-    s => { s.agents[2].sessions[0].transcript.state = 'pending'; }]) {
-    const invalid = structuredClone(state); mutate(invalid);
-    assert.throws(() => validateAgentCheckpoint(invalid));
-  }
-  const changed = structuredClone(state); changed.number++; changed.agents[1].assignment = 'Changed';
-  assert.throws(() => validateAgentCheckpoint(changed, state), /chain|history/);
 });

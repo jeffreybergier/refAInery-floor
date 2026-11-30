@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { CoordinatorState, IntakeConflict } from '../source/backend/coordinator-state.ts';
+
+const input = { prompt: 'Keep the exact goal\n', source: 'web', rootAgent: 'assistant', sourceRequestId: 'retry' };
+
+async function directory(t) {
+  const parent = await mkdtemp(join(tmpdir(), 'refainery-coordinator-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  return join(parent, 'state', 'refainery');
+}
+
+test('acknowledged intake and cancelled queued work survive reopen with scoped idempotency', async t => {
+  const root = await directory(t);
+  let db = await CoordinatorState.open(root);
+  let id;
+  try {
+    id = db.submit(input).request.id;
+    assert.equal(db.submit(input).request.id, id);
+    assert.throws(() => db.submit({ ...input, prompt: 'Different' }), IntakeConflict);
+    assert.notEqual(db.submit({ ...input, source: 'cli' }).request.id, id);
+    assert.equal(db.cancel(id), true);
+    assert.equal(db.claim(id), false);
+    await assert.rejects(CoordinatorState.open(root), /Another coordinator/);
+    assert.equal((await stat(join(root, 'coordinator.sqlite'))).mode & 0o777, 0o600);
+  } finally { db.close(); }
+  db = await CoordinatorState.open(root);
+  try {
+    db.recoverInterrupted();
+    assert.equal(db.submit(input).status, 'cancelled');
+    assert.equal(db.submit(input).request.id, id);
+    assert.deepEqual(db.active().map(item => item.request.source), ['cli']);
+    assert.equal(db.get(id).request.prompt, input.prompt);
+  } finally { db.close(); }
+});
+
+test('recovery preserves queued goals and never reclaims starting or running work', async t => {
+  const root = await directory(t);
+  const module = new URL('../source/backend/coordinator-state.ts', import.meta.url).href;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { writeSync } from 'node:fs';
+    import { CoordinatorState } from ${JSON.stringify(module)};
+    const db = await CoordinatorState.open(process.argv[1]);
+    const [a, b, c, d] = ['starting', 'running', 'cancel-running', 'queued'].map(sourceRequestId =>
+      db.submit({ ...${JSON.stringify(input)}, sourceRequestId }).request.id);
+    for (const id of [a, b, c]) assert(db.claim(id));
+    for (const requestId of [b, c]) db.checkpoint({ runId: 'run-' + requestId, requestId, status: 'running' }, true);
+    assert(db.cancel(c));
+    assert.equal(db.get(c).status, 'running');
+    assert(db.get(c).cancelRequested);
+    writeSync(1, JSON.stringify([a, b, c, d]));
+    process.kill(process.pid, 'SIGKILL');
+  `, root], { encoding: 'utf8', timeout: 5000 });
+  assert.equal(child.signal, 'SIGKILL', child.stderr);
+  const [a, b, c, d] = JSON.parse(child.stdout);
+  const db = await CoordinatorState.open(root);
+  try {
+    db.recoverInterrupted();
+    assert.deepEqual([a, b, c, d].map(id => db.get(id).status), ['interrupted', 'interrupted', 'cancelled', 'queued']);
+    assert.equal(db.get(b).runId, 'run-' + b);
+    assert.deepEqual(db.active().map(item => item.request.id), [d]);
+    for (const id of [a, b, c]) assert.equal(db.claim(id), false);
+  } finally { db.close(); }
+});

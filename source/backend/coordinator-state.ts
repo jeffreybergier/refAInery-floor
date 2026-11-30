@@ -1,0 +1,195 @@
+import { constants } from "node:fs";
+import { lstat, mkdir, open } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { now, requestIdentity, requireText, syncDirectory } from "./storage.ts";
+import { priorities, type Priority } from "./scheduler.ts";
+
+export interface RequestRecord {
+  id: string; prompt: string; receivedAt: string; source: string;
+  rootAgent: string; priority: Priority; sourceRequestId?: string;
+}
+export type QueueStatus = "queued" | "starting" | "running" | "completed" | "failed" | "blocked" | "interrupted" | "cancelled";
+export interface QueueItem {
+  request: RequestRecord; status: QueueStatus; runId: string | null; updatedAt: string; error: string | null;
+  cancelRequested: boolean;
+}
+export class IntakeConflict extends Error {}
+export const activeStatus = (status: QueueStatus) => status === "queued" || status === "starting" || status === "running";
+
+interface RequestRow {
+  id: string; prompt: string; received_at: string; source: string; root_agent: string;
+  priority: Priority; source_key: string | null; status: QueueStatus; run_id: string | null;
+  updated_at: string; error: string | null; cancel_requested: number;
+}
+function item(row?: RequestRow): QueueItem | undefined {
+  if (!row) return undefined;
+  const { id, prompt, received_at, source, root_agent, priority, source_key } = row;
+  return { request: { id, prompt, receivedAt: received_at, source, rootAgent: root_agent, priority,
+    ...(source_key === null ? {} : { sourceRequestId: source_key }) }, status: row.status,
+    runId: row.run_id, updatedAt: row.updated_at, error: row.error, cancelRequested: row.cancel_requested === 1 };
+}
+
+const schema = `
+CREATE TABLE requests (
+  id TEXT PRIMARY KEY, prompt TEXT NOT NULL, received_at TEXT NOT NULL, source TEXT NOT NULL,
+  root_agent TEXT NOT NULL, priority TEXT NOT NULL, source_key TEXT, status TEXT NOT NULL,
+  run_id TEXT UNIQUE, updated_at TEXT NOT NULL, error TEXT,
+  cancel_requested INTEGER NOT NULL DEFAULT 0 CHECK(cancel_requested IN (0,1)),
+  UNIQUE(source, source_key)
+) STRICT;
+CREATE INDEX request_status ON requests(status, received_at);
+CREATE TABLE runs (
+  id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE REFERENCES requests(id),
+  status TEXT NOT NULL, checkpoint TEXT NOT NULL
+) STRICT;
+PRAGMA user_version = 1;`;
+
+/** The state directory is private. The independent SQLite lock is held for
+ * the coordinator lifetime and is released by the OS after a crash. */
+export class CoordinatorState {
+  private db: DatabaseSync;
+  private lock?: DatabaseSync;
+  private onFailure: () => void;
+  degraded = false;
+
+  private constructor(db: DatabaseSync, lock?: DatabaseSync, onFailure = () => {}) {
+    this.db = db; this.lock = lock; this.onFailure = onFailure;
+  }
+
+  static memory() {
+    const db = new DatabaseSync(":memory:");
+    db.exec(schema);
+    return new CoordinatorState(db);
+  }
+
+  static async open(root: string, onFailure?: () => void) {
+    root = resolve(root);
+    const firstCreated = await mkdir(root, { recursive: true, mode: 0o700 });
+    const dir = await lstat(root);
+    if (!dir.isDirectory() || dir.uid !== process.getuid?.() || (dir.mode & 0o077) !== 0) {
+      throw new Error("Coordinator state directory must be private and owned by this user");
+    }
+    const filename = async (name: string) => {
+      const path = join(root, name);
+      const file = await open(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+      try {
+        const stat = await file.stat();
+        if (!stat.isFile() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0) throw new Error("Unsafe coordinator state file");
+      } finally { await file.close(); }
+      return path;
+    };
+    const lock = new DatabaseSync(await filename("owner.sqlite"));
+    let db: DatabaseSync | undefined;
+    try {
+      try { lock.exec("BEGIN EXCLUSIVE"); }
+      catch (error) { throw new Error("Another coordinator owns the state directory (or its lock cannot be opened)", { cause: error }); }
+      db = new DatabaseSync(await filename("coordinator.sqlite"));
+      db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;");
+      const version = db.prepare("PRAGMA user_version").get()?.user_version;
+      if (version === 0) db.exec(`BEGIN; ${schema} COMMIT;`);
+      else if (version !== 1) throw new Error("Unsupported coordinator database version");
+      await syncDirectory(root);
+      if (firstCreated) {
+        for (let directory = root; directory !== firstCreated; directory = dirname(directory)) {
+          await syncDirectory(dirname(directory));
+        }
+        await syncDirectory(dirname(firstCreated));
+      }
+      return new CoordinatorState(db, lock, onFailure);
+    } catch (error) { db?.close(); lock.close(); throw error; }
+  }
+
+  close() { try { this.db.close(); } finally { this.lock?.close(); } }
+
+  private transaction<T>(operation: () => T): T {
+    if (this.degraded) throw new Error("Coordinator state is degraded");
+    try {
+      this.db.exec("BEGIN IMMEDIATE");
+      const result = operation();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      try { this.db.exec("ROLLBACK"); } catch { /* Already rolled back or BEGIN failed. */ }
+      this.degraded = true; this.onFailure(); throw error;
+    }
+  }
+
+  recoverInterrupted() {
+    this.transaction(() => {
+      this.db.exec("UPDATE runs SET status = 'interrupted' WHERE status = 'running'");
+      this.db.prepare(`UPDATE requests SET status = CASE cancel_requested WHEN 1 THEN 'cancelled' ELSE 'interrupted' END,
+        error = 'Coordinator stopped after claiming this request. No automatic replay.', updated_at = ?
+        WHERE status IN ('starting', 'running')`).run(now());
+    });
+  }
+
+  get(id: string) { return item(this.db.prepare("SELECT * FROM requests WHERE id = ?").get(id) as unknown as RequestRow | undefined); }
+  active(): QueueItem[] {
+    return (this.db.prepare("SELECT * FROM requests WHERE status IN ('queued', 'starting', 'running') ORDER BY received_at, rowid").all() as unknown as RequestRow[])
+      .map(row => item(row)!);
+  }
+
+  submit(input: { prompt: string; rootAgent: string; source: string; priority?: Priority; sourceRequestId?: string }): QueueItem {
+    const prompt = requireText(input.prompt), priority = input.priority ?? "user-initiated";
+    if (!priorities.includes(priority) || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(input.rootAgent) ||
+        !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(input.source) ||
+        (input.sourceRequestId !== undefined && (typeof input.sourceRequestId !== "string" ||
+          !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(input.sourceRequestId)))) throw new Error("Invalid request");
+    // The lifetime lock guarantees a single owner; the unique constraint also guards key insertion.
+    const existing = input.sourceRequestId === undefined ? undefined : item(this.db.prepare(
+      "SELECT * FROM requests WHERE source = ? AND source_key = ?").get(input.source, input.sourceRequestId) as unknown as RequestRow | undefined);
+    if (existing) {
+      if (existing.request.prompt !== prompt || existing.request.rootAgent !== input.rootAgent || existing.request.priority !== priority) {
+        throw new IntakeConflict("Source request ID was already used for different work");
+      }
+      return existing;
+    }
+    const at = now(), id = requestIdentity();
+    this.transaction(() => this.db.prepare(`INSERT INTO requests
+      (id, prompt, received_at, source, root_agent, priority, source_key, status, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)`).run(id, prompt, at, input.source, input.rootAgent, priority, input.sourceRequestId ?? null, at));
+    return this.get(id)!;
+  }
+
+  claim(id: string) {
+    return this.transaction(() => this.db.prepare("UPDATE requests SET status = 'starting', updated_at = ? WHERE id = ? AND status = 'queued'")
+      .run(now(), id).changes === 1);
+  }
+
+  cancel(id: string) {
+    return this.transaction(() => this.db.prepare(`UPDATE requests
+      SET status = CASE status WHEN 'queued' THEN 'cancelled' ELSE status END, cancel_requested = 1, updated_at = ?
+      WHERE id = ? AND status IN ('queued', 'starting', 'running')`).run(now(), id).changes === 1);
+  }
+
+  failToStart(id: string, interrupted: boolean) {
+    this.transaction(() => this.db.prepare(`UPDATE requests SET
+      status = CASE cancel_requested WHEN 1 THEN 'cancelled' ELSE ? END, updated_at = ?, error = ?
+      WHERE id = ? AND status IN ('queued', 'starting')`).run(interrupted ? "interrupted" : "failed", now(),
+        "Execution stopped before opening a Pi session. No automatic replay.", id));
+  }
+
+  /** Intent/receipt and agent status are committed together. First and terminal
+   * checkpoints atomically update the queue state in the same transaction. */
+  checkpoint(run: { runId: string; requestId: string; status: "running" | "completed" | "blocked" | "failed" | "interrupted" }, first: boolean) {
+    const body = JSON.stringify(run);
+    this.transaction(() => {
+      if (first) {
+        if (this.db.prepare(`UPDATE requests SET status = 'running', run_id = ?, updated_at = ?
+          WHERE id = ? AND status = 'starting' AND cancel_requested = 0`).run(run.runId, now(), run.requestId).changes !== 1) {
+          throw new Error("Cannot start an unclaimed request");
+        }
+        this.db.prepare("INSERT INTO runs VALUES (?, ?, ?, ?)").run(run.runId, run.requestId, run.status, body);
+      } else {
+        if (this.db.prepare(`UPDATE runs SET status = ?, checkpoint = ? WHERE id = ? AND request_id = ? AND status = 'running'`)
+          .run(run.status, body, run.runId, run.requestId).changes !== 1) throw new Error("Cannot update an inactive run");
+        if (run.status !== "running" && this.db.prepare(`UPDATE requests SET
+          status = CASE WHEN cancel_requested = 1 AND ? = 'interrupted' THEN 'cancelled' ELSE ? END, updated_at = ?
+          WHERE id = ? AND run_id = ? AND status = 'running'`).run(run.status, run.status, now(), run.requestId, run.runId).changes !== 1) {
+          throw new Error("Could not settle linked request");
+        }
+      }
+    });
+  }
+}

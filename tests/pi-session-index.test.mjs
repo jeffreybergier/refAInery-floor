@@ -104,7 +104,7 @@ test('the same page and session data are available on both binds regardless of c
   function make(bind) {
     const original = process.env.REFAINERY_BIND;
     process.env.REFAINERY_BIND = bind;
-    try { return createAppServer(undefined, undefined, undefined, f.cache, f.sessions); }
+    try { return createAppServer(undefined, undefined, f.cache, f.sessions); }
     finally { if (original === undefined) delete process.env.REFAINERY_BIND; else process.env.REFAINERY_BIND = original; }
   }
   const local = await listen(t, make('127.0.0.1'));

@@ -25,6 +25,11 @@
     <main id="main" class="container-xl py-4">
       <h1 class="h3">Pi sessions</h1>
       <p id="goal-notice" role="status" class="text-body-secondary" hidden></p>
+      <section id="active-goals" class="mb-3" aria-labelledby="active-goals-title" hidden>
+        <h2 id="active-goals-title" class="h5">Active Goals</h2>
+        <p id="active-goals-status" class="small text-body-secondary mb-1" role="status"></p>
+        <ul id="active-goals-list" class="list-group"></ul>
+      </section>
       <p class="text-body-secondary">Read-only history from Pi. Managed sessions were created by refAInery.</p>
       <div class="row g-4">
         <section class="col-lg-4" aria-label="Session list">

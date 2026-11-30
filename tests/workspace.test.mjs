@@ -3,8 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Store, requestIdentity, localIdentity } from '../source/backend/storage.ts';
-import { fixtureRequest } from './helpers/current-run.mjs';
+import { requestIdentity, localIdentity } from '../source/backend/storage.ts';
 import { createWorkspace } from '../source/backend/workspace.ts';
 import { resolveWorkspaceInstructions } from '../source/backend/agent-prompts.ts';
 const instructions = `Work only inside {{ CURRENT WORKING DIRECTORY }}.
@@ -24,12 +23,10 @@ test('request IDs use two UUID sections; local numbering grows without truncatio
 });
 
 test('requests own separate workspaces, and existing workspaces fail closed', async t => {
-  const root = await setup(t), store = new Store(root);
-  const first = await fixtureRequest(store, 'First request');
-  const second = await fixtureRequest(store, 'Second request');
-  assert.notEqual(first.id, second.id);
-  const firstPath = store.path('workspaces', first.id);
-  const secondPath = store.path('workspaces', second.id);
+  const root = await setup(t);
+  const firstPath = join(root, requestIdentity());
+  const secondPath = join(root, requestIdentity());
+  assert.notEqual(firstPath, secondPath);
   await createWorkspace(firstPath);
   await createWorkspace(secondPath);
   await writeFile(join(firstPath, 'artifact.txt'), 'First request');

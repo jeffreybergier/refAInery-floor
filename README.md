@@ -1,16 +1,15 @@
 # refAInery
 
 A local coordinator for Pi agents. Submit a goal to a configured root agent,
-watch its delegated work, and inspect the saved report and native Pi transcript.
-Node owns the queue and Git journal; the installed `pi --mode rpc` process
+cancel active work, and inspect native Pi sessions. Node owns the durable SQLite
+queue and workflow receipts; the installed `pi --mode rpc` process
 handles model and tool execution for each agent.
 
 ## Run locally
 
 1. Install Node 22.19+ and Pi 1.7.x. Configure and authenticate your models in Pi.
-2. Put the agent configuration in `../config`. Use `../storage` for a Git repo
-   with an initial commit on an attached branch; `../workspace` holds each
-   request's working directory. See [host setup](docs/host-pi.md) for overrides.
+2. Deploy the agent configuration to `${XDG_CONFIG_HOME:-$HOME/.config}/refainery`.
+   See [host setup](docs/host-pi.md) for the file list, state paths, and overrides.
 3. Run `npm ci` and `npm start`. Open `http://127.0.0.1:8000/` to browse Pi
    sessions or use **Submit Goal** at the top. The service can start previously
    queued work at boot.
@@ -18,8 +17,8 @@ handles model and tool execution for each agent.
 From another terminal, submit with `npm run submit -- --prompt-file goal.md`.
 Use `--root-agent`, `--priority`, and `--request-key` to choose the root, set
 priority, or retry a lost acknowledgment without duplicating a submission.
-Archive a stopped run with `npm run archive -- --run-id <run-id>` when the
-storage writer is not running. Archiving does not resume or replay work.
+Use **Active Goals** on the same page to cancel queued or running work. Queued
+goals are not Pi sessions. Work claimed before an interruption is not replayed.
 
 The session browser reads `~/.pi/agent/sessions` without changing it. It honors
 `PI_CODING_AGENT_DIR` or `PI_CODING_AGENT_SESSION_DIR`; it does not discover
@@ -28,7 +27,8 @@ and the native JSON for every entry. **Managed** marks sessions created by
 refAInery after this feature was added, not their current job status. Old
 sessions are not rewritten or backfilled. Only list metadata is cached in
 `pi-sessions-v1.sqlite` under the refAInery cache directory; it can be deleted
-while the service is stopped. The UI does not read the Git-backed run archive.
+while the service is stopped. The legacy `../storage` Git repository is an
+offline archive; the app does not read, modify, or migrate it.
 
 **Trust boundary:** The default bind is loopback. The UI and session data are
 identical on either bind. A network bind lets reachable clients read desktop
@@ -48,6 +48,4 @@ The host tests use Pi with a disposable profile and a fake loopback provider.
 For browser checks, point `REFAINERY_TEST_CHROMIUM` at an installed Chromium and
 run `node tests/browser-sessions.mjs`.
 
-See [agent trees](docs/agent-trees.md), [saved-run inspection APIs](docs/job-timeline.md),
-and [the application contract](SPEC.md). Only the current native record format
-is supported; older records are not migrated.
+See [agent trees](docs/agent-trees.md) and [the application contract](SPEC.md).

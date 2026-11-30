@@ -1,199 +1,111 @@
 import { createHash } from "node:crypto";
-import { Store, now, identity, localIdentity, requireText } from "./storage.ts";
-import { Journal, changes, digest } from "./journal.ts";
-import { readSession, validatePublication, type SessionPublication } from "./sessions.ts";
-import { validateAgentCheckpoint } from "./agent-validation.ts";
+import { identity, localIdentity, requireText } from "./storage.ts";
+import type { CoordinatorState, RequestRecord } from "./coordinator-state.ts";
 import type { AgentConfiguration } from "./agent-config.ts";
-import type { FrozenModel } from "./models.ts";
-import type { Goal, RequestRecord, TranscriptState } from "./workflow.ts";
 
-export interface AgentConversation {
-  sessionId: string; sessionPath: string; transcript: TranscriptState;
-  startedAt: string; endedAt: string | null;
-  stopReason: "interrupted" | "goal-submitted" | null;
-  handover: string | null;
-}
-export interface AgentInstance {
+type Outcome = "complete" | "failed" | "blocked";
+interface AgentInstance {
   id: string; agent: string; parentId: string | null; title: string; assignment: string;
   status: "pending" | "running" | "waiting" | "completed" | "interrupted";
-  startedAt: string; endedAt: string | null;
-  sessions: AgentConversation[];
-  result: string | null;
-  /** v14: assignment outcome, separate from execution status. */
-  outcome?: "complete" | "failed" | "blocked" | null;
+  sessionId: string | null; result: { status: Outcome; report: string } | null;
 }
-export interface AgentCheckpoint {
-  schemaVersion: 3; runId: string; requestId: string; number: number; savedAt: string;
-  startedAt: string; endedAt: string | null;
+interface Receipt { action: "spawn_agent" | "update_goal"; argsHash: string; result: unknown }
+type Pending = { kind: "assign"; childId: string; callId: string } |
+  { kind: "finish"; status: Outcome; report: string; callId: string };
+interface Checkpoint {
+  runId: string; requestId: string; objective: string;
   status: "running" | "completed" | "failed" | "blocked" | "interrupted";
-  phase: "created" | "executing" | "dispatching" | "awaiting-review" | "finalizing" | "ended" | "waiting-for-user" | "recovery-required";
-  configuration: AgentConfiguration & { id: string; models: FrozenModel[]; piVersion: string;
-    extensions: { name: string; code: string; sha256: string }[] };
-  goal: Goal; rootAgentId: string; activeAgentId: string | null; agents: AgentInstance[];
-  receipts: Record<string, { action: string; argsHash: string; result: unknown }>;
-  pendingAction: { kind: "assign"; parentId: string; childId: string } | { kind: "finish"; outcome: string; report?: string } | null;
-  failure: string | null; resultSummary: string | null;
+  activeAgentId: string | null; agents: AgentInstance[]; pending: Pending | null;
+  receipts: Record<string, Receipt>;
 }
-export const agentSessions = (state: AgentCheckpoint) => state.agents.flatMap(agent => agent.sessions);
-export const agentDocuments = (state: AgentCheckpoint) => [...new Set([
-  ...state.agents.flatMap(agent => [agent.result, ...agent.sessions.map(session => session.handover)]),
-  state.pendingAction?.kind === "finish" ? state.pendingAction.report : null,
-].filter((path): path is string => typeof path === "string"))];
+export interface PersistedMessage {
+  role?: string; toolName?: string; toolCallId?: string; isError?: boolean; details?: unknown; stopReason?: string;
+}
 
-/** One sequential agent tree, with one conversation per instance. */
+/** One sequential agent tree. Intent is durable before it is returned to Pi;
+ * only the matching result in the synced Pi session can advance the workflow. */
 export class AgentWorkflow {
-  state: AgentCheckpoint;
-  readonly store: Store;
-  readonly workspace: string;
-  readonly journal: Journal;
-  readonly publications = new Map<string, SessionPublication>();
-  private documents = new Map<string, string>();
-  private committed?: AgentCheckpoint;
-  private poisoned = false;
-  flushSessions: () => Promise<void> = async () => {};
-  publishCheckpoint: () => Promise<void> = async () => {};
-  constructor(store: Store, request: RequestRecord, configuration: AgentCheckpoint["configuration"],
-    workspace = store.path("workspaces", request.id)) {
-    this.store = store;
-    this.workspace = workspace;
-    const at = now(), id = "agent-001";
-    this.state = { schemaVersion: 3, runId: identity("run"), requestId: request.id,
-      number: 0, savedAt: at, startedAt: at, endedAt: null, status: "running", phase: "created",
-      configuration, goal: { objective: request.prompt, status: "active" },
-      rootAgentId: id, activeAgentId: id, agents: [{ id, agent: request.rootAgent, parentId: null,
-        title: "Request", assignment: request.prompt, status: "pending", startedAt: at,
-        endedAt: null, sessions: [], result: null, outcome: null }],
-      receipts: {}, pendingAction: null, failure: null, resultSummary: null };
-    this.journal = new Journal(store, this.prefix);
+  readonly state: Checkpoint;
+  readonly configuration: AgentConfiguration;
+  private db: CoordinatorState;
+
+  constructor(db: CoordinatorState, request: RequestRecord, configuration: AgentConfiguration) {
+    this.db = db; this.configuration = configuration;
+    this.state = { runId: identity("run"), requestId: request.id, objective: request.prompt,
+      status: "running", activeAgentId: "agent-001", pending: null, receipts: {},
+      agents: [{ id: "agent-001", agent: request.rootAgent, parentId: null, title: "Request",
+        assignment: request.prompt, status: "pending", sessionId: null, result: null }] };
+    db.checkpoint(this.state, true);
   }
-  get prefix() { return `runs/${this.state.runId}`; }
-  get requiresRecovery() { return this.poisoned || this.journal.degraded; }
+
+  get requiresRecovery() { return this.db.degraded; }
+  private save() { this.db.checkpoint(this.state, false); }
   instance(id: string) {
     const agent = this.state.agents.find(agent => agent.id === id);
     if (!agent) throw new Error("Unknown agent instance");
     return agent;
   }
-  async save() {
-    if (this.poisoned) throw new Error("Storage degraded; dispatch forbidden");
-    const next = { ...structuredClone(this.state), number: this.state.number + 1, savedAt: now() };
-    const projection = ({ configuration: _, ...state }: AgentCheckpoint) => state;
-    try {
-      validateAgentCheckpoint(next, this.committed);
-      if (!this.committed) await this.store.save(`${this.prefix}/config/frozen.json`, next.configuration);
-      await this.flushSessions();
-      await this.journal.append("checkpoint", { configurationHash: digest(JSON.stringify(next.configuration)),
-        changes: changes(this.committed ? projection(this.committed) : null, projection(next)) });
-      this.state = next; this.committed = structuredClone(next);
-      await this.publishCheckpoint();
-    } catch (error) { this.poisoned = true; throw error; }
-  }
-  async recordSession(publication: SessionPublication) {
-    validatePublication(publication);
-    const previous = this.publications.get(publication.path);
-    if (JSON.stringify(previous) === JSON.stringify(publication)) return;
-    if (previous && (previous.sessionId !== publication.sessionId || previous.bytes > publication.bytes)) throw new Error("Session history changed");
-    if (previous) await readSession(this.store, this.prefix, previous);
-    await this.journal.append("session", publication);
-    this.publications.set(publication.path, publication);
-  }
-  async document(path: string, text: string) {
-    if (!/^handovers\/[a-zA-Z0-9_-]+\.md$/.test(path) || this.documents.has(path)) throw new Error("Invalid or duplicate document");
-    const content = requireText(text, Number.MAX_SAFE_INTEGER);
-    try { await this.journal.append("document", { path, text: content }); }
-    catch (error) { this.poisoned = true; throw error; }
-    this.documents.set(path, content);
-  }
-  readDocument(path: string) {
-    const value = this.documents.get(path);
-    if (value === undefined) throw new Error("Missing accepted document");
-    return value;
-  }
-  async startSession(id: string, sessionId: string, sessionPath: string) {
+  startSession(id: string, sessionId: string) {
     const agent = this.instance(id);
-    if (this.state.status !== "running" || this.state.activeAgentId !== id || this.state.pendingAction ||
-        agent.sessions.length) throw new Error("Agent already has a conversation");
-    agent.sessions.push({ sessionId, sessionPath, transcript: { state: "not-due", path: null, error: null }, startedAt: now(),
-      endedAt: null, stopReason: null, handover: null });
-    agent.status = "running"; this.state.phase = "executing";
-    await this.save();
+    if (this.state.status !== "running" || this.state.activeAgentId !== id || this.state.pending || agent.sessionId ||
+        this.state.agents.some(candidate => candidate.sessionId === sessionId)) throw new Error("Agent cannot start a conversation");
+    agent.sessionId = sessionId;
+    agent.status = "running";
+    this.save();
   }
-  /** Called only after the parent's tool result has been published. */
-  async dispatch() {
-    const action = this.state.pendingAction;
-    if (action?.kind !== "assign") throw new Error("No pending delegation");
-    const parent = this.instance(action.parentId), session = parent.sessions.at(-1)!;
-    if (!this.publications.has(session.sessionPath)) throw new Error("Parent dispatch is not durable");
-    this.state.activeAgentId = action.childId; this.state.pendingAction = null;
-    this.state.phase = "dispatching";
-    await this.save();
-    return action.childId;
-  }
-  /** Settle a submitted report only after Pi's successful tool result is durable.
-   * Submission is a checkpointed intent; uncertain execution is never replayed.
-   */
-  async settleSubmission(id: string) {
-    const action = this.state.pendingAction, agent = this.instance(id), session = agent.sessions.at(-1);
-    if (this.state.status !== "running" || this.state.activeAgentId !== id ||
-        agent.status !== "running" || action?.kind !== "finish" || !action.report ||
-        !session || session.endedAt || !this.publications.has(session.sessionPath)) {
-      throw new Error("No durable goal submission");
+
+  settle(id: string, message: PersistedMessage | undefined) {
+    const agent = this.instance(id), pending = this.state.pending;
+    if (!agent.sessionId || !pending || this.state.activeAgentId !== id || this.state.status !== "running") {
+      throw new Error("No pending action for the active agent");
     }
-    const report = this.readDocument(action.report);
-    session.endedAt = now(); session.stopReason = "goal-submitted";
-    session.handover = action.report;
-    session.transcript = { state: "saved", path: session.sessionPath, error: null };
-    agent.result = action.report; agent.outcome = action.outcome as NonNullable<AgentInstance["outcome"]>;
-    agent.status = "completed"; agent.endedAt = session.endedAt;
-    this.state.pendingAction = null;
-    if (agent.parentId) {
-      this.state.activeAgentId = agent.parentId;
-      this.instance(agent.parentId).status = "running";
-      this.state.phase = "awaiting-review";
+    const receipt = this.state.receipts[`${agent.sessionId}:${pending.callId}`];
+    if (message?.role !== "toolResult" || message.toolCallId !== pending.callId || message.isError ||
+        !receipt || message.toolName !== receipt.action || JSON.stringify(message.details) !== JSON.stringify(receipt.result)) {
+      throw new Error("Workflow action was not acknowledged by its durable Pi tool result");
+    }
+    this.state.pending = null;
+    if (pending.kind === "assign") {
+      this.state.activeAgentId = pending.childId;
     } else {
-      this.state.goal.status = agent.outcome;
-      this.state.resultSummary = report;
-      this.state.status = agent.outcome === "complete" ? "completed" : agent.outcome;
-      this.state.phase = this.state.status === "blocked" ? "waiting-for-user" : "ended";
-      this.state.endedAt = this.state.phase === "ended" ? now() : null;
-      this.state.activeAgentId = null;
+      agent.result = { status: pending.status, report: pending.report };
+      agent.status = "completed";
+      this.state.activeAgentId = agent.parentId;
+      if (agent.parentId) this.instance(agent.parentId).status = "running";
+      else this.state.status = pending.status === "complete" ? "completed" : pending.status;
     }
-    await this.save();
+    this.save();
+    return pending.kind;
   }
-  /** Data carried by spawnFinished, independent of configurable guidance/tools. */
+
   childResult(id: string) {
     const child = this.instance(id);
-    if (!child.result || !child.outcome || child.status !== "completed") throw new Error("Child has not submitted a result");
-    return { agentInstanceId: child.id, agent: child.agent, title: child.title,
-      objective: child.assignment, status: child.outcome, report: this.readDocument(child.result) };
+    if (!child.result || child.status !== "completed") throw new Error("Child has not submitted a result");
+    return { agentInstanceId: child.id, agent: child.agent, title: child.title, objective: child.assignment, ...child.result };
   }
-  goal(id: string, childOffset = 0, childLimit = 10) {
+  goal(id: string, offset: number, limit: number) {
     const agent = this.instance(id);
     const children = this.state.agents.filter(child => child.parentId === id && child.result).reverse();
-    const page = children.slice(childOffset, childOffset + childLimit);
+    const page = children.slice(offset, offset + limit);
     return { instanceId: id, parentId: agent.parentId, objective: agent.assignment,
-      status: agent.outcome ?? "active", originalRequest: this.state.goal.objective,
-      completionDestination: agent.parentId ? "parent" : "user",
-      childResults: page.map(child => this.childResult(child.id)),
-      totalChildResults: children.length,
-      nextChildOffset: childOffset + page.length < children.length ? childOffset + page.length : null };
+      status: agent.result?.status ?? "active", originalRequest: this.state.objective,
+      completionDestination: agent.parentId ? "parent" : "user", childResults: page.map(child => this.childResult(child.id)),
+      totalChildResults: children.length, nextChildOffset: offset + page.length < children.length ? offset + page.length : null };
   }
-  async interrupt(message: string) {
-    this.state.status = "interrupted"; this.state.phase = "recovery-required";
-    this.state.failure = message; this.state.activeAgentId = null;
-    for (const agent of this.state.agents) {
-      if (agent.status === "completed") continue;
-      agent.status = "interrupted"; agent.endedAt = now();
-      const session = agent.sessions.at(-1);
-      if (session && !session.endedAt) { session.endedAt = now(); session.stopReason = "interrupted"; }
-    }
-    await this.save();
+
+  interrupt() {
+    if (this.state.status !== "running") return;
+    this.state.status = "interrupted"; this.state.activeAgentId = null;
+    for (const agent of this.state.agents) if (agent.status !== "completed") agent.status = "interrupted";
+    this.save();
   }
-  /** Identity comes from the bound session, never from model arguments. */
+
+  /** Identity is bound by the coordinator, never supplied by model arguments. */
   async action(id: string, sessionId: string, callId: string, name: string, args: Record<string, unknown>, injected = false) {
-    if (this.poisoned) throw new Error("Storage degraded");
+    if (this.requiresRecovery) throw new Error("Coordinator state is degraded");
     const agent = this.instance(id);
-    const definition = this.state.configuration.agents.find(definition => definition.id === agent.agent)!;
-    if (agent.sessions.at(-1)?.sessionId !== sessionId) throw new Error("Agent session not authorized");
+    if (agent.sessionId !== sessionId) throw new Error("Agent session not authorized");
+    const definition = this.configuration.agents.find(definition => definition.id === agent.agent)!;
     const key = `${sessionId}:${callId}`;
     const argsHash = createHash("sha256").update(JSON.stringify(args)).digest("hex");
     const previous = this.state.receipts[key];
@@ -201,9 +113,10 @@ export class AgentWorkflow {
       if (previous.action !== name || previous.argsHash !== argsHash) throw new Error("Call identity reused");
       return previous.result;
     }
-    if (this.state.status !== "running" || this.state.activeAgentId !== id || agent.status !== "running" ||
-        agent.sessions.at(-1)?.sessionId !== sessionId || agent.sessions.at(-1)?.endedAt ||
-        (!injected && (this.state.pendingAction || !definition.availableTools.includes(name)))) throw new Error("Agent tool not authorized");
+    if (this.state.status !== "running" || this.state.activeAgentId !== id || agent.status !== "running" || this.state.pending ||
+        (injected ? !["get_goal", "agent_type_list"].includes(name) : !definition.availableTools.includes(name))) {
+      throw new Error("Agent tool not authorized");
+    }
     if (name === "get_goal") {
       const { childOffset = 0, childLimit = 10 } = args;
       if (Object.keys(args).some(key => !["childOffset", "childLimit"].includes(key)) ||
@@ -216,40 +129,33 @@ export class AgentWorkflow {
     if (name === "agent_type_list") {
       if (Object.keys(args).length) throw new Error(`${name} takes no arguments`);
       return definition.allowedAgents.map(id => {
-        const allowed = this.state.configuration.agents.find(candidate => candidate.id === id)!;
+        const allowed = this.configuration.agents.find(candidate => candidate.id === id)!;
         return { id: allowed.id, name: allowed.name };
       });
     }
     let result: unknown;
     if (name === "spawn_agent") {
       if (Object.keys(args).some(key => !["kind", "title", "goal"].includes(key)) ||
-          typeof args.kind !== "string" || !definition.allowedAgents.includes(args.kind)) {
-        throw new Error("Selection outside frozen agent allowlist");
-      }
-      // JSON Schema counts Unicode code points, not UTF-16 code units.
+          typeof args.kind !== "string" || !definition.allowedAgents.includes(args.kind)) throw new Error("Selection outside frozen agent allowlist");
       if (typeof args.title !== "string" || [...args.title].length > 128) throw new Error("Invalid title");
       const title = requireText(args.title), assignment = requireText(args.goal);
       const childId = localIdentity("agent", this.state.agents.length + 1);
       this.state.agents.push({ id: childId, agent: args.kind, parentId: id, title, assignment,
-        status: "pending", startedAt: now(), endedAt: null, sessions: [], result: null, outcome: null });
+        status: "pending", sessionId: null, result: null });
       agent.status = "waiting";
-      this.state.pendingAction = { kind: "assign", parentId: id, childId };
-      this.state.phase = "dispatching";
+      this.state.pending = { kind: "assign", childId, callId };
       result = { agentID: childId, title };
     } else if (name === "update_goal") {
-      const keys = ["status", "report"];
-      if (Object.keys(args).length !== keys.length || Object.keys(args).some(key => !keys.includes(key)) ||
-          !["complete", "failed", "blocked"].includes(String(args.status))) throw new Error("Invalid goal submission");
+      const status = args.status;
+      if (Object.keys(args).length !== 2 || (status !== "complete" && status !== "failed" && status !== "blocked")) {
+        throw new Error("Invalid goal submission");
+      }
       const report = requireText(args.report, Number.MAX_SAFE_INTEGER);
-      const path = `handovers/${id}-${String(agent.sessions.length).padStart(3, "0")}.md`;
-      await this.document(path, report);
-      this.state.pendingAction = { kind: "finish", outcome: String(args.status), report: path };
-      result = { saved: true, instanceId: id, status: args.status, report,
-        completionDestination: agent.parentId ? "parent" : "user" };
-      this.state.phase = "finalizing";
+      this.state.pending = { kind: "finish", status, report, callId };
+      result = { saved: true, instanceId: id, status, report, completionDestination: agent.parentId ? "parent" : "user" };
     } else throw new Error("Unknown workflow tool");
     this.state.receipts[key] = { action: name, argsHash, result };
-    await this.save();
+    this.save();
     return result;
   }
 }

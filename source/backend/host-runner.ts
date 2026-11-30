@@ -1,10 +1,9 @@
-import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { digest } from "./journal.ts";
-import { identity, type Store } from "./storage.ts";
-import { parseSession, readSessionBytes, type SessionPublication } from "./sessions.ts";
+import { identity } from "./storage.ts";
+import { readPersistedMessage } from "./pi-persistence.ts";
 import { PiRpc } from "./pi-rpc.ts";
 import { listenForWorker } from "./pi-worker-protocol.ts";
 import { hostResourceFlags, type HostPi } from "./host-models.ts";
@@ -12,7 +11,8 @@ import { modelBinding } from "./models.ts";
 import { hasMessage, lifecycleTools, type LifecycleInput, type LifecyclePrompts } from "./lifecycle-tools.ts";
 import type { ExecutionSlot, Priority, ProviderScheduler } from "./scheduler.ts";
 import type { AgentDefinition } from "./agent-config.ts";
-import type { AgentWorkflow } from "./agent-workflow.ts";
+import type { AgentWorkflow, PersistedMessage } from "./agent-workflow.ts";
+import type { FrozenModel } from "./models.ts";
 import type { HostWorkerOptions } from "../extensions/host-pi.ts";
 
 type BoundAction = (sessionId: string, callId: string, name: string, args: Record<string, unknown>) => Promise<unknown>;
@@ -24,52 +24,38 @@ interface AgentSessionBinding {
   yielded: () => boolean;
 }
 export interface ScheduledExecution { scheduler: ProviderScheduler; priority: Priority; initialSlot: ExecutionSlot }
-const extensionPath = (name: string) => fileURLToPath(new URL(`../extensions/${name}.ts`, import.meta.url));
-const extension = extensionPath("host-pi");
-export async function sourceExtension(name: string) {
-  const code = await readFile(extensionPath(name), "utf8");
-  return { name, code, sha256: digest(code) };
-}
+const extension = fileURLToPath(new URL("../extensions/host-pi.ts", import.meta.url));
 interface SessionState { sessionId: string; sessionFile: string; model?: { provider: string; id: string; contextWindow: number } }
 
-/** Each Pi process owns the live session. The run journal refers only to durable
- * copies of prefixes in storage, never to the user's mutable history directory.
- */
+/** Pi owns the session file; the coordinator only verifies persisted results. */
 export class HostAdapter {
-  private workers = new Set<HostConversation>();
   private pi: HostPi;
-  private store: Store;
   private workflow: AgentWorkflow;
   private workspace: string;
   private execution: ScheduledExecution;
-  constructor(pi: HostPi, store: Store, workflow: AgentWorkflow, workspace: string, execution: ScheduledExecution) {
-    this.pi = pi; this.store = store; this.workflow = workflow; this.workspace = workspace; this.execution = execution;
-    workflow.flushSessions = async () => { for (const worker of this.workers) await worker.persist(); };
+  private models: FrozenModel[];
+  constructor(pi: HostPi, workflow: AgentWorkflow, workspace: string, execution: ScheduledExecution, models: FrozenModel[]) {
+    this.pi = pi; this.workflow = workflow; this.workspace = workspace; this.execution = execution; this.models = models;
   }
   async create(agent: AgentDefinition, name: string, binding: AgentSessionBinding) {
     const chosen = modelBinding(agent.model, this.pi.defaultModel);
-    const scope = this.workflow.state.configuration;
-    const model = scope.models.find(m => m.provider === chosen.provider && m.modelId === chosen.model)!;
+    const model = this.models.find(m => m.provider === chosen.provider && m.modelId === chosen.model)!;
     const slot = binding.instanceId === "agent-001"
       ? this.execution.initialSlot : this.execution.scheduler.session({ requestId: this.workflow.state.requestId,
         agentId: binding.instanceId, provider: model.provider, model: model.modelId, priority: this.execution.priority });
     const tmp = await mkdtemp(join(tmpdir(), "refainery-pi-"));
     const sessionId = `${this.workflow.state.runId}-${name}`;
-    const path = `sessions/${name}.jsonl`;
     const socket = join(tmp, "worker.sock");
     let ready = false;
     let worker: HostConversation | undefined;
     let server: Awaited<ReturnType<typeof listenForWorker>> | undefined;
     let rpc: PiRpc | undefined;
     try {
-      const expectedExtension = scope.extensions.find(e => e.name === "host-pi");
-      if (!expectedExtension || (await sourceExtension("host-pi")).sha256 !== expectedExtension.sha256) throw new Error("Host Pi extension changed; restart the coordinator");
       const file = join(tmp, "worker.json"), instructions = join(tmp, "instructions.md");
       const options: HostWorkerOptions = { socket, agent,
         provenance: { v: 1, sessionId, runId: this.workflow.state.runId,
           requestId: this.workflow.state.requestId, agentId: binding.instanceId },
-        workflowPath: this.store.path(this.workflow.prefix, "config/extensions/workflow.ts"),
-        guidance: scope.guidance };
+        guidance: this.workflow.configuration.guidance };
       await writeFile(file, JSON.stringify(options), { mode: 0o600 });
       await writeFile(instructions, agent.instructions, { mode: 0o600 });
       const expected = JSON.stringify([...agent.availableTools].sort());
@@ -80,7 +66,6 @@ export class HostAdapter {
           ready = true; return;
         }
         if (!ready || !worker) throw new Error("Pi worker is not initialized");
-        if (request.type === "checkpoint") { await worker.persist(); return; }
         if (request.type === "phase") return worker.startPhase();
         if (request.type === "tool" && typeof request.callId === "string" && typeof request.name === "string" &&
             request.args && typeof request.args === "object" && !Array.isArray(request.args)) {
@@ -105,9 +90,7 @@ export class HostAdapter {
         throw new Error("Host Pi did not load the expected session, tools, or model");
       }
       await rpc.command("set_auto_retry", { enabled: false });
-      worker = new HostConversation(this.store, this.workflow, this.workspace, state.sessionFile, sessionId, path,
-        binding, rpc, server, tmp, slot);
-      this.workers.add(worker);
+      worker = new HostConversation(this.workflow, this.workspace, state.sessionFile, sessionId, binding, rpc, server, tmp, slot);
       return worker;
     } catch (error) {
       slot.close();
@@ -117,38 +100,28 @@ export class HostAdapter {
       throw error;
     }
   }
-  async dispose(worker: HostConversation) {
-    this.workers.delete(worker); await worker.close();
-  }
 }
 
 export class HostConversation {
-  private snapshot?: SessionPublication;
-  private cursor?: string;
-  private last: any;
-  private latestWrite: Promise<unknown> = Promise.resolve();
+  private last?: PersistedMessage;
   private aborting?: Promise<void>;
-  private captureClosed = false;
   private phase?: LifecycleInput;
   private first = true;
   private active = false;
   private controller = new AbortController();
-  private store: Store;
   private flow: AgentWorkflow;
   private workspace: string;
   private sessionFile: string;
   readonly sessionId: string;
-  readonly path: string;
   private binding: AgentSessionBinding;
   private rpc: PiRpc;
   private server: Awaited<ReturnType<typeof listenForWorker>>;
   private tmp: string;
   private slot: ExecutionSlot;
-  constructor(store: Store, flow: AgentWorkflow, workspace: string, sessionFile: string,
-    sessionId: string, path: string, binding: AgentSessionBinding,
+  constructor(flow: AgentWorkflow, workspace: string, sessionFile: string, sessionId: string, binding: AgentSessionBinding,
     rpc: PiRpc, server: Awaited<ReturnType<typeof listenForWorker>>, tmp: string, slot: ExecutionSlot) {
-    this.store = store; this.flow = flow; this.workspace = workspace; this.sessionFile = sessionFile;
-    this.sessionId = sessionId; this.path = path; this.binding = binding;
+    this.flow = flow; this.workspace = workspace; this.sessionFile = sessionFile;
+    this.sessionId = sessionId; this.binding = binding;
     this.rpc = rpc; this.server = server; this.tmp = tmp; this.slot = slot;
   }
   get lastMessage() { return this.last; }
@@ -160,7 +133,7 @@ export class HostConversation {
     if (!this.phase) throw new Error("No pending Pi workflow phase");
     const phase = this.phase;
     this.phase = undefined;
-    const scope = this.flow.state.configuration;
+    const scope = this.flow.configuration;
     const tools = lifecycleTools((id, name, args) => {
       this.assertActive();
       return this.binding.injectedAction(this.sessionId, id, name, args);
@@ -195,41 +168,8 @@ export class HostConversation {
       content: text.join("\n\n"), display: true,
       details: { source: "harness-event", event: phase.event, ...(phase.data === undefined ? {} : { result: phase.data }), injected } } : null;
   }
-  persist(): Promise<SessionPublication | null> {
-    const task = this.latestWrite.then(() => this.capture());
-    this.latestWrite = task.catch(() => {});
-    return task;
-  }
-  private async capture() {
-    if (this.captureClosed) return this.snapshot ?? null;
-    let file;
-    try { file = await open(this.sessionFile, "r"); }
-    catch (error) {
-      if (!this.snapshot && (error as NodeJS.ErrnoException).code === "ENOENT") return null;
-      throw error;
-    }
-    try {
-      await file.sync();
-      const bytes = await file.readFile();
-      const { entries, leafId } = await this.rpc.command<{ entries: { id: string }[]; leafId: string | null }>(
-        "get_entries", this.cursor ? { since: this.cursor } : {});
-      if (this.snapshot && (bytes.length < this.snapshot.bytes || digest(bytes.subarray(0, this.snapshot.bytes)) !== this.snapshot.sha256)) {
-        throw new Error("Live Pi history changed after publication");
-      }
-      const publication = { path: this.path, sessionId: this.sessionId, bytes: bytes.length, sha256: digest(bytes), leafId,
-        entries: (this.snapshot?.entries ?? 0) + entries.length };
-      const parsed = parseSession(bytes.toString("utf8"), publication);
-      if (parsed.header.cwd !== this.workspace) throw new Error("Unexpected Pi session workspace");
-      this.last = parsed.entries.slice().reverse().find(e => e.type === "message")?.message;
-      if (JSON.stringify(publication) === JSON.stringify(this.snapshot)) return publication;
-      if (this.snapshot) await readSessionBytes(this.store, this.flow.prefix, this.snapshot);
-      // Publish bytes before their journal record. Atomic replacement preserves the old prefix for readers.
-      await this.store.replaceDocument(`${this.flow.prefix}/${this.path}`, bytes);
-      await this.flow.recordSession(publication);
-      this.snapshot = publication;
-      this.cursor = entries.at(-1)?.id ?? this.cursor;
-      return publication;
-    } finally { await file.close(); }
+  private async readLastMessage() {
+    this.last = await readPersistedMessage(this.sessionFile, this.sessionId, this.workspace, this.binding.yielded());
   }
   async prompt(input: LifecycleInput, timeout: number) {
     // Hold one provider seat throughout the prompt, tools and compaction.
@@ -245,9 +185,11 @@ export class HostConversation {
           : phase.event === "spawnFinished" ? "The delegated assignment returned. Continue the current goal."
             : "Continue the current goal using the configured lifecycle context.";
         const result = await this.rpc.prompt(message);
-        await this.persist();
         this.assertActive();
-        if (result.aborted || this.phase || (this.last?.role === "assistant" && ["error", "aborted", "length"].includes(this.last.stopReason))) {
+        if (result.aborted || this.phase) throw new Error("Host Pi did not settle successfully");
+        await this.readLastMessage();
+        this.assertActive();
+        if (this.last?.role === "assistant" && ["error", "aborted", "length"].includes(this.last.stopReason ?? "")) {
           throw new Error("Host Pi did not settle successfully");
         }
       };
@@ -265,14 +207,7 @@ export class HostConversation {
     this.controller.abort();
     return this.aborting ??= (async () => {
       try { await this.rpc.abort(); }
-      finally {
-        await this.server.drain();
-        // Interrupted sessions retain the last committed prefix even if the
-        // process exited and no longer answers get_entries. Live Pi history
-        // may contain additional uncommitted work for manual inspection.
-        this.captureClosed = true;
-        await this.latestWrite;
-      }
+      finally { await this.server.drain(); }
     })();
   }
   async close() {

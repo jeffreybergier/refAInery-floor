@@ -43,19 +43,79 @@
   dialog.addEventListener('cancel', event => { if (pending) event.preventDefault(); });
   prompt.addEventListener('input', () => prompt.setCustomValidity(''));
 
+  const queue = byId('active-goals'), queueList = byId('active-goals-list'), queueStatus = byId('active-goals-status');
+  const cancelPending = new Set();
+  let refreshing = false, hadStarted = false;
+  const queueUnavailable = 'Active goals are unavailable. Retrying…';
+  async function refreshGoals() {
+    if (refreshing) return;
+    refreshing = true;
+    try {
+      const { requests } = await read('/api/requests');
+      const started = requests.some(item => item.status !== 'queued');
+      if (started || hadStarted) {
+        try { await updateSessionList(); } catch { /* Goal controls do not depend on the session index. */ }
+      }
+      hadStarted = started;
+      if (queueStatus.textContent === queueUnavailable) queueStatus.textContent = '';
+      queue.hidden = !requests.length && !queueStatus.textContent;
+      const focused = document.activeElement?.dataset?.requestId;
+      queueList.replaceChildren(...requests.map(item => {
+        const row = element('li', null, 'list-group-item d-flex justify-content-between align-items-center gap-3');
+        const text = element('div', null, 'text-break');
+        text.append(element('strong', item.title), element('small',
+          `${item.cancelRequested || cancelPending.has(item.id) ? 'Cancelling' : item.status} · ${item.rootAgent} · ${item.priority}`,
+          'd-block text-body-secondary text-capitalize'));
+        const session = sessions.find(session => session.managed?.requestId === item.id && session.managed.agentId === 'agent-001');
+        if (session) {
+          const link = element('a', 'Open session');
+          link.href = `#${session.key}`;
+          text.append(link);
+        }
+        const cancel = element('button', 'Cancel', 'btn btn-sm btn-outline-danger');
+        cancel.dataset.requestId = item.id;
+        cancel.disabled = item.cancelRequested || cancelPending.has(item.id);
+        cancel.addEventListener('click', async () => {
+          cancel.disabled = true;
+          cancelPending.add(item.id);
+          queueStatus.textContent = '';
+          try {
+            const response = await fetch(`/api/requests/${item.id}/cancel`, {
+              method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Refainery-Request': 'submit' }, body: '{}',
+            });
+            if (!response.ok) throw new Error((await response.json()).error || 'Cancellation was not confirmed.');
+            queueStatus.textContent = 'Cancellation accepted.';
+          } catch (error) { queueStatus.textContent = error.message; }
+          finally { cancelPending.delete(item.id); void refreshGoals(); }
+        });
+        row.append(text, cancel);
+        return row;
+      }));
+      if (focused) [...queueList.querySelectorAll('button')].find(button => button.dataset.requestId === focused)?.focus();
+    } catch { queue.hidden = false; queueStatus.textContent = queueUnavailable; }
+    finally { refreshing = false; }
+  }
+  refresh.addEventListener('click', refreshGoals);
+  void refreshGoals();
+  setInterval(() => { if (!document.hidden) void refreshGoals(); }, 2000);
+
   async function waitForSession(requestId) {
     const watch = watching = Symbol();
     notice.hidden = false;
     notice.textContent = 'Goal accepted. The session will appear once Pi starts and saves it.';
     for (let attempt = 0; attempt < 16 && watching === watch; attempt++) {
       try {
-        const list = await updateSessionList();
+        const [list, goal] = await Promise.all([updateSessionList(), read(`/api/requests/${requestId}`)]);
         if (watching !== watch) return;
         const session = list.find(item => item.managed?.requestId === requestId && item.managed.agentId === 'agent-001');
         if (session) {
           const link = element('a', 'Open session');
           link.href = `#${session.key}`;
-          notice.replaceChildren('Goal started. ', link);
+          notice.replaceChildren(`Goal ${goal.status}. `, link);
+          return;
+        }
+        if (!['queued', 'starting', 'running'].includes(goal.status)) {
+          notice.textContent = `Goal ${goal.status}. No Pi session was saved.`;
           return;
         }
       } catch { /* Submission was acknowledged; listing may recover on refresh. */ }
@@ -87,6 +147,7 @@
       storeRetry(null);
       prompt.value = '';
       dialog.close();
+      void refreshGoals();
       void waitForSession(data.requestId);
     } catch { feedback.textContent = 'Could not confirm submission. Retry unchanged to avoid duplicating the goal.'; }
     finally { pending = false; controls(); }

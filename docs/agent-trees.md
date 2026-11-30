@@ -118,25 +118,21 @@ allowed child definitions and exclusive terminal calls. Receipts keyed by
 session/tool-call ID make repeated identical submissions/delegations idempotent;
 changed arguments under the same ID are rejected.
 
-Submission first journals the exact report and a checkpointed finish intent.
-Only after Pi's tool-result/session publication can the scheduler settle it and
-resume the parent or close the request. A failed publication cannot silently
-turn an uncertain intent into completed work. Readers verify that report
-references agree with the accepted tool receipt and root summary.
+Terminal actions commit their exact receipt and intent to SQLite before returning
+success to Pi. Only after the matching tool result is verified and synced in
+the native Pi session does the coordinator start a child, resume a parent, or
+settle the root request. Cancellation is committed before aborting the worker.
+Previously completed children and Pi history remain intact.
 
-Instance execution status `completed` means the invocation returned; its separate
-`outcome` says `complete`, `blocked`, or `failed`. Current sessions end with
-`goal-submitted` or `interrupted`. Failure/cancellation interrupts unfinished
-agents and their waiting ancestors; previously completed children remain intact.
-Persistence errors poison dispatch and retain recovery locks when necessary.
-No automatic replay, crash resume, or user-answer ingestion is provided.
-Root blocked requests and interrupted runs require explicit recovery/archive.
+Coordinator write failures halt dispatch. After restart, claimed work is marked
+interrupted (or cancelled if cancellation was recorded) and is never replayed.
+Work that was still queued can start. Blocked goals are not automatically resumed.
 
 ## Code map
 
 - `agent-config.ts`, `lifecycle-tools.ts`: configuration and injections.
-- `agent-workflow.ts`, `agent-validation.ts`: scoped goals and durable invariants.
+- `agent-workflow.ts`, `coordinator-state.ts`: scoped goals and durable state.
 - `agent-runner.ts`: sequential scheduling and mandatory child-result events.
 - `host-runner.ts`, `pi-rpc.ts`: native Pi process, tool grants and RPC.
 - `source/extensions/workflow.ts`: model-facing tool contracts.
-- `timeline-record.ts`, `timeline-summary.ts`: prominent submitted-report cards.
+- `pi-persistence.ts`: verification and syncing of native Pi tool results.

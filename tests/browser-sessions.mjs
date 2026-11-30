@@ -17,8 +17,13 @@ try {
   await appendFile(f.managed, jsonl(...Array.from({ length: 50 }, (_, i) =>
     message('assistant', `page-${i}`, i ? `page-${i - 1}` : 'new', `Page reply ${i}`))));
   const submissions = [];
-  server = createAppServer(undefined, {
+  const queued = { request: { id: 'request-queued', prompt: 'Queued fixture goal', rootAgent: 'root', priority: 'background' }, status: 'queued' };
+  let active = [queued];
+  server = createAppServer({
     enabled: () => true, busy: () => true,
+    activeRequests: () => active,
+    cancel: async id => { assert.equal(id, queued.request.id); active = []; },
+    requestStatus: () => ({ request: { id: 'request-fixture', prompt: 'Fixture goal' }, status: 'running' }),
     catalog: () => ({ rootAgent: 'root', agents: [{ id: 'root', name: 'Root' }, { id: 'alternate', name: 'Alternate' }] }),
     async submit(prompt, rootAgent, options) {
       submissions.push({ prompt, rootAgent, ...options });
@@ -37,7 +42,12 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(origin);
   await page.getByRole('heading', { name: 'Pi sessions', exact: true }).waitFor();
-  assert.equal(await page.locator('#request-list').count(), 0);
+  const goals = page.getByRole('region', { name: 'Active Goals' });
+  await goals.getByText('Queued fixture goal').waitFor();
+  assert.equal(await page.locator('#sessions').getByText('Queued fixture goal').count(), 0);
+  await goals.getByRole('button', { name: 'Cancel' }).click();
+  await goals.getByText('Cancellation accepted.').waitFor();
+  await goals.getByText('Queued fixture goal').waitFor({ state: 'detached' });
   const dialog = page.getByRole('dialog');
   const open = page.locator('#open-goal');
   await open.click();

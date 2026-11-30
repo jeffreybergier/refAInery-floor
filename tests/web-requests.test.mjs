@@ -7,19 +7,15 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAppServer } from '../source/server.ts';
-import { Store } from '../source/backend/storage.ts';
-import { AgentWorkflow } from '../source/backend/agent-workflow.ts';
-import { currentConfiguration, fixtureRequest } from './helpers/current-run.mjs';
 import { SubmissionError } from '../source/backend/web-dispatch.ts';
 import { webConfig } from './helpers/web-config.mjs';
 import { loadAgentConfiguration } from '../source/backend/agent-config.ts';
 
 async function setup(t, dispatch) {
   const directory = await mkdtemp(join(tmpdir(), 'refainery-web-'));
-  const store = new Store(directory);
   const config = join(directory, 'config');
   await webConfig(config);
-  const server = createAppServer(store, dispatch, config);
+  const server = createAppServer(dispatch, config);
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(async () => {
     await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
@@ -27,34 +23,21 @@ async function setup(t, dispatch) {
   });
   const origin = `http://127.0.0.1:${server.address().port}`;
   const headers = { Origin: origin, 'Content-Type': 'application/json', 'X-Refainery-Request': 'submit' };
-  return { store, config, origin, headers, post: (body, extra = {}) => fetch(origin + '/api/requests', {
+  return { config, origin, headers, post: (body, extra = {}) => fetch(origin + '/api/requests', {
     method: 'POST', headers: { ...headers, ...extra }, body: JSON.stringify(body),
   }) };
 }
-test('history reads saved requests newest first, without dispatch or frozen config disclosure', async t => {
-  let calls = 0;
-  const { store, origin } = await setup(t, { enabled: () => true, busy: () => false, submit: () => { calls++; } });
-  const old = await fixtureRequest(store, 'first <script>prompt</script>', 'orchestrator');
-  const config = currentConfiguration();
-  config.models[0] = { ...config.models[0], modelId: 'test-model' };
-  const flow = new AgentWorkflow(store, old, config);
-  await flow.save();
-  await new Promise(resolve => setTimeout(resolve, 5));
-  const newer = await fixtureRequest(store, 'second');
-  const response = await fetch(origin + '/api/requests');
-  assert.equal(response.status, 200);
-  const data = await response.json();
-  assert.deepEqual(data.requests.map(r => r.id), [newer.id, old.id]);
-  assert.deepEqual(data.requests.map(r => r.status), ['not-started', 'running']);
-  assert.equal(data.requests[1].model, 'test-model');
-  assert.equal(data.requests[1].runId, flow.state.runId);
-  assert.equal(data.requests[1].prompt, old.prompt);
-  assert(!JSON.stringify(data).includes('agents'));
-  assert.equal(calls, 0);
+test('active goals expose status without revealing the full prompt or coordinator records', async t => {
+  const item = { request: { id: 'request-test', prompt: 'x'.repeat(500), rootAgent: 'orchestrator',
+    priority: 'background', sourceRequestId: 'private-key' }, status: 'queued', runId: null, cancelRequested: false };
+  const { origin } = await setup(t, { activeRequests: () => [item], requestStatus: id => id === item.request.id ? item : undefined });
+  const { requests } = await fetch(origin + '/api/requests').then(r => r.json());
+  assert.equal(requests[0].status, 'queued'); assert.equal(requests[0].title.length, 180);
+  assert(!JSON.stringify(requests).includes('private-key'));
+  assert.deepEqual(await fetch(origin + '/api/requests/request-test').then(r => r.json()), requests[0]);
+  assert.equal((await fetch(origin + '/api/requests/request-missing')).status, 404);
+  assert.equal((await fetch(origin + '/api/requests', { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 404);
   assert.equal((await fetch(origin + '/api/requests', { method: 'HEAD' })).status, 200);
-  await writeFile(store.path(`requests/${newer.id}.json`), 'broken');
-  assert.equal((await fetch(origin + '/api/requests')).status, 503);
-  assert.equal(calls, 0);
 });
 test('submission accepts only explicit same-origin JSON and preserves prompt', async t => {
   const prompts = [];
@@ -129,7 +112,7 @@ test('network clients can read, submit and cancel without login when the server 
   assert.equal(access.json.enabled, true);
   const history = await network(ip, '/api/requests', 'GET');
   assert.equal(history.status, 200);
-  assert.equal(history.json.enabled, true);
+  assert.deepEqual(history.json.requests, []);
   assert.equal(submissions, 4);
   assert.equal(cancellations, 1);
 });
@@ -235,7 +218,7 @@ test('RF-SWT-FLOOR-001: disabled submission returns 503 without dispatching', as
 test('viewer without a dispatcher cannot submit', async t => {
   const viewer = await setup(t);
   assert.equal((await viewer.post({ prompt: 'No execution' })).status, 503);
-  assert.equal((await (await fetch(viewer.origin + '/api/requests')).json()).enabled, false);
+  assert.deepEqual((await (await fetch(viewer.origin + '/api/requests')).json()).requests, []);
 });
 test('submission adapter conflicts remain explicit', async t => {
   const busy = await setup(t, { enabled: () => true, busy: () => true,

@@ -1,17 +1,15 @@
 import { readFile } from "node:fs/promises";
-import { pathToFileURL } from "node:url";
 import type { PiExtension } from "./pi-api.ts";
 import { Type } from "typebox";
 import { workerRequest } from "../backend/pi-worker-protocol.ts";
 import { ToolOnlyRounds, toolOnlyRoundInterval } from "../backend/tool-only-rounds.ts";
 import type { AgentConfiguration, AgentDefinition } from "../backend/agent-config.ts";
-import type { createWorkflowExtension } from "./workflow.ts";
+import { createWorkflowExtension } from "./workflow.ts";
 import { managedEntryType, type ManagedSession } from "../pi-session-marker.ts";
 
 export interface HostWorkerOptions {
   socket: string;
   agent: AgentDefinition;
-  workflowPath: string;
   guidance: AgentConfiguration["guidance"];
   provenance: ManagedSession;
 }
@@ -22,7 +20,6 @@ export default async function hostPi(pi: PiExtension) {
   if (!path) return; // A normal interactive resume never reconnects workflow tools.
   const options: HostWorkerOptions = JSON.parse(await readFile(path, "utf8"));
   const { agent, guidance, socket } = options;
-  const workflow: { createWorkflowExtension: typeof createWorkflowExtension } = await import(pathToFileURL(options.workflowPath).href);
   let terminal = false, failed = false, running = false;
   const rounds = new ToolOnlyRounds();
   const loopNotice = () => {
@@ -30,7 +27,7 @@ export default async function hostPi(pi: PiExtension) {
     return { customType: "refainery-tool-loop-check", content: guidance.toolOnlyLoopPrompt, display: true as const,
       details: { source: "harness-event", rounds: toolOnlyRoundInterval } };
   };
-  workflow.createWorkflowExtension(Type, agent.availableTools, async (callId, name, args) => {
+  createWorkflowExtension(Type, agent.availableTools, async (callId, name, args) => {
     const result = await workerRequest(socket, { type: "tool", callId, name, args });
     if (name === "spawn_agent" || name === "update_goal") terminal = true;
     return result;
@@ -79,10 +76,8 @@ export default async function hostPi(pi: PiExtension) {
   });
   pi.on("session_before_compact", () => terminal || failed ? { cancel: true } : undefined);
   pi.on("cache_warming_decision", () => ({ action: "stop" }));
-  pi.on("turn_end", async (event, ctx) => {
+  pi.on("turn_end", (event, ctx) => {
     if (event.message.role === "assistant") rounds.observe(event.message);
-    try { await workerRequest(socket, { type: "checkpoint" }); }
-    catch { failed = true; ctx.abort(); return; }
     if (rounds.due && !terminal && !failed && !ctx.signal?.aborted) {
       pi.sendMessage(loopNotice(), { deliverAs: "steer" });
     }
