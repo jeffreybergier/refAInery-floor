@@ -44,13 +44,14 @@ reaction still asks for a structured submission after plain prose.
   the default is Pi's startup model. Sign in or configure endpoints in Pi as you
   normally do; the native server needs no separate activation or credential hand-off.
 - Native `bash`, `read`, `write`, and `edit` use the host directly. Where an
-  existing agent grants a named tool such as `pw` or `pim` from `tools.json`, the
+  existing agent grants a named tool such as `pw` from `tools.json`, the
   server reuses the machine's `~/.config/refainery/host-tools.json` mapping from
   tool name to absolute executable. Use `REFAINERY_HOST_TOOL_ALLOWLIST` to
   override it. Pi invokes the mapped executable directly as the desktop user,
   with argv, not through Podman, a bridge daemon, or an agent-supplied shell.
-  Keep `pim` mapped to the existing read-only wrapper for that grant. A missing
-  mapping or non-executable path stops that worker before inference.
+  A missing mapping or non-executable path stops that worker before inference.
+  PIM lookups use the service user's Pi profile skill and ordinary host CLIs,
+  not a separate executable mapping.
 - The defaults are the sibling config, storage, and workspace directories.
   Override with `REFAINERY_CONFIG_DIR`, `REFAINERY_STORAGE_DIR`, and
   `REFAINERY_WORKSPACE_DIR`. The SQLite cache lives in the XDG cache directory

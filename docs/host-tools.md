@@ -57,37 +57,10 @@ that socket. A missing bridge or unapproved name returns a tool error; there's
 no fallback. Tool results are saved like other agent tool results. Don't return
 credentials or private output you wouldn't want stored with a run.
 
-## Personal information (PIM) on refAInery
-
-`pim` uses this same socket. The wrapper runs the installed `himalaya`,
-`cardamum`, `calendula`, and Pi `pim.py` helper as the host user. It fixes the CLI
-config paths (`~/.config/<cli>/config.toml`), selects the local `pimdir` backend,
-and pins the helper's store to `~/.local/state/neverest`. The existing host
-configs point at the same store. `pim-sync.timer` continues to manage iCloud
-sync. No PIM database, object files, credentials, or systemd sockets are mounted
-into the container.
-
-On a host that already has this PIM setup, install the wrapper from the app
-checkout into a host-only directory:
-
-```sh
-install -Dm755 scripts/pim-host.py "$HOME/.local/bin/refainery-pim"
-```
-
-Add `"pim": "/home/me/.local/bin/refainery-pim"` to the host allowlist above,
-keeping any existing entries and adjusting the absolute path if needed. The
-bridge reads the allowlist per call. The config checkout grants `pim` and
-`skills/pim.md` only to `assistant`. The skill documents the commands and
-flags. A web coordinator already authorized for production must be restarted
-to load the updated config; wait until active jobs can be interrupted. No image
-rebuild or new mount is required when the bridge socket is already mounted.
-
-For a smoke check, call `pim` with `{"args":["status"]}` from `assistant`.
-The wrapper permits read operations including search, lookup, lists and agenda.
-It rejects raw CLI passthrough, config/backend overrides, file paths as command
-options, and state changes (including marking mail read or starting sync).
-Removing `pim` from the host allowlist revokes future calls. Read-only still
-means private content can reach the model, transcripts and Git checkpoints.
+Personal information lookups now use the `pim` skill in the native Pi profile,
+not the Compose bridge. Remove the old `pim` allowlist entry and the installed
+`refainery-pim` wrapper if present. Do not remove the Pi profile's `pim` skill
+or its helper script.
 
 ## Trust boundary
 
