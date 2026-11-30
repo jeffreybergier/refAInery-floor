@@ -21,8 +21,9 @@
 - The native service and its Pi subprocesses run as the desktop user, without
   sandboxing. Use the user's normal Pi model/auth configuration and default
   session storage. Agent tool/skill grants select model capabilities, not OS
-  permissions. Do not inherit unreviewed ambient extensions, MCP servers or
-  skills for unattended jobs. Do not add `bash` to restricted agents implicitly.
+  permissions. Native jobs load the service user's Pi skills and extensions;
+  review that profile for unattended use. Do not approve trust-gated workspace
+  resources or enable MCP. Do not add `bash` to restricted agents implicitly.
 - Default host HTTP to `127.0.0.1`. A network bind makes the same unauthenticated
   API available on IPv4. Native production accepts submissions at startup;
   do not add a separate write mode or client-location rules. Keep the control

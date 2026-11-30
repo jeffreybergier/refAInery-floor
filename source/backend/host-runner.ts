@@ -8,7 +8,7 @@ import { now, identity, type Store } from "./storage.ts";
 import { parseSession, readSessionBytes, type SessionPublication } from "./sessions.ts";
 import { PiRpc } from "./pi-rpc.ts";
 import { listenForWorker } from "./pi-worker-protocol.ts";
-import { isolatedResources, type HostPi } from "./host-models.ts";
+import { hostResourceFlags, type HostPi } from "./host-models.ts";
 import { modelBinding } from "./providers.ts";
 import { hasMessage, lifecycleTools } from "./lifecycle-tools.ts";
 import type { AgentDefinition } from "./agent-config.ts";
@@ -91,7 +91,7 @@ export class HostAdapter {
         }
         throw new Error("Unknown worker request");
       });
-      rpc = new PiRpc(this.pi.executable, [...isolatedResources,
+      rpc = new PiRpc(this.pi.executable, [...hostResourceFlags,
         "--provider", model.provider, "--model", model.modelId, "--session-id", sessionId,
         "--name", `refAInery · ${agent.name} · ${this.workflow.state.requestId} · ${name}`,
         ...(agent.instructions.trim() ? ["--append-system-prompt", instructions] : []),

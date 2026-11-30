@@ -13,12 +13,16 @@ dispatching or settling. A plain answer is not a receipt.
 Pi owns model transport, auth, tools, compaction, and local history. The host
 runner uses the same Pi settings, model catalog, credentials, and session root as
 your terminal did **if** both see the same home, Pi config environment, and
-provider inputs. The service deliberately suppresses discovered extensions,
-MCP, skills, and prompt templates; a provider available only through a desktop
-extension won't appear for unattended jobs. Agent instructions append to Pi's
-normal prompt, including normal context files. The workflow exposes exactly the
-listed tools and serves frozen `allowedSkills` through `skill_list`/`skill_read`.
-Configured injections still execute once at their designated lifecycle phase;
+provider inputs. Native jobs also load the user's Pi skills and extensions.
+MCP and prompt templates stay disabled, and trust-gated workspace resources are
+not approved. Agent instructions append to Pi's normal prompt, including normal
+context files. The worker's initial active tool list is `availableTools`; Pi
+extensions run as trusted code and can change the loadout or provider requests.
+Pi shows native skills in the prompt when the worker has `read` or `bash`. These
+skills come from the live profile, not the run snapshot. The workflow separately
+serves frozen `allowedSkills` through `skill_list`/`skill_read`, including for
+agents without shell or file tools. Configured injections still execute once at
+their designated lifecycle phase;
 the host records their content and first-reply seed as visibly labeled workflow
 context, not as a fabricated model response. The configured final-answer
 reaction still asks for a structured submission after plain prose.
@@ -83,8 +87,10 @@ that snapshot, never the live file. Native HTML export is not used: older HTML
 continues through its original pinned renderer, not through a looser policy.
 
 Host execution grants every shell-capable agent the access of the user account.
-Tool and skill selections are not containment. Keep unattended prompts and
-inputs appropriately scoped. Data returned by tools can appear in the live Pi
+Tool and skill selections are not containment. Review the service user's Pi
+extensions before running unattended jobs: they execute with that account's
+permissions even if their tools are not in the initial loadout. Keep unattended
+prompts and inputs appropriately scoped. Data returned by tools can appear in the live Pi
 history, local storage Git history and the provider conversation. Nothing pushes
 by default. The web API does not take Pi credential values. Losing the
 coordinator never causes interrupted tool or request replay.

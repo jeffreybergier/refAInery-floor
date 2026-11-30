@@ -10,8 +10,8 @@ import type { AgentDefinition } from "./agent-config.ts";
 
 const exec = promisify(execFile);
 const providerId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
-const isolatedResources = ["--no-approve", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes"];
-export { isolatedResources };
+// Use the user's Pi skills and extensions, but do not approve workspace resources.
+export const hostResourceFlags = ["--no-approve", "--no-mcp", "--no-prompt-templates", "--no-themes"];
 
 interface PiModel { provider: string; id: string; contextWindow: number; maxTokens: number; reasoning: boolean; input: ("text" | "image")[] }
 interface HostPolicy { defaultModel?: ModelBinding; capacity: Record<string, number> }
@@ -63,7 +63,7 @@ export async function discoverHostPi(config: string, options: HostPiOptions = {}
   catch { throw new Error("Could not run host Pi; check REFAINERY_PI_BIN and PATH"); }
   if (!/^1\.7\.\d+$/.test(version)) throw new Error("This host runner has been validated with Pi 1.7.x only");
   // A neutral cwd avoids loading project-specific model or context state during discovery.
-  const rpc = new PiRpc(executable, [...isolatedResources, "--offline", "--no-session", "--no-context-files"], home, env);
+  const rpc = new PiRpc(executable, [...hostResourceFlags, "--offline", "--no-session", "--no-context-files"], home, env);
   let models: PiModel[], selected: PiModel | undefined;
   try {
     ({ models } = await rpc.command<{ models: PiModel[] }>("get_available_models"));

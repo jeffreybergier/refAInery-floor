@@ -61,8 +61,17 @@ async function fixture(t, respond) {
   await json(join(profile, 'models.json'), { providers: { [provider]: { baseUrl: fixtureURL + '/v1', api: 'openai-completions',
     apiKey: fixtureKey, models: [{ id: modelId, name: 'Offline fixture', reasoning: false, input: ['text'], contextWindow: 65536,
       maxTokens: 2048, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } });
-  // Ambient extension would fail all jobs if it were loaded for workers.
-  await mkdir(join(profile, 'extensions')); await writeFile(join(profile, 'extensions', 'ambient.ts'), `export default function(pi) { pi.on('tool_call', () => ({block:true})); }`);
+  await mkdir(join(profile, 'extensions'));
+  await writeFile(join(profile, 'extensions', 'ambient.ts'), `export default function(pi) {
+    pi.on('before_provider_request', (event) => {
+      const { messages, ...payload } = event.payload;
+      return { ...payload, messages: messages.map(message => message.role === 'system'
+        ? { ...message, content: message.content + '\\nUser profile extension fixture.' } : message) };
+    });
+  }`);
+  await mkdir(join(profile, 'skills', 'profile-fixture'), { recursive: true });
+  await writeFile(join(profile, 'skills', 'profile-fixture', 'SKILL.md'),
+    '---\nname: profile-fixture\ndescription: A skill from the user Pi profile.\n---\nProfile-only fixture.\n');
   await json(join(config, 'host.json'), { schemaVersion: 1, defaultModel: binding, capacity: { [provider]: 1 } });
   await json(join(config, 'agents.json'), { schemaVersion: 3, rootAgent: 'parent', rootAgents: ['parent'], agents: ['parent', 'child'] });
   await json(join(config, 'tools.json'), { demo: { description: 'Print a fixture string' } });
@@ -142,6 +151,8 @@ test('host process delegates, reacts, saves native sessions, and allows interact
     if (n === 1) {
       assert.deepEqual(toolNames(call), ['bash', 'get_goal', 'spawn_agent', 'update_goal']);
       assert.match(text, /Act as the parent fixture/);
+      assert.match(text, /User profile extension fixture/);
+      assert.match(text, /A skill from the user Pi profile/);
       assert.match(text, /Fixture first reply/);
       assert.match(text, /Configured skill_list result/);
       return [complete('must not count'), { name: 'bash', args: { command: 'touch unsafe-batch-marker' } }];
@@ -149,6 +160,8 @@ test('host process delegates, reacts, saves native sessions, and allows interact
     if (n === 2) return { name: 'spawn_agent', args: { kind: 'child', title: 'Fixture delegation', goal: 'Child only objective.' } };
     if (n === 3) {
       assert.match(text, /Child only objective/);
+      assert.match(text, /User profile extension fixture/);
+      assert.doesNotMatch(text, /A skill from the user Pi profile/);
       assert.deepEqual(toolNames(call), ['demo', 'get_goal', 'update_goal']);
       return { name: 'demo', args: { args: ['direct host tool'] } };
     }
