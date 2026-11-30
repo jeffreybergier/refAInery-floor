@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en" data-bs-theme="dark">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <title>Session history · refAInery</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="/assets/bootstrap.min.css">
+    <link rel="stylesheet" href="/assets/refainery.css">
+    <link rel="stylesheet" href="/assets/sessions.css">
+    <script src="/assets/session-ui.js" defer></script>
+    <script src="/assets/session-detail.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to Content</a>
+    <header class="site-header">
+      <div class="navbar container-xl py-3">
+        <a class="navbar-brand d-flex align-items-center gap-3" href="/" aria-label="refAInery Home">
+          <span class="brand-mark" aria-hidden="true">r/</span><span class="wordmark">ref<span>AI</span>nery</span>
+        </a>
+      </div>
+    </header>
+    <main id="main" class="container-xl session-detail py-4">
+      <a class="d-inline-block mb-3" href="/">← All sessions</a>
+      <div class="d-flex flex-wrap align-items-start justify-content-between gap-3 mb-3">
+        <h1 id="session-title" class="display-6 fw-semibold mb-0">Session history</h1>
+        <button id="detail-refresh" class="btn btn-outline-secondary" type="button">Refresh</button>
+      </div>
+      <div id="session-header" class="mb-3"></div>
+      <div id="branch-control" class="mb-3" hidden>
+        <label class="form-label" for="branch-tip">Branch</label>
+        <select id="branch-tip" class="form-select"></select>
+      </div>
+      <p id="session-status" class="text-body-secondary" role="status">Loading session…</p>
+      <div id="session-entries"></div>
+      <button id="session-more" class="btn btn-outline-secondary" type="button" hidden>Load more entries</button>
+      <noscript><p>Enable JavaScript to browse Pi sessions.</p></noscript>
+    </main>
+  </body>
+</html>

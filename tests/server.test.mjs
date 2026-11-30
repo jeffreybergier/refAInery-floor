@@ -16,7 +16,7 @@ after(() => new Promise((resolve, reject) => {
   server.closeAllConnections();
 }));
 
-test("the only page contains Pi sessions and goal intake", async () => {
+test("the home page contains the Pi session list and goal intake", async () => {
   const response = await fetch(origin);
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type"), /text\/html/);
@@ -27,7 +27,7 @@ test("the only page contains Pi sessions and goal intake", async () => {
   assert.match(page, /<label for="goal-prompt"/);
   assert.match(page, /id="open-goal"[^>]+>Submit Goal/);
   assert.match(page, /id="sessions"/);
-  assert.doesNotMatch(page, /id="request-list"|href="\/goals"|href="\/jobs\//);
+  assert.doesNotMatch(page, /id="session-entries"|id="request-list"|href="\/goals"|href="\/jobs\//);
   assert.match(page, /Skip to Content/);
   assert.doesNotMatch(page, /(?:src|href)="https?:\/\//);
   for (const [, asset] of page.matchAll(/(?:src|href)="(\/assets\/[^"#]+)"/g)) {
@@ -35,11 +35,29 @@ test("the only page contains Pi sessions and goal intake", async () => {
   }
 });
 
+test("serves a standalone detail page for session keys", async () => {
+  const url = `${origin}/sessions/${"a".repeat(64)}`;
+  const response = await fetch(url);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type"), /text\/html/);
+  assert.match(response.headers.get("content-security-policy"), /frame-ancestors 'none'/);
+  const page = await response.text();
+  assert.match(page, /id="session-entries"/);
+  assert.match(page, /href="\/">← All sessions/);
+  assert.doesNotMatch(page, /id="sessions"|id="open-goal"/);
+  const head = await fetch(url, { method: "HEAD" });
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), "");
+  assert.equal((await fetch(`${origin}/sessions/not-a-key`)).status, 404);
+});
+
 test("serves the session browser assets with correct types", async () => {
   for (const [path, type, content] of [
     ["bootstrap.min.css", /text\/css/, /Bootstrap/],
     ["refainery.css", /text\/css/, /--furnace/],
     ["sessions.js", /text\/javascript/, /api\/pi-sessions/],
+    ["session-detail.js", /text\/javascript/, /api\/pi-sessions/],
+    ["session-ui.js", /text\/javascript/, /sessionURL/],
     ["submit-goal.js", /text\/javascript/, /api\/requests/],
   ]) {
     const response = await fetch(`${origin}/assets/${path}?v=1`);

@@ -69,7 +69,7 @@
         const session = sessions.find(session => session.managed?.requestId === item.id && session.managed.agentId === 'agent-001');
         if (session) {
           const link = element('a', 'Open session');
-          link.href = `#${session.key}`;
+          link.href = sessionURL(session.key);
           text.append(link);
         }
         const cancel = element('button', 'Cancel', 'btn btn-sm btn-outline-danger');
@@ -110,7 +110,7 @@
         const session = list.find(item => item.managed?.requestId === requestId && item.managed.agentId === 'agent-001');
         if (session) {
           const link = element('a', 'Open session');
-          link.href = `#${session.key}`;
+          link.href = sessionURL(session.key);
           notice.replaceChildren(`Goal ${goal.status}. `, link);
           return;
         }

@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="/assets/bootstrap.min.css">
     <link rel="stylesheet" href="/assets/refainery.css">
     <link rel="stylesheet" href="/assets/sessions.css">
+    <script src="/assets/session-ui.js" defer></script>
     <script src="/assets/sessions.js" defer></script>
     <script src="/assets/submit-goal.js" defer></script>
   </head>
@@ -23,37 +24,24 @@
       </div>
     </header>
     <main id="main" class="container-xl py-4">
-      <h1 class="h3">Pi sessions</h1>
+      <h1 class="display-6 fw-semibold">Pi sessions</h1>
+      <p class="text-body-secondary mb-4">Browse saved Pi conversations. Managed sessions were created by refAInery.</p>
       <p id="goal-notice" role="status" class="text-body-secondary" hidden></p>
       <section id="active-goals" class="mb-3" aria-labelledby="active-goals-title" hidden>
         <h2 id="active-goals-title" class="h5">Active Goals</h2>
         <p id="active-goals-status" class="small text-body-secondary mb-1" role="status"></p>
         <ul id="active-goals-list" class="list-group"></ul>
       </section>
-      <p class="text-body-secondary">Read-only history from Pi. Managed sessions were created by refAInery.</p>
-      <div class="row g-4">
-        <section class="col-lg-4" aria-label="Session list">
+      <section aria-label="Session list">
+        <div class="session-toolbar border rounded-3 p-3 mb-3">
           <label class="visually-hidden" for="session-search">Filter by title or working directory</label>
-          <input id="session-search" class="form-control mb-2" type="search" placeholder="Filter by title or directory">
-          <div class="d-flex gap-2 align-items-center justify-content-between mb-2">
-            <label class="form-check"><input id="managed-only" class="form-check-input" type="checkbox"> Managed only</label>
-            <button id="session-refresh" class="btn btn-outline-secondary btn-sm" type="button">Refresh</button>
-          </div>
-          <p id="list-status" class="text-body-secondary small mb-2" role="status">Loading sessions…</p>
-          <div id="sessions" class="list-group"></div>
-        </section>
-        <section class="col-lg-8 session-detail" aria-labelledby="session-title">
-          <h2 id="session-title" class="h4">Session history</h2>
-          <p id="session-status" class="text-body-secondary" role="status">Select a session to read its history.</p>
-          <div id="branch-control" class="mb-3" hidden>
-            <label class="form-label" for="branch-tip">Branch</label>
-            <select id="branch-tip" class="form-select"></select>
-          </div>
-          <div id="session-header" class="mb-3"></div>
-          <div id="session-entries"></div>
-          <button id="session-more" class="btn btn-outline-secondary" type="button" hidden>Load more entries</button>
-        </section>
-      </div>
+          <input id="session-search" class="form-control" type="search" placeholder="Filter by title or directory">
+          <label class="form-check mb-0"><input id="managed-only" class="form-check-input" type="checkbox"> Managed only</label>
+          <button id="session-refresh" class="btn btn-outline-secondary" type="button">Refresh</button>
+        </div>
+        <p id="list-status" class="text-body-secondary small mb-2" role="status">Loading sessions…</p>
+        <div id="sessions" class="session-list"></div>
+      </section>
     </main>
     <dialog id="goal-dialog" class="bg-body text-body border rounded p-4" aria-labelledby="goal-title">
       <form id="goal-form">

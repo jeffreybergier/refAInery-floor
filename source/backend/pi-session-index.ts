@@ -46,10 +46,8 @@ function headerEntry(value: Entry | null | undefined): (Entry & { id: string; cw
   }
 }
 
-function summarize(content: string, key: string, modified: number): Summary | null {
-  const lines = records(content);
-  const header = headerEntry(lines.next().value?.entry);
-  if (!header) return null;
+function summarize(header: NonNullable<ReturnType<typeof headerEntry>>, lines: Iterable<{ entry: Entry | null }>,
+  key: string, modified: number): Summary {
   let name = "", preview = "", managed: ManagedSession | null = null;
   for (const { entry } of lines) {
     if (entry?.type === "session_info") name = typeof entry.name === "string" ? entry.name.trim() : "";
@@ -136,8 +134,12 @@ export class PiSessionIndex {
         if (found.content === null) {
           if (old) current.set(key, old);
         } else {
-          const summary = summarize(found.content, key, found.modified);
-          if (summary) current.set(key, { path, fingerprint: found.current, summary: JSON.stringify(summary) });
+          const lines = records(found.content);
+          const header = headerEntry(lines.next().value?.entry);
+          if (header) {
+            const summary = summarize(header, lines, key, found.modified);
+            current.set(key, { path, fingerprint: found.current, summary: JSON.stringify(summary) });
+          }
         }
       }
     }
@@ -192,7 +194,8 @@ export class PiSessionIndex {
       branch.reverse();
     }
     const page = branch.slice(offset, offset + 50);
-    return { header, unreadable, tip: tips.length ? selected?.line ?? null : null, latest: tips.length ? latest?.line ?? null : null,
+    return { summary: summarize(header, entries, key, found.modified), header, unreadable,
+      tip: tips.length ? selected?.line ?? null : null, latest: tips.length ? latest?.line ?? null : null,
       tips: tips.map(({ line, entry }) => ({ line, id: entry.id, timestamp: entry.timestamp })),
       entries: page, nextOffset: offset + page.length < branch.length ? offset + page.length : null };
   }

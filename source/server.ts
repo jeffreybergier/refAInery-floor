@@ -14,7 +14,9 @@ import { PiSessionError, PiSessionIndex } from "./backend/pi-session-index.ts";
 const assets = new Map([
   ["/", ["./public/sessions.html", "text/html; charset=utf-8"]],
   ["/assets/submit-goal.js", ["./public/submit-goal.js", "text/javascript; charset=utf-8"]],
+  ["/assets/session-ui.js", ["./public/session-ui.js", "text/javascript; charset=utf-8"]],
   ["/assets/sessions.js", ["./public/sessions.js", "text/javascript; charset=utf-8"]],
+  ["/assets/session-detail.js", ["./public/session-detail.js", "text/javascript; charset=utf-8"]],
   ["/assets/sessions.css", ["./public/sessions.css", "text/css; charset=utf-8"]],
   ["/assets/refainery.css", ["./public/refainery.css", "text/css; charset=utf-8"]],
   ["/assets/bootstrap.min.css", ["../node_modules/bootstrap/dist/css/bootstrap.min.css", "text/css; charset=utf-8"]],
@@ -149,7 +151,8 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
       catch { sendJSON(503, { error: "Agent configuration is unavailable or invalid. Submission is unavailable." }); }
       return;
     }
-    const asset = assets.get(pathname);
+    const asset = /^\/sessions\/[a-f0-9]{64}$/.test(pathname)
+      ? ["./public/session-detail.html", "text/html; charset=utf-8"] : assets.get(pathname);
     if (!asset) {
       response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
       response.end(request.method === "HEAD" ? undefined : "Not found\n"); return;

@@ -114,8 +114,11 @@ test('the same page and session data are available on both binds regardless of c
   assert.equal(response.headers.get('cache-control'), 'no-store');
   assert.equal(response.headers.get('cross-origin-resource-policy'), 'same-origin');
   const { sessions } = await response.json();
-  const url = `/api/pi-sessions/${byId(sessions, 'managed').key}`;
-  assert.equal(await status(local.port, url, {}), 200);
+  const managed = byId(sessions, 'managed');
+  const url = `/api/pi-sessions/${managed.key}`;
+  const detail = await fetch(local.origin + url);
+  assert.equal(detail.status, 200);
+  assert.deepEqual((await detail.json()).summary, managed);
   assert.equal(await status(local.port, url + '?offset=1&offset=2', {}), 400);
   for (const headers of [{ host: 'rebind.invalid' }, { origin: 'https://unrelated.invalid' },
     { 'sec-fetch-site': 'same-site' }]) {

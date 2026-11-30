@@ -7,11 +7,18 @@ test('HTML pins local assets by content hash; only matching versions get immutab
   const server = createAppServer(); server.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const response = await fetch(origin);
-  assert.equal(response.headers.get('cache-control'), 'no-store');
-  const html = await response.text();
-  const paths = [...html.matchAll(/(?:href|src)="(\/assets\/[^"?]+\?v=[a-f0-9]{64})"/g)].map(match => match[1]);
-  assert.equal(paths.length, 5);
+  const paths = new Set();
+  for (const route of ['/', `/sessions/${'a'.repeat(64)}`]) {
+    const response = await fetch(origin + route);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    const html = await response.text();
+    const pageAssets = [...html.matchAll(/(?:href|src)="(\/assets\/[^"?]+)([^"\s]*)"/g)];
+    assert.ok(pageAssets.length > 0);
+    for (const [ , path, version] of pageAssets) {
+      assert.match(version, /^\?v=[a-f0-9]{64}$/, `${route}: ${path}`);
+      paths.add(path + version);
+    }
+  }
   for (const path of paths) {
     const asset = await fetch(origin + path, { headers: { 'Accept-Encoding': 'gzip' } });
     assert.equal(asset.status, 200);

@@ -22,9 +22,10 @@ goals are not Pi sessions. Work claimed before an interruption is not replayed.
 
 The session browser reads `~/.pi/agent/sessions` without changing it. It honors
 `PI_CODING_AGENT_DIR` or `PI_CODING_AGENT_SESSION_DIR`; it does not discover
-per-project or one-off Pi session locations. The viewer shows saved branches
-and the native JSON for every entry. **Managed** marks sessions created by
-refAInery after this feature was added, not their current job status. Old
+per-project or one-off Pi session locations. The home page lists session titles,
+working directories, and last-modified times. Open a row for a bookmarkable
+session page with saved branches and the native JSON for every entry.
+**Managed** marks sessions created by refAInery, not their current job status. Old
 sessions are not rewritten or backfilled. Only list metadata is cached in
 `pi-sessions-v1.sqlite` under the refAInery cache directory; it can be deleted
 while the service is stopped. The legacy `../storage` Git repository is an
