@@ -30,9 +30,7 @@
         "get_goal",
         "agent_type_list",
         "update_goal",
-        "spawn_agent",
-        "skill_list",
-        "skill_read"
+        "spawn_agent"
       ],
       "properties": {
         "get_goal": {
@@ -45,12 +43,6 @@
           "$ref": "#/$defs/text"
         },
         "spawn_agent": {
-          "$ref": "#/$defs/text"
-        },
-        "skill_list": {
-          "$ref": "#/$defs/text"
-        },
-        "skill_read": {
           "$ref": "#/$defs/text"
         }
       }

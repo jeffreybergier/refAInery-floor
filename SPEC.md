@@ -29,9 +29,10 @@ capacity, the agent tree, and durable run publication. There is one runtime.
   `update_goal({status, report})` ends the caller's assignment with `complete`,
   `failed`, or `blocked`. Terminal tools must be alone in their batch. Neither
   prose nor an unacknowledged terminal tool action can settle a run.
-- Configured workflow tool/skill grants and lifecycle inputs are frozen per run.
-  User Pi profile resources load separately; tool and skill grants are not OS
-  isolation. Shell-capable agents run with the service user's permissions.
+- Configured tool grants and lifecycle inputs are frozen per run. Skills come
+  from the service user's Pi profile; refAInery does not supply skill tools or
+  host executable wrappers. Tool grants are not OS isolation. Shell-capable
+  agents run with the service user's permissions.
 
 ## Publication and inspection
 

@@ -10,10 +10,7 @@ availableTools:
   - write
   - edit
   - bash
-  - skill_list
-  - skill_read
 allowedAgents: []
-allowedSkills: []
 prompts:
   firstReply:
     text: ""

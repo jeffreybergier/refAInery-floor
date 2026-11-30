@@ -1,6 +1,6 @@
 # Config-defined agents and scoped goals
 
-Current inherited catalogs use config schema v3 and **tool protocol v14**.
+Current inherited catalogs use config schema v3 and **tool protocol v15**.
 Every instance owns one assigned goal. The user supplies the root goal; a parent
 supplies a child's goal through `spawn_agent`. Definitions such as orchestrator,
 implementer and tester are configuration, not runtime roles.

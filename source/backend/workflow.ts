@@ -5,6 +5,7 @@ import { readSession, validatePublication, type SessionPublication } from "./ses
 import { readRunMetadata } from "./run-metadata.ts";
 import { agentSessions, agentDocuments, type AgentCheckpoint } from "./agent-workflow.ts";
 import { validateAgentCheckpoint } from "./agent-validation.ts";
+import { toolCatalogVersion } from "./agent-config.ts";
 import type { Priority } from "./scheduler.ts";
 
 export type TranscriptState = { state: "not-due" | "saved"; path: string | null; error: null };
@@ -25,7 +26,8 @@ export async function loadRun(store: Store, id: string,
   if (!/^run-[a-zA-Z0-9-]+$/.test(id)) throw new Error("Invalid run directory");
   const prefix = `runs/${id}`;
   const configuration = JSON.parse(await safeRead(store.root, `${prefix}/config/frozen.json`));
-  if (configuration?.schemaVersion !== 3 || !/^1\.7\.\d+$/.test(configuration.piVersion ?? "")) throw new UnsupportedRunError();
+  if (configuration?.schemaVersion !== 3 || configuration.toolCatalogVersion !== toolCatalogVersion ||
+      !/^1\.7\.\d+$/.test(configuration.piVersion ?? "")) throw new UnsupportedRunError();
   const configurationHash = digest(JSON.stringify(configuration));
   const { entries, incomplete } = await readJournal(store, prefix);
   let state: AgentCheckpoint | undefined;

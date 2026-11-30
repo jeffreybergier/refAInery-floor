@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import type { PiExtension } from "./pi-api.ts";
@@ -6,7 +5,6 @@ import { Type } from "typebox";
 import { workerRequest } from "../backend/pi-worker-protocol.ts";
 import { ToolOnlyRounds, toolOnlyRoundInterval } from "../backend/tool-only-rounds.ts";
 import type { AgentConfiguration, AgentDefinition } from "../backend/agent-config.ts";
-import type { createSkillsExtension } from "./skills.ts";
 import type { createWorkflowExtension } from "./workflow.ts";
 import { managedEntryType, type ManagedSession } from "../pi-session-marker.ts";
 
@@ -14,51 +12,10 @@ export interface HostWorkerOptions {
   socket: string;
   agent: AgentDefinition;
   workflowPath: string;
-  skillsPath: string;
-  skills: AgentConfiguration["skills"];
   guidance: AgentConfiguration["guidance"];
-  tools: Record<string, { executable: string; description: string }>;
-  home: string;
   provenance: ManagedSession;
 }
 interface HostNotice { customType: string; content: string; display: true; details?: unknown }
-
-/** Direct, operator-mapped host executables, without a shell or separate daemon. */
-async function execTool(executable: string, args: string[], cwd: string, signal?: AbortSignal) {
-  signal?.throwIfAborted();
-  if (Buffer.byteLength(JSON.stringify(args)) > 128 * 1024 || args.some(arg => arg.includes("\0"))) throw new Error("Invalid host tool arguments");
-  const child = spawn(executable, args, { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true });
-  const cap = 64 * 1024;
-  let truncated = false;
-  const collect = (stream: NodeJS.ReadableStream) => {
-    let size = 0;
-    const chunks: Buffer[] = [];
-    stream.on("data", (chunk: Buffer) => {
-      if (chunk.length > cap - size) truncated = true;
-      const keep = chunk.subarray(0, cap - size);
-      size += keep.length; chunks.push(keep);
-    });
-    return () => Buffer.concat(chunks).toString("utf8");
-  };
-  const stdout = collect(child.stdout), stderr = collect(child.stderr);
-  let stopped = false;
-  const stop = () => {
-    stopped = true;
-    if (!child.pid) return;
-    try { process.kill(-child.pid, "SIGKILL"); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") child.kill("SIGKILL"); }
-  };
-  const timer = setTimeout(stop, 120_000);
-  signal?.addEventListener("abort", stop, { once: true });
-  try {
-    const code = await new Promise<number | null>((resolve, reject) => {
-      child.once("error", () => reject(new Error("Could not launch the approved host executable")));
-      child.once("close", resolve);
-    });
-    if (stopped) throw new Error("Host tool cancelled or timed out");
-    return { exitCode: code ?? -1, stdout: stdout(), stderr: stderr(), truncated };
-  } finally { clearTimeout(timer); signal?.removeEventListener("abort", stop); }
-}
 
 export default async function hostPi(pi: PiExtension) {
   const path = process.env.REFAINERY_WORKER_FILE;
@@ -66,7 +23,6 @@ export default async function hostPi(pi: PiExtension) {
   const options: HostWorkerOptions = JSON.parse(await readFile(path, "utf8"));
   const { agent, guidance, socket } = options;
   const workflow: { createWorkflowExtension: typeof createWorkflowExtension } = await import(pathToFileURL(options.workflowPath).href);
-  const skills: { createSkillsExtension: typeof createSkillsExtension } = await import(pathToFileURL(options.skillsPath).href);
   let terminal = false, failed = false, running = false;
   const rounds = new ToolOnlyRounds();
   const loopNotice = () => {
@@ -79,16 +35,6 @@ export default async function hostPi(pi: PiExtension) {
     if (name === "spawn_agent" || name === "update_goal") terminal = true;
     return result;
   }, agent.allowedAgents, guidance.toolDescriptions)(pi);
-  skills.createSkillsExtension(Type, options.skills, agent.allowedSkills, guidance.toolDescriptions)(pi);
-  for (const [name, tool] of Object.entries(options.tools)) {
-    pi.registerTool({ name, label: name, description: tool.description, executionMode: "sequential",
-      parameters: Type.Object({ args: Type.Array(Type.String()) }, { additionalProperties: false }),
-      async execute(_id, { args }, signal) {
-        const details = await execTool(tool.executable, args, options.home, signal);
-        return { content: [{ type: "text", text: JSON.stringify(details) }], details };
-      },
-    });
-  }
   let marked = false;
   pi.on("session_start", async (_event, ctx) => {
     const sessionId = ctx.sessionManager.getSessionId();

@@ -17,10 +17,10 @@ export const currentConfiguration = () => ({ schemaVersion: 3, id: identity('con
     schemaVersion: 3, id, name: id[0].toUpperCase() + id.slice(1),
     instructions: `Synthetic ${id} instructions. Do not execute tools or contact services; this is a saved UI fixture.`,
     availableTools: ['get_goal', 'update_goal', 'spawn_agent', 'read', 'write', 'edit', 'bash'],
-    allowedAgents: ['orchestrator', 'implementer', 'tester', 'specialist'], allowedSkills: [],
+    allowedAgents: ['orchestrator', 'implementer', 'tester', 'specialist'],
     prompts: emptyPrompts(), sources: [{ reference: `config:${id}`, sha256: 'a'.repeat(64) }],
-  })), skills: [], guidance: fixtureGuidance, extensions: [], runtime: { schemaVersion: 1, promptTimeoutMs: 0 },
-  piVersion: '1.7.0', toolCatalogVersion: 'refainery-tools-v14',
+  })), guidance: fixtureGuidance, extensions: [], runtime: { schemaVersion: 1, promptTimeoutMs: 0 },
+  piVersion: '1.7.0', toolCatalogVersion: 'refainery-tools-v15',
   models: [{ id: 'default', provider: 'fixture', modelId: 'offline-ui-fixture', contextWindow: 250000, reasoning: false, input: ['text'] }] });
 
 export function fixtureSession(store, flow, path, cwd = flow.workspace) {

@@ -1,13 +1,13 @@
 # Agent tree storage v3
 
-Current runs use workflow v3, tool protocol `refainery-tools-v14`, and a frozen
+Current runs use workflow v3, tool protocol `refainery-tools-v15`, and a frozen
 `piVersion` from the supported Pi RPC CLI. Intake uses request schema v2.
 
 ```text
 requests/<request-id>.json   # Immutable prompt, root, priority, source key
 queue/workflow.jsonl        # Durable intake and transitions
 runs/<run-id>/
-  config/frozen.json        # Definitions, lifecycle, skills, selected models
+  config/frozen.json        # Definitions, lifecycle, selected models
   config/extensions/*.ts    # Frozen workflow extension sources
   workflow.jsonl            # Hash-chained deltas and documents
   sessions/agent-001-001.jsonl

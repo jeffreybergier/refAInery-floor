@@ -75,7 +75,7 @@ test('child delivery is readable evidence, not operator speech; ordinary tools r
   assert.equal(item.title, 'Child report received · Harness event');
   assert(item.blocks.some(b => b.title.includes('agent-supplied evidence')));
   assert.equal(item.blocks.at(-1).kind, 'raw');
-  for (const name of ['bash', 'read', 'write', 'edit', 'skill_read', 'agent_type_list']) {
+  for (const name of ['bash', 'read', 'write', 'edit', 'agent_type_list']) {
     assert.equal(project({ role: 'assistant', content: [call(name, {})] }).summary.level, 3);
   }
   assert.equal(project({ role: 'user', content: 'Review child evidence before continuing.' }).summary.level, 2);

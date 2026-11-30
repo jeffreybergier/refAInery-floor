@@ -14,13 +14,13 @@ export async function writeCatalog(root) {
     schemaVersion: 3, id: 'orchestrator', name: 'Orchestrator', extends: 'builtin:agent',
     instructions: 'Offline orchestrator fixture.',
     availableTools: ['get_goal', 'update_goal', 'spawn_agent', 'agent_type_list',
-      'read', 'write', 'edit', 'bash', 'skill_list', 'skill_read'],
-    allowedAgents: ['worker'], allowedSkills: [],
+      'read', 'write', 'edit', 'bash'],
+    allowedAgents: ['worker'],
   }));
   await writeFile(join(root, 'agents', 'worker.yaml'), stringify({
     schemaVersion: 3, id: 'worker', name: 'Worker', extends: 'builtin:agent',
     instructions: 'Offline worker fixture.',
-    availableTools: ['get_goal', 'update_goal', 'read', 'write', 'edit', 'bash', 'skill_list', 'skill_read'],
-    allowedAgents: [], allowedSkills: [],
+    availableTools: ['get_goal', 'update_goal', 'read', 'write', 'edit', 'bash'],
+    allowedAgents: [],
   }));
 }

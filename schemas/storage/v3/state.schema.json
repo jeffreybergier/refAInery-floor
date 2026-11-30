@@ -83,7 +83,6 @@
         "rootAgent",
         "agents",
         "runtime",
-        "skills",
         "extensions",
         "piVersion",
         "toolCatalogVersion",
@@ -117,14 +116,8 @@
         "runtime": {
           "$ref": "#/$defs/runtime"
         },
-        "skills": {
-          "$ref": "#/$defs/skills"
-        },
         "guidance": {
           "$ref": "agent-guidance"
-        },
-        "hostTools": {
-          "$ref": "host-tools"
         },
         "extensions": {
           "type": "array",
@@ -140,7 +133,6 @@
               "name": {
                 "enum": [
                   "workflow",
-                  "skills",
                   "host-pi"
                 ]
               },
@@ -207,7 +199,7 @@
           }
         },
         "toolCatalogVersion": {
-          "const": "refainery-tools-v14"
+          "const": "refainery-tools-v15"
         },
         "piVersion": {
           "type": "string",
@@ -526,34 +518,6 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 2147483647
-        }
-      }
-    },
-    "skills": {
-      "description": "Complete frozen skill files.",
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "filename",
-          "title",
-          "description",
-          "content"
-        ],
-        "properties": {
-          "filename": {
-            "$ref": "#/$defs/text"
-          },
-          "title": {
-            "$ref": "#/$defs/text"
-          },
-          "description": {
-            "$ref": "#/$defs/text"
-          },
-          "content": {
-            "$ref": "#/$defs/text"
-          }
         }
       }
     },

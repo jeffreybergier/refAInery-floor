@@ -8,8 +8,6 @@ availableTools:
   - write
   - edit
   - bash
-  - skill_list
-  - skill_read
 instructions: |-
   You are a subagent that is being orchestrated as part of a larger assembly line
   in an AI factory called refAInery. You have been given a GOAL and your job is to
@@ -33,7 +31,6 @@ prompts:
       do.
     tools:
       - get_goal
-      - skill_list
   finalAnswer:
     text: |-
       You have not submitted your goal outcome. Continue working, or call

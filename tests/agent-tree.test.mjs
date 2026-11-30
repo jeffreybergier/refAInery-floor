@@ -28,7 +28,7 @@ async function setup(t) {
   for (const [id, allowedAgents] of [['coordinator', ['implementer', 'tester']], ['implementer', ['tester', 'implementer']], ['tester', []]]) {
     await yaml(join(config, `agents/${id}.yaml`), { schemaVersion: 3, id, name: id, extends: 'builtin:agent',
       instructions: `Specialized ${id} instructions.`, allowedAgents,
-      availableTools: ['get_goal', 'update_goal', 'read', 'write', 'edit', 'bash', 'skill_list', 'skill_read',
+      availableTools: ['get_goal', 'update_goal', 'read', 'write', 'edit', 'bash',
         ...(allowedAgents.length ? ['spawn_agent'] : [])],
     });
   }

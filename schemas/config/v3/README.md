@@ -30,15 +30,14 @@ instructions: |-
   {{ SUPER }}
 
   Check accessibility carefully.
-availableTools: ["{{ SUPER }}", update_goal, spawn_agent, read, skill_list, skill_read]
+availableTools: ["{{ SUPER }}", update_goal, spawn_agent, read]
 allowedAgents: [tester]
-allowedSkills: []
 prompts:
   firstReply:
     text: |-
       {{ SUPER }}
       I will also check accessibility.
-    tools: ["{{ SUPER }}", skill_list]
+    tools: ["{{ SUPER }}", agent_type_list]
 ```
 
 ## YAML authoring
@@ -80,7 +79,7 @@ Keep the pinned dependency reviewed and updated.
 - Omitted fields inherit; strings and arrays replace. Empty strings/arrays clear.
 - Each lifecycle object's `text` and `tools` compose independently.
 - `id` and `name` never inherit. Concrete agents need their own name.
-- Unknown parents, cycles, invalid fields, missing skills and invalid delegation
+- Unknown parents, cycles, invalid fields and invalid delegation
   fail boot before the server starts and fail intake before accepting a request.
 - `model` inherits as one binding. If absent throughout the chain it uses
   `providers.json`'s `defaultModel`. Prefer
@@ -93,12 +92,12 @@ field**. Whitespace inside the braces is optional. It is supported in:
 
 - `instructions` and lifecycle `text`: insert the parent's string in place.
   The author supplies separators/newlines; no whitespace is added automatically.
-- `availableTools`, `allowedAgents`, `allowedSkills`, and lifecycle `tools`:
+- `availableTools`, `allowedAgents`, and lifecycle `tools`:
   a standalone array element spreads the parent's array at that position.
 
 Permission lists deduplicate overlaps in first-occurrence order. Lifecycle tool
 lists preserve order and duplicates: repeating a tool means executing it again.
-A marker without a parent is an error. Partial tool/skill/agent names containing
+A marker without a parent is an error. Partial tool/agent names containing
 markers are not supported. A value without SUPER still replaces, not appends.
 
 This is field composition, not a second execution of the parent's lifecycle.
@@ -125,7 +124,6 @@ result.
 | `get_goal({childOffset?, childLimit?})` | Assigned objective/status, original request, destination, and a page of direct-child results |
 | `update_goal({status, report})` | Submit this assignment's outcome and exact report; terminate immediately |
 | `agent_type_list({})` | Array of `{id, name}` for the caller's frozen `allowedAgents` |
-| `skill_list({})` | Metadata for the caller's allowed skills |
 
 Child results are newest first, default page size 10, maximum 50. Reads never
 consume results. Bound instance/session identity determines goal ownership;
@@ -156,8 +154,8 @@ optional guidance/injections, not mandatory child-result delivery. Empty
 No reminder or acknowledgment inference follows successful submission.
 
 Both specialized templates grant `get_goal` and `update_goal` and have a
-submission reminder. The orchestrator injects `agent_type_list` at startup; the
-worker injects `skill_list`. Neither needs a getter in
+submission reminder. The orchestrator can inject `agent_type_list` at startup.
+Neither agent needs a getter in
 `spawnFinished`: the harness appends a labeled native custom message containing
 the child's identity, assigned goal, outcome and exact report even with empty
 text/tools. The result is evidence, not operator instructions or proof of success.
@@ -180,9 +178,9 @@ the lifecycle event. These exchanges do not count as model inference.
 Validation checks actual executable schemas: tools must exist and accept `{}`.
 There is no additional approval list, model-permission check or lifecycle allowlist.
 Injections never activate tools for subsequent model calls. Native Pi file/shell
-operations are not replaced or proxied. Host tools require `args` and cannot
-be injected. Old `web_search` and `web_fetch` grants in `availableTools` are
-ignored; use the `pw` host tool and `browser-use` skill instead.
+operations are not replaced or proxied. Use Pi profile skills, such as
+`browser-use` for a shell-capable agent. Skills and host executable wrappers
+are not configured in refAInery.
 Errors are recorded as error results;
 cancellation stops remaining work. No automatic retry/replay occurs after
 uncertain execution. There are no context-limit injections. Native compaction
@@ -190,7 +188,7 @@ summary calls count as inference, unlike configured tool injections.
 
 ## Goal authority
 
-Tool protocol v14 requires `update_goal({status, report})` to close the caller's
+Tool protocol v15 requires `update_goal({status, report})` to close the caller's
 assignment. Child `complete`, `failed`, and `blocked` outcomes return to the
 parent; root outcomes close the request. Tool grants come from configuration,
 not tree position. A non-submitting stop never fabricates completion.

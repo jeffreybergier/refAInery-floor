@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { safeRead } from "./storage.ts";
 
-const toolNames = ["get_goal", "agent_type_list", "update_goal", "spawn_agent", "skill_list", "skill_read"] as const;
+const toolNames = ["get_goal", "agent_type_list", "update_goal", "spawn_agent"] as const;
 const messageNames = ["terminalCallRequired", "goalSummaryRequired", "toolOnlyLoopPrompt", "childResultPrefix"] as const;
 
 type Text<K extends string> = Record<K, string>;

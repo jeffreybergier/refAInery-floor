@@ -1,6 +1,5 @@
-import { access, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
-import { constants } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { digest } from "./journal.ts";
@@ -65,24 +64,12 @@ export class HostAdapter {
     try {
       const expectedExtension = scope.extensions.find(e => e.name === "host-pi");
       if (!expectedExtension || (await sourceExtension("host-pi")).sha256 !== expectedExtension.sha256) throw new Error("Host Pi extension changed; restart the coordinator");
-      const tools: HostWorkerOptions["tools"] = Object.create(null);
-      const named = Object.entries(scope.hostTools ?? {}).filter(([key]) => agent.availableTools.includes(key));
-      if (named.length) {
-        const mapping: Record<string, unknown> = JSON.parse(await readFile(this.pi.toolAllowlist, "utf8"));
-        for (const [key, tool] of named) {
-          const executable = Object.hasOwn(mapping, key) && mapping[key];
-          if (typeof executable !== "string" || !isAbsolute(executable) || executable.includes("\0")) throw new Error(`No local executable declared for ${key}`);
-          await access(executable, constants.X_OK);
-          tools[key] = { executable, description: tool.description };
-        }
-      }
       const file = join(tmp, "worker.json"), instructions = join(tmp, "instructions.md");
-      const options: HostWorkerOptions = { socket, agent, tools, home: this.pi.env.HOME || homedir(),
+      const options: HostWorkerOptions = { socket, agent,
         provenance: { v: 1, sessionId, runId: this.workflow.state.runId,
           requestId: this.workflow.state.requestId, agentId: binding.instanceId },
         workflowPath: this.store.path(this.workflow.prefix, "config/extensions/workflow.ts"),
-        skillsPath: this.store.path(this.workflow.prefix, "config/extensions/skills.ts"),
-        skills: scope.skills.filter(skill => agent.allowedSkills.includes(skill.filename)), guidance: scope.guidance };
+        guidance: scope.guidance };
       await writeFile(file, JSON.stringify(options), { mode: 0o600 });
       await writeFile(instructions, agent.instructions, { mode: 0o600 });
       const expected = JSON.stringify([...agent.availableTools].sort());
@@ -119,7 +106,7 @@ export class HostAdapter {
       }
       await rpc.command("set_auto_retry", { enabled: false });
       worker = new HostConversation(this.store, this.workflow, this.workspace, state.sessionFile, sessionId, path,
-        agent, binding, rpc, server, tmp, slot);
+        binding, rpc, server, tmp, slot);
       this.workers.add(worker);
       return worker;
     } catch (error) {
@@ -152,17 +139,16 @@ export class HostConversation {
   private sessionFile: string;
   readonly sessionId: string;
   readonly path: string;
-  private agent: AgentDefinition;
   private binding: AgentSessionBinding;
   private rpc: PiRpc;
   private server: Awaited<ReturnType<typeof listenForWorker>>;
   private tmp: string;
   private slot: ExecutionSlot;
   constructor(store: Store, flow: AgentWorkflow, workspace: string, sessionFile: string,
-    sessionId: string, path: string, agent: AgentDefinition, binding: AgentSessionBinding,
+    sessionId: string, path: string, binding: AgentSessionBinding,
     rpc: PiRpc, server: Awaited<ReturnType<typeof listenForWorker>>, tmp: string, slot: ExecutionSlot) {
     this.store = store; this.flow = flow; this.workspace = workspace; this.sessionFile = sessionFile;
-    this.sessionId = sessionId; this.path = path; this.agent = agent; this.binding = binding;
+    this.sessionId = sessionId; this.path = path; this.binding = binding;
     this.rpc = rpc; this.server = server; this.tmp = tmp; this.slot = slot;
   }
   get lastMessage() { return this.last; }
@@ -178,7 +164,7 @@ export class HostConversation {
     const tools = lifecycleTools((id, name, args) => {
       this.assertActive();
       return this.binding.injectedAction(this.sessionId, id, name, args);
-    }, scope.skills, this.agent.allowedSkills);
+    });
     const text: string[] = [];
     if (phase.data !== undefined) text.push(scope.guidance.childResultPrefix + JSON.stringify(phase.data));
     const injected: { event: string; name: string; callId: string; result: unknown; isError: boolean }[] = [];

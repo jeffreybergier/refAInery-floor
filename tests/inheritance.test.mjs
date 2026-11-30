@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { writeGuidance } from './helpers/guidance.mjs';
 import { writeAgentRoleFixtures } from './helpers/agent-roles.mjs';
 import { stringify } from 'yaml';
@@ -34,13 +36,13 @@ test('single inheritance replaces strings/arrays and merges message members; fre
       spawnFinished: { text: 'Template child review' } } });
   definitions.child.extends = 'config:template';
   definitions.child.instructions = ''; definitions.child.availableTools = [];
-  definitions.child.prompts = { firstReply: { text: '' }, spawnFinished: { tools: ['skill_list'] } };
+  definitions.child.prompts = { firstReply: { text: '' }, spawnFinished: { tools: ['agent_type_list'] } };
   await save('child');
   const c = await loadAgentConfiguration(config), child = c.agents[1];
   assert.equal(child.instructions, ''); assert.deepEqual(child.availableTools, []);
   assert.deepEqual(child.prompts.firstReply, { text: '', tools: ['get_goal', 'get_goal'] });
   assert.equal(child.prompts.spawnFinished.text, 'Template child review');
-  assert.deepEqual(child.prompts.spawnFinished.tools, ['skill_list']);
+  assert.deepEqual(child.prompts.spawnFinished.tools, ['agent_type_list']);
   assert.deepEqual(child.sources.map(s => s.reference), ['builtin:agent', 'config:worker', 'config:template', 'config:child']);
   assert(child.sources.every(s => /^[a-f0-9]{64}$/.test(s.sha256)));
   definitions.child.prompts.firstReply.tools = []; await save('child');
@@ -51,18 +53,15 @@ test('single inheritance replaces strings/arrays and merges message members; fre
 
 test('SUPER composes resolved parent fields in place; permissions deduplicate but injections do not', async t => {
   const { config, definitions, save } = await setup(t);
-  await mkdir(join(config, 'skills'));
-  for (const file of ['one.md', 'two.md']) await writeFile(join(config, 'skills', file),
-    `---\nname: ${file}\ndescription: Test skill.\n---\nUse this skill.\n`);
   await save('base', { schemaVersion: 3, id: 'base', extends: 'builtin:agent',
     instructions: 'Base $& {{ CURRENT WORKING DIRECTORY }}',
-    availableTools: ['spawn_agent', 'read'], allowedAgents: ['child'], allowedSkills: ['one.md'],
+    availableTools: ['spawn_agent', 'read'], allowedAgents: ['child'],
     prompts: { firstReply: { text: 'Base reply', tools: ['get_goal', 'get_goal'] } } });
   await save('middle', { schemaVersion: 3, id: 'middle', extends: 'config:base',
     instructions: '{{SUPER}}\nMiddle',
     availableTools: ['agent_type_list', '{{ SUPER }}', 'read'],
-    allowedAgents: ['child', '{{ SUPER }}'], allowedSkills: ['{{ SUPER }}', 'two.md', 'one.md'],
-    prompts: { firstReply: { text: 'Before\n{{ SUPER }}\nAfter', tools: ['skill_list', '{{SUPER}}'] } } });
+    allowedAgents: ['child', '{{ SUPER }}'],
+    prompts: { firstReply: { text: 'Before\n{{ SUPER }}\nAfter', tools: ['agent_type_list', '{{SUPER}}'] } } });
   definitions.root = { schemaVersion: 3, id: 'root', name: 'Root', extends: 'config:middle',
     instructions: '{{ SUPER }}\nLeaf', availableTools: ['{{ SUPER }}', 'update_goal'],
     prompts: { firstReply: { tools: ['{{ SUPER }}', 'get_goal'] } } };
@@ -70,17 +69,16 @@ test('SUPER composes resolved parent fields in place; permissions deduplicate bu
   const resolved = (await loadAgentConfiguration(config)).agents[0];
   assert.equal(resolved.instructions, 'Base $& {{ CURRENT WORKING DIRECTORY }}\nMiddle\nLeaf');
   assert.equal(resolved.prompts.firstReply.text, 'Before\nBase reply\nAfter');
-  assert.deepEqual(resolved.prompts.firstReply.tools, ['skill_list', 'get_goal', 'get_goal', 'get_goal']);
+  assert.deepEqual(resolved.prompts.firstReply.tools, ['agent_type_list', 'get_goal', 'get_goal', 'get_goal']);
   assert.deepEqual(resolved.availableTools, ['agent_type_list', 'spawn_agent', 'read', 'update_goal']);
   assert.deepEqual(resolved.allowedAgents, ['child']);
-  assert.deepEqual(resolved.allowedSkills, ['one.md', 'two.md']);
   assert.deepEqual(resolved.sources.map(source => source.reference), ['builtin:agent', 'config:base', 'config:middle', 'config:root']);
   definitions.root.instructions = ''; definitions.root.availableTools = []; definitions.root.allowedAgents = [];
-  definitions.root.allowedSkills = []; definitions.root.prompts.firstReply = { text: 'Replacement', tools: [] };
+  definitions.root.prompts.firstReply = { text: 'Replacement', tools: [] };
   await save('root');
   const cleared = (await loadAgentConfiguration(config)).agents[0];
   assert.equal(cleared.instructions, ''); assert.deepEqual(cleared.availableTools, []);
-  assert.deepEqual(cleared.allowedSkills, []); assert.deepEqual(cleared.allowedAgents, []);
+  assert.deepEqual(cleared.allowedAgents, []);
   assert.deepEqual(cleared.prompts.firstReply, { text: 'Replacement', tools: [] });
 });
 
@@ -89,7 +87,6 @@ test('SUPER requires a parent and standalone array elements; invalid inherited t
   for (const patch of [
     { extends: undefined, instructions: '{{ SUPER }}' },
     { availableTools: ['prefix{{ SUPER }}'] },
-    { allowedSkills: ['{{ SUPER }}.md'] },
     { allowedAgents: ['{{ SUPER }}child'] },
     { prompts: { firstReply: { tools: ['{{ SUPER }}', 'unknown_tool'] } } },
   ]) {
@@ -120,4 +117,24 @@ test('invalid inheritance, identities, messages and tool schemas fail before int
   await json(outside, { schemaVersion: 3, id: 'template' });
   await symlink(outside, join(config, 'agents/template.yaml'));
   await assert.rejects(loadAgentConfiguration(config), /missing or unreadable/);
+});
+
+test('native startup rejects removed skill grants and tool names before launching Pi', async t => {
+  const { config, definitions, save } = await setup(t);
+  const env = { ...process.env, REFAINERY_CONFIG_DIR: config, REFAINERY_PI_BIN: '/invalid-fixture-pi' };
+  // tools.json no longer authorizes arbitrary executables.
+  await json(join(config, 'tools.json'), { pw: { description: 'Retired bridge' } });
+  for (const [patch, expected] of [
+    [{ allowedSkills: [] }, /allowedSkills/],
+    ...['pw', 'skill_list', 'skill_read'].map(tool => [{ availableTools: ['update_goal', tool] }, new RegExp(`undeclared tool ${tool}`)]),
+    [{ prompts: { firstReply: { tools: ['skill_list'] } } }, /no injectable tool named/],
+  ]) {
+    await save('child', { ...definitions.child, ...patch });
+    await assert.rejects(promisify(execFile)(process.execPath, ['source/main.ts'], { env, timeout: 15000 }), error => {
+      assert.equal(error.code, 1);
+      assert.match(error.stderr, expected);
+      assert.doesNotMatch(error.stdout, /listening/);
+      return true;
+    });
+  }
 });

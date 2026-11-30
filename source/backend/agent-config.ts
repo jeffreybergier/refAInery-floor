@@ -4,17 +4,14 @@ import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { safeRead } from "./storage.ts";
-import { loadSkills } from "./skills.ts";
 import { parseAgentYAML } from "./agent-yaml.ts";
 import { loadAgentGuidance, type AgentGuidance } from "./agent-guidance.ts";
 import { emptyPrompts, lifecycleNames, validateLifecycleTools, type LifecyclePrompts } from "./lifecycle-tools.ts";
 
 import type { ModelBinding } from "./models.ts";
-interface HostTool { description: string }
-
 interface AgentFields {
   id: string; name: string; instructions: string; model?: string | ModelBinding;
-  availableTools: string[]; allowedAgents: string[]; allowedSkills: string[];
+  availableTools: string[]; allowedAgents: string[];
 }
 export interface AgentDefinition extends AgentFields {
   schemaVersion: 3;
@@ -22,13 +19,12 @@ export interface AgentDefinition extends AgentFields {
   sources: { reference: string; sha256: string }[];
 }
 export const agentTools = ["get_goal", "update_goal", "spawn_agent", "agent_type_list",
-  "read", "write", "edit", "bash", "skill_list", "skill_read"];
+  "read", "write", "edit", "bash"];
+export const toolCatalogVersion = "refainery-tools-v15";
 export interface AgentConfiguration {
   schemaVersion: 3; rootAgent: string; rootAgents?: string[]; agents: AgentDefinition[];
   runtime: { schemaVersion: 1; promptTimeoutMs: number };
-  skills: Awaited<ReturnType<typeof loadSkills>>;
   guidance: AgentGuidance;
-  hostTools?: Record<string, HostTool>;
   toolCatalogVersion: string;
 }
 const requiredRootTools = ["get_goal", "update_goal"];
@@ -87,7 +83,7 @@ function inheritedResolver(root: string, validate: ReturnType<Ajv2020["compile"]
     }
     // Identity never inherits. Abstract parents may omit a display name.
     const base = value.extends ? await resolve(value.extends) : {
-      instructions: "", availableTools: [], allowedAgents: [], allowedSkills: [],
+      instructions: "", availableTools: [], allowedAgents: [],
       prompts: emptyPrompts(), sources: [],
     };
     const hasParent = !!value.extends;
@@ -103,7 +99,6 @@ function inheritedResolver(root: string, validate: ReturnType<Ajv2020["compile"]
       instructions: inheritText(value.instructions, base.instructions, hasParent),
       availableTools: inheritList(value.availableTools, base.availableTools, hasParent, true),
       allowedAgents: inheritList(value.allowedAgents, base.allowedAgents, hasParent, true),
-      allowedSkills: inheritList(value.allowedSkills, base.allowedSkills, hasParent, true),
       prompts, sources: [...base.sources, { reference, sha256: hash(text) }],
     };
     delete (result as any).extends;
@@ -128,28 +123,14 @@ async function load(root: string): Promise<AgentConfiguration> {
   if (!validateCatalog(manifest)) throw new Error(`Invalid agent catalog: ${ajv.errorsText(validateCatalog.errors)}`);
   const validateAgent = await compile("agent");
   const resolve = inheritedResolver(root, validateAgent);
-  const skills = await loadSkills(root);
   const guidance = await loadAgentGuidance(root);
-  let hostTools: Record<string, HostTool> | undefined;
-  const hasToolsFile = await lstat(join(root, "tools.json")).then(() => true, error => {
-    if (error.code !== "ENOENT") throw error;
-    return false;
-  });
-  if (hasToolsFile) {
-    const validate = await compile("host-tools");
-    const value = JSON.parse(await safeRead(root, "tools.json"));
-    if (!validate(value) || Object.keys(value).some(name => agentTools.includes(name))) {
-      throw new Error("Invalid tools.json: expected host tool descriptions with non-reserved names");
-    }
-    hostTools = value;
-  }
   const agents: AgentDefinition[] = [];
   const delegationErrors: string[] = [];
   for (const id of manifest.agents) {
     const agent = await resolve(`config:${id}`);
     if (!agent.name.trim()) throw new Error(`agents/${id}.yaml: concrete agent requires its own name`);
     validateLifecycleTools(agent.prompts, `agents/${id}.yaml`);
-    const unknown = agent.availableTools.find(tool => !agentTools.includes(tool) && !Object.hasOwn(hostTools ?? {}, tool));
+    const unknown = agent.availableTools.find(tool => !agentTools.includes(tool));
     if (unknown) throw new Error(`Invalid agent ${id}: undeclared tool ${unknown}`);
     const missing = agent.allowedAgents.filter(child => !manifest.agents.includes(child));
     if (missing.length) {
@@ -160,9 +141,6 @@ async function load(root: string): Promise<AgentConfiguration> {
       delegationErrors.push(`agents/${id}.yaml: spawn_agent requires at least one allowedAgents entry`);
     } else if (!canSpawn && agent.allowedAgents.length) {
       delegationErrors.push(`agents/${id}.yaml: allowedAgents requires spawn_agent in availableTools`);
-    }
-    if (agent.allowedSkills.some(file => !skills.some(skill => skill.filename === file))) {
-      throw new Error(`Agent ${id} allows missing skill`);
     }
     agents.push(agent);
   }
@@ -195,6 +173,5 @@ async function load(root: string): Promise<AgentConfiguration> {
     runtime = { ...value, promptTimeoutMs: value.promptTimeoutMs ?? 0 };
   }
   return { schemaVersion: 3, rootAgent: manifest.rootAgent,
-    ...(manifest.rootAgents ? { rootAgents: manifest.rootAgents } : {}), agents, runtime, skills, guidance,
-    ...(hostTools ? { hostTools } : {}), toolCatalogVersion: "refainery-tools-v14" };
+    ...(manifest.rootAgents ? { rootAgents: manifest.rootAgents } : {}), agents, runtime, guidance, toolCatalogVersion };
 }

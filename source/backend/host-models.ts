@@ -37,7 +37,7 @@ async function hostPolicy(config: string): Promise<HostPolicy> {
 }
 
 export interface HostPi {
-  executable: string; env: NodeJS.ProcessEnv; version: string; toolAllowlist: string;
+  executable: string; env: NodeJS.ProcessEnv; version: string;
   defaultModel: ModelBinding; capacity: Record<string, number>;
   resolve(agents: AgentDefinition[]): { agents: AgentDefinition[]; models: FrozenModel[] };
 }
@@ -49,8 +49,6 @@ export async function discoverHostPi(config: string): Promise<HostPi> {
   const managed = join(home, ".pi/agent/bin/pi");
   const executable = env.REFAINERY_PI_BIN ??
     (await access(managed, constants.X_OK).then(() => managed, () => "pi"));
-  const toolAllowlist = env.REFAINERY_HOST_TOOL_ALLOWLIST ??
-    join(env.XDG_CONFIG_HOME || join(home, ".config"), "refainery/host-tools.json");
   let version;
   try { version = (await exec(executable, ["--version"], { env, timeout: 10_000 })).stdout.trim(); }
   catch { throw new Error("Could not run host Pi; check REFAINERY_PI_BIN and PATH"); }
@@ -65,7 +63,7 @@ export async function discoverHostPi(config: string): Promise<HostPi> {
   const defaultModel = policy.defaultModel ?? (selected && { provider: selected.provider, model: selected.id });
   if (!defaultModel) throw new Error("No default model is configured in host Pi");
   const byKey = new Map(models.map(model => [bindingKey({ provider: model.provider, model: model.id }), model]));
-  return { executable, env, version, toolAllowlist, defaultModel,
+  return { executable, env, version, defaultModel,
     capacity: Object.fromEntries([...new Set(models.map(m => m.provider))].map(id =>
       [id, Object.hasOwn(policy.capacity, id) ? policy.capacity[id]! : 1])),
     resolve(agents) {

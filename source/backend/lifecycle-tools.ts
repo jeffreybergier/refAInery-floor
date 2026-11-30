@@ -1,7 +1,6 @@
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { Type } from "typebox";
 import { createWorkflowExtension, workflowToolNames } from "../extensions/workflow.ts";
-import { createSkillsExtension, type Skill } from "../extensions/skills.ts";
 import type { ToolRegistry } from "../extensions/pi-api.ts";
 
 export const lifecycleNames = ["firstReply", "finalAnswer", "spawnFinished"] as const;
@@ -13,10 +12,9 @@ export const emptyPrompts = (): LifecyclePrompts => ({
 });
 export const hasMessage = (message: LifecycleMessage) => !!message.text.trim() || message.tools.length > 0;
 
-/** Capture the same workflow/skill executors registered with Pi. Injections
- * take no arguments; native file, shell and host tools are model-only here. */
-export function lifecycleTools(host: Parameters<typeof createWorkflowExtension>[2],
-  skills: readonly Skill[] = [], allowedSkills: readonly string[] = []) {
+/** Capture the workflow executors registered with Pi. Only workflow tools that
+ * accept no arguments can be injected. */
+export function lifecycleTools(host: Parameters<typeof createWorkflowExtension>[2]) {
   const tools = new Map<string, { parameters: object;
     execute: (id: string, args: Record<string, never>, signal?: AbortSignal) => Promise<{
       content: unknown; details?: unknown; isError?: boolean;
@@ -24,7 +22,6 @@ export function lifecycleTools(host: Parameters<typeof createWorkflowExtension>[
   const capture: ToolRegistry = { registerTool: tool => tools.set(tool.name, { parameters: tool.parameters,
     execute: (id, args, signal) => tool.execute(id, args as Parameters<typeof tool.execute>[1], signal) }) };
   createWorkflowExtension(Type, workflowToolNames, host, [], {})(capture);
-  createSkillsExtension(Type, skills, allowedSkills, {})(capture);
   return tools;
 }
 

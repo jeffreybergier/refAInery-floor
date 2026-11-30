@@ -8,7 +8,7 @@ const fauxThinking = thinking => ({ type: 'thinking', thinking });
 const fauxAssistantMessage = (content, options = {}) => ({ role: 'assistant', provider: 'fixture',
   stopReason: 'toolUse', content: typeof content === 'string' ? [fauxText(content)] : content, ...options });
 const round = (extra = [], options = {}) => fauxAssistantMessage([
-  ...extra, { type: 'toolCall', name: 'get_goal' }, { type: 'toolCall', name: 'skill_list' },
+  ...extra, { type: 'toolCall', name: 'get_goal' }, { type: 'toolCall', name: 'agent_type_list' },
 ], options);
 
 test('counter counts rounds, ignores thinking/whitespace, and resets after prompting', () => {

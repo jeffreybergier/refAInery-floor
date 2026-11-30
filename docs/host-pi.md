@@ -18,12 +18,10 @@ workspace; a parent resumes its original session when a child returns.
   provider (omitted = 1, 0 = unlimited). Without a default, Pi's startup model
   is used. Agent model bindings override that default. No credentials or provider
   endpoints belong in this file. See [`examples/host.json`](../examples/host.json).
-- Agent definitions set the initial `availableTools` and can separately expose
-  frozen workflow skills through `skill_list`/`skill_read`. Named tools declared
-  in `tools.json` resolve through `~/.config/refainery/host-tools.json`, or
-  `REFAINERY_HOST_TOOL_ALLOWLIST`. For example: `{ "pw": "/home/me/.local/bin/pw" }`.
-  The worker calls approved executables directly as the service user, with argv.
-  Missing or non-executable mappings fail before inference starts.
+- Agent definitions select the native file/shell and refAInery workflow tools
+  exposed to the model. refAInery does not load a separate skill directory or
+  register host executable tools. Use Pi's profile skills; for example, use
+  `browser-use` with `bash` for browsing, or delegate to an agent with that grant.
 - The Pi binary is `~/.pi/agent/bin/pi` if present, otherwise `pi` on `PATH`.
   `REFAINERY_PI_BIN` overrides it. Verify upgrades with `npm run test:host`.
 - Config, storage and workspace default to `../config`, `../storage` and

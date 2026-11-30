@@ -15,7 +15,7 @@ test('agent YAML preserves literal text, scalar types, Unicode and chomping', ()
   const value = parse(`schemaVersion: 3
 id: yes
 name: "false"
-allowedSkills: []
+allowedAgents: []
 instructions: |-
   First line with "quotes", #, :, and {{ SUPER }}.
 
@@ -34,7 +34,7 @@ prompts:
   assert.equal(value.instructions, 'First line with "quotes", #, :, and {{ SUPER }}.\n\n  Indented line: café 😀');
   assert.equal(value.prompts.firstPrompt.text, 'One trailing newline.\n');
   assert.equal(value.prompts.firstReply.text, 'Two trailing newlines.\n\n');
-  assert.deepEqual(parse('instructions: ""\nallowedSkills: []'), { instructions: '', allowedSkills: [] });
+  assert.deepEqual(parse('instructions: ""\nallowedAgents: []'), { instructions: '', allowedAgents: [] });
   assert.equal(parse('instructions: |-\n  !!js/function *alias &anchor << __proto__').instructions,
     '!!js/function *alias &anchor << __proto__', 'literal guidance is not YAML syntax');
 });

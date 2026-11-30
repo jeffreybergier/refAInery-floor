@@ -74,16 +74,12 @@ async function fixture(t, respond) {
     '---\nname: profile-fixture\ndescription: A skill from the user Pi profile.\n---\nProfile-only fixture.\n');
   await json(join(config, 'host.json'), { schemaVersion: 1, defaultModel: binding, capacity: { [provider]: 1 } });
   await json(join(config, 'agents.json'), { schemaVersion: 3, rootAgent: 'parent', rootAgents: ['parent'], agents: ['parent', 'child'] });
-  await json(join(config, 'tools.json'), { demo: { description: 'Print a fixture string' } });
-  const toolAllowlist = join(root, 'tool-allowlist.json'); await json(toolAllowlist, { demo: '/usr/bin/printf' });
-  await mkdir(join(config, 'skills'));
-  await writeFile(join(config, 'skills', 'demo.md'), '---\nname: demo\ndescription: Fixture skill.\n---\nOnly fixture data.\n');
   await writeGuidance(config);
   for (const [id, extra] of Object.entries({ parent: {
-    availableTools: ['get_goal', 'update_goal', 'spawn_agent', 'bash'], allowedAgents: ['child'], allowedSkills: ['demo.md'],
-    prompts: { firstReply: { text: 'Fixture first reply.', tools: ['get_goal', 'skill_list'] },
+    availableTools: ['get_goal', 'update_goal', 'spawn_agent', 'bash'], allowedAgents: ['child'],
+    prompts: { firstReply: { text: 'Fixture first reply.', tools: ['get_goal'] },
       spawnFinished: { text: 'React to the child report.' }, finalAnswer: { text: 'Submit the structured result.' } },
-  }, child: { availableTools: ['get_goal', 'update_goal', 'demo'], model: binding, allowedAgents: [] } })) {
+  }, child: { availableTools: ['get_goal', 'update_goal'], model: binding, allowedAgents: [] } })) {
     await writeFile(join(config, 'agents', id + '.yaml'), stringify({ schemaVersion: 3, id, name: id,
       extends: 'builtin:agent', instructions: `Act as the ${id} fixture.`, ...extra }));
   }
@@ -98,7 +94,7 @@ async function fixture(t, respond) {
     XDG_RUNTIME_DIR: runtime, XDG_CACHE_HOME: join(root, 'cache'),
     REFAINERY_PORT: String(port),
     REFAINERY_CONFIG_DIR: config, REFAINERY_STORAGE_DIR: storage, REFAINERY_WORKSPACE_DIR: workspace,
-    REFAINERY_PI_BIN: pi, REFAINERY_HOST_TOOL_ALLOWLIST: toolAllowlist };
+    REFAINERY_PI_BIN: pi };
   const control = message => controlRequest(message, socket);
   let child, diagnostics = '', sequence = 0, unit;
   const stop = async () => {
@@ -154,7 +150,7 @@ test('host process delegates, reacts, saves native sessions, and allows interact
       assert.match(text, /User profile extension fixture/);
       assert.match(text, /A skill from the user Pi profile/);
       assert.match(text, /Fixture first reply/);
-      assert.match(text, /Configured skill_list result/);
+      assert.match(text, /Configured get_goal result/);
       return [complete('must not count'), { name: 'bash', args: { command: 'touch unsafe-batch-marker' } }];
     }
     if (n === 2) return { name: 'spawn_agent', args: { kind: 'child', title: 'Fixture delegation', goal: 'Child only objective.' } };
@@ -162,10 +158,10 @@ test('host process delegates, reacts, saves native sessions, and allows interact
       assert.match(text, /Child only objective/);
       assert.match(text, /User profile extension fixture/);
       assert.doesNotMatch(text, /A skill from the user Pi profile/);
-      assert.deepEqual(toolNames(call), ['demo', 'get_goal', 'update_goal']);
-      return { name: 'demo', args: { args: ['direct host tool'] } };
+      assert.deepEqual(toolNames(call), ['get_goal', 'update_goal']);
+      return { name: 'get_goal', args: {} };
     }
-    if (n === 4) { assert.match(text, /direct host tool/); return complete('Exact child report: 一行'); }
+    if (n === 4) { assert.match(text, /Child only objective/); return complete('Exact child report: 一行'); }
     if (n === 5) {
       assert.match(text, /React to the child report/); assert.match(text, /Exact child report: 一行/);
       assert.match(text, /tool-.*fixture-2/); // Same parent history, not a new session.

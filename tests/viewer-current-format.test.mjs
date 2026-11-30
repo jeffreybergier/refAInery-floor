@@ -28,9 +28,13 @@ test('current runs have no legacy projection fields and pre-cutoff caches are di
     const rebuilt = await index.page(flow.state.runId, query);
     assert.deepEqual(rebuilt, first);
     const path = f.store.path(flow.prefix, 'config/frozen.json'), original = await readFile(path);
-    await writeFile(path, original.toString().replace('piVersion', 'sdkVersion'));
-    await assert.rejects(index.page(flow.state.runId, query), { status: 422 });
-    await assert.rejects(index.detail(flow.state.runId, 'item-1', first.revision), { status: 422 });
+    for (const retired of [original.toString().replace('piVersion', 'sdkVersion'),
+      original.toString().replace('refainery-tools-v15', 'refainery-tools-v14')]) {
+      await writeFile(path, retired);
+      await assert.rejects(index.page(flow.state.runId, query), { status: 422 });
+      await assert.rejects(index.detail(flow.state.runId, 'item-1', first.revision), { status: 422 });
+      assert.equal(await readFile(path, 'utf8'), retired);
+    }
     await writeFile(path, original);
     assert.deepEqual(await index.page(flow.state.runId, query), first);
   } finally { index.close(); }

@@ -8,14 +8,13 @@ const ajv = new Ajv2020({ strict: true });
 (addFormatsModule as unknown as (instance: Ajv2020) => void)(ajv);
 const schema = (path: string) => JSON.parse(readFileSync(new URL(`../../schemas/${path}`, import.meta.url), "utf8"));
 ajv.addSchema(schema("config/v3/guidance.schema.json"), "agent-guidance");
-ajv.addSchema(schema("config/v3/host-tools.schema.json"), "host-tools");
 // Frozen definitions are resolved: SUPER is authoring syntax, never a grant.
 const resolvedDefinition = schema("config/v3/agent.schema.json");
 delete resolvedDefinition.properties.extends;
-for (const field of ["availableTools", "allowedAgents", "allowedSkills"]) {
+for (const field of ["availableTools", "allowedAgents"]) {
   resolvedDefinition.properties[field].items = resolvedDefinition.properties[field].items.anyOf[0];
 }
-resolvedDefinition.required = ["schemaVersion", "id", "name", "instructions", "availableTools", "allowedAgents", "allowedSkills", "prompts", "sources"];
+resolvedDefinition.required = ["schemaVersion", "id", "name", "instructions", "availableTools", "allowedAgents", "prompts", "sources"];
 resolvedDefinition.properties.prompts.required = ["firstReply", "finalAnswer", "spawnFinished"];
 resolvedDefinition.$defs.message.required = ["text", "tools"];
 resolvedDefinition.properties.sources = {
@@ -44,17 +43,12 @@ export function validateAgentCheckpoint(value: unknown, previous?: AgentCheckpoi
     throw new Error("Invalid frozen agent models");
   }
   if (definitionIds.size !== definitions.length || !definitionIds.has(state.configuration.rootAgent) ||
-      definitions.some(agent => !agent.allowedAgents || !agent.allowedSkills || !agent.prompts ||
-        agent.allowedAgents.some(id => !definitionIds.has(id)) ||
-        (agent.availableTools.includes("spawn_agent") !== (agent.allowedAgents.length > 0)) ||
-        agent.allowedSkills.some(file => !state.configuration.skills.some(skill => skill.filename === file))) ||
+      definitions.some(agent => agent.allowedAgents.some(id => !definitionIds.has(id)) ||
+        (agent.availableTools.includes("spawn_agent") !== (agent.allowedAgents.length > 0))) ||
       state.configuration.models.some(model => model.maxOutputTokens !== undefined && model.maxOutputTokens > model.contextWindow)) {
     throw new Error("Invalid frozen agent catalog");
   }
-  const hostTools = state.configuration.hostTools ?? {};
-  if (Object.keys(hostTools).some(tool => agentTools.includes(tool)) ||
-      definitions.some(agent => agent.availableTools.some(tool =>
-        !agentTools.includes(tool) && !Object.hasOwn(hostTools, tool)))) {
+  if (definitions.some(agent => agent.availableTools.some(tool => !agentTools.includes(tool)))) {
     throw new Error("Invalid tools in frozen agent catalog");
   }
   if (state.configuration.schemaVersion !== 3 || definitions.some(agent => agent.schemaVersion !== 3)) {

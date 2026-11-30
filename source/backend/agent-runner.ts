@@ -33,7 +33,7 @@ export async function runAgentTree(options: RunOptions) {
     const workspace = join(options.workspaceRoot, request.id);
     await createWorkspace(workspace);
     for (const definition of config.agents) definition.instructions = resolveWorkspaceInstructions(definition.instructions, workspace);
-    const extensions = await Promise.all(["workflow", "skills", "host-pi"].map(sourceExtension));
+    const extensions = await Promise.all(["workflow", "host-pi"].map(sourceExtension));
     const workflow = flow = new AgentWorkflow(store, request, { ...config, id: identity("config"),
       extensions, piVersion: options.pi.version, models: options.models }, workspace);
     await workflow.save();

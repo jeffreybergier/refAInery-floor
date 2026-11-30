@@ -18,7 +18,7 @@
 
 - The native service and its Pi subprocesses run as the desktop user, without
   sandboxing. Use the user's normal Pi model/auth configuration and default
-  session storage. Agent tool/skill grants select model capabilities, not OS
+  session storage. Agent tool grants select model capabilities, not OS
   permissions. Native jobs load the service user's Pi skills and extensions;
   review that profile for unattended use. Do not approve trust-gated workspace
   resources or enable MCP. Do not add `bash` to restricted agents implicitly.
