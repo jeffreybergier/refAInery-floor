@@ -19,6 +19,7 @@ export class SessionLive {
   private watcherRetry?: NodeJS.Timeout;
   private heartbeat?: NodeJS.Timeout;
   private running = false;
+  private generation = 0;
   private dirty = false;
   private rows = new Map<string, Row>();
   private sessionsDirty = true;
@@ -62,7 +63,7 @@ export class SessionLive {
     if (this.watcher || this.watcherRetry || !this.clients.size) return;
     try {
       const watcher = this.watcher = watch(this.source.directory, { recursive: true, persistent: false }, (event, path) => {
-        if (event === "rename" || !path || path.endsWith(".jsonl")) this.invalidate();
+        if (this.watcher === watcher && (event === "rename" || !path || path.endsWith(".jsonl"))) this.invalidate();
       });
       watcher.on("error", () => watcher.close());
       watcher.on("close", () => {
@@ -102,13 +103,17 @@ export class SessionLive {
   }
 
   private async refresh() {
+    if (!this.clients.size) return;
+    const generation = this.generation;
     this.running = true;
     this.dirty = false;
     try {
       const refreshQueue = this.queueDirty, refreshSessions = this.sessionsDirty;
       this.queueDirty = this.sessionsDirty = false;
       const next = refreshSessions ? new Map((await this.source.load()).map(row => [row.key, row])) : this.rows;
-      if (!this.clients.size) return;
+      // An in-flight index scan may finish after idle. Don't publish its
+      // results to a new group of clients; they need a fresh baseline.
+      if (generation !== this.generation) return;
       const upserts = refreshSessions ? [...next.values()].filter(row => row.revision !== this.rows.get(row.key)?.revision).map(row => row.view) : [];
       const removals = refreshSessions ? [...this.rows.keys()].filter(key => !next.has(key)) : [];
       const patch = upserts.length || removals.length ? event("sessions", { upserts, removals }) : undefined;
@@ -142,6 +147,8 @@ export class SessionLive {
   }
 
   private stopWatching() {
+    this.generation++;
+    this.dirty = false;
     this.watcher?.close();
     this.watcher = undefined;
     clearInterval(this.heartbeat);

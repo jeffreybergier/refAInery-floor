@@ -41,6 +41,37 @@ async function markRead(url) {
 const markSessionRead = key => markRead(`/api/pi-sessions/${key}/read`);
 const markAllSessionsRead = () => markRead('/api/pi-sessions/read');
 
+// A fresh stream sends a baseline, so there is no need to buffer events while hidden.
+function visibleSessionStream(url, baseline, handlers, fallback) {
+  let stream, timer, ready = false, away = false, frozen = false;
+  const visible = () => !document.hidden && !away && !frozen;
+  function sync() {
+    if (!visible()) {
+      stream?.close();
+      stream = undefined;
+      ready = false;
+      clearInterval(timer);
+      return;
+    }
+    if (stream) return;
+    const current = stream = new EventSource(url);
+    for (const [name, handler] of Object.entries(handlers)) current.addEventListener(name, event => {
+      if (stream !== current || !visible()) return;
+      if (name === baseline) ready = true;
+      handler(JSON.parse(event.data));
+    });
+    current.onerror = () => { if (stream === current) ready = false; };
+    timer = setInterval(() => { if (!ready && visible()) fallback(); }, 5000);
+  }
+  document.addEventListener('visibilitychange', sync);
+  document.addEventListener('freeze', () => { frozen = true; sync(); });
+  document.addEventListener('resume', () => { frozen = false; sync(); });
+  window.addEventListener('pagehide', () => { away = true; sync(); });
+  window.addEventListener('pageshow', () => { away = false; sync(); });
+  sync();
+  return () => ready;
+}
+
 function unreadBadge() {
   return element('span', 'Unread', 'badge session-unread');
 }

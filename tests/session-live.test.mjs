@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { CoordinatorState } from '../source/backend/coordinator-state.ts';
+import { SessionLive } from '../source/backend/session-live.ts';
 import { createAppServer } from '../source/server.ts';
 import { entry, header, jsonl, marker, message, piSessionsFixture } from './helpers/pi-sessions.mjs';
 
@@ -49,6 +50,65 @@ async function stream(url) {
 }
 
 const read = url => fetch(url).then(async res => { assert.equal(res.status, 200); return res.json(); });
+
+test('monitor only scans with a viewer and reconnects with a fresh baseline', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'refainery-live-idle-'));
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  let loads = 0, queueLoads = 0;
+  let finishScan;
+  const live = new SessionLive({
+    directory: root,
+    load: () => {
+      loads++;
+      return new Promise(resolve => { finishScan = resolve; });
+    },
+    loadQueue: () => { queueLoads++; return []; },
+    requestRevision: () => undefined,
+  });
+  t.after(async () => { live.close(); await rm(root, { recursive: true, force: true }); });
+  class Response extends EventEmitter {
+    frames = [];
+    writeHead() { return this; }
+    write(frame) { this.frames.push(frame); }
+    end() { this.emit('close'); }
+  }
+
+  live.invalidate();
+  live.queueChanged();
+  t.mock.timers.tick(30_000);
+  assert.equal(loads, 0);
+
+  const first = new Response();
+  live.connect(first);
+  t.mock.timers.tick(100);
+  assert.equal(loads, 1);
+  live.invalidate(); // Queue another scan, then leave before it can run.
+  first.end();
+  live.queueChanged();
+  t.mock.timers.tick(30_000);
+  assert.equal(loads, 1);
+  assert.deepEqual(first.frames, ['retry: 2000\n\n']);
+
+  const returning = new Response();
+  live.connect(returning);
+  finishScan([{ key: 'old', revision: '1', view: 'stale scan' }]);
+  await Promise.resolve();
+  assert.equal(queueLoads, 0);
+  assert.deepEqual(returning.frames, ['retry: 2000\n\n']);
+  t.mock.timers.tick(100);
+  assert.equal(loads, 2);
+  finishScan([{ key: 'new', revision: '2', view: 'fresh scan' }]);
+  await Promise.resolve();
+  assert.equal(queueLoads, 1);
+  assert.match(returning.frames[1], /event: snapshot\ndata: \{"sessions":\["fresh scan"\],"requests":\[\]\}/);
+
+  live.invalidate();
+  returning.end();
+  t.mock.timers.tick(30_000);
+  assert.equal(loads, 2);
+  assert.equal(queueLoads, 1);
+  assert.equal(returning.frames.length, 2);
+});
 
 test('one SSE feed sends index changes, scoped invalidations, and committed queue updates', async t => {
   const db = CoordinatorState.memory();

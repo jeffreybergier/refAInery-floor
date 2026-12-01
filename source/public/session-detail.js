@@ -13,7 +13,7 @@ errors.checked = query.get('errors') !== '0';
 usage.checked = query.get('usage') === '1';
 let chosenTip = /^[1-9]\d{0,8}$/.test(query.get('tip')) ? query.get('tip') : '';
 let request, pageState, markRequest, opened = false;
-let cursor, busy = false, dirty = false, connected = false, branchOptions;
+let cursor, busy = false, dirty = false, branchOptions;
 let followup = null, sending = false, sendError = '';
 
 function positionFollowup() {
@@ -315,7 +315,7 @@ function liveEdge() {
 
 async function updateLive() {
   dirty = true;
-  if (busy) return;
+  if (busy || document.hidden) return;
   dirty = false;
   if (!cursor) { void show(); return; }
   const pending = request = new AbortController();
@@ -390,11 +390,9 @@ more.addEventListener('click', () => {
 });
 positionFollowup();
 void show();
-const stream = new EventSource(`/api/pi-sessions/events?key=${key}`);
-stream.addEventListener('session', event => {
-  connected = true;
-  if (JSON.parse(event.data).available) void updateLive();
-  else { followup = null; renderFollowup(); status.textContent = 'Session not found.'; }
-});
-stream.onerror = () => { connected = false; };
-setInterval(() => { if (!connected && !document.hidden) void updateLive(); }, 5000);
+visibleSessionStream(`/api/pi-sessions/events?key=${key}`, 'session', {
+  session({ available }) {
+    if (available) void updateLive();
+    else { followup = null; renderFollowup(); status.textContent = 'Session not found.'; }
+  },
+}, () => void updateLive());

@@ -1,7 +1,7 @@
 const list = byId('sessions'), listStatus = byId('list-status'), search = byId('session-search');
 const managed = byId('managed-only'), unreadOnly = byId('unread-only');
 const refresh = byId('session-refresh'), markAll = byId('mark-all-read');
-let sessions = [], liveVersion = 0, connected = false;
+let sessions = [], liveVersion = 0, connected = () => false;
 const items = new Map(), rows = new Map();
 
 function sessionRow(item) {
@@ -28,7 +28,7 @@ function sessionRow(item) {
       try { await markSessionRead(item.key); }
       catch (error) { listStatus.textContent = error.message; }
       finally { mark.disabled = false; }
-      if (!connected) void updateSessionList().catch(() => {});
+      if (!connected()) void updateSessionList().catch(() => {});
     });
     actions.append(mark);
   }
@@ -110,7 +110,7 @@ async function markEverythingRead() {
   markAll.disabled = true;
   try {
     await markAllSessionsRead();
-    if (!connected) await updateSessionList();
+    if (!connected()) await updateSessionList();
   } catch (error) { listStatus.textContent = error.message; }
   finally { markAll.disabled = false; }
 }
@@ -130,26 +130,20 @@ const redirectLegacySession = () => {
 window.addEventListener('hashchange', redirectLegacySession);
 if (!redirectLegacySession()) {
   void reload();
-  const stream = new EventSource('/api/pi-sessions/events');
   const queueEvent = requests => window.dispatchEvent(new CustomEvent('refainery-queue', { detail: requests }));
-  stream.addEventListener('snapshot', event => {
-    connected = true;
-    liveVersion++;
-    const { sessions: next, requests } = JSON.parse(event.data);
-    applySnapshot(next);
-    queueEvent(requests);
+  connected = visibleSessionStream('/api/pi-sessions/events', 'snapshot', {
+    snapshot({ sessions: next, requests }) {
+      liveVersion++;
+      applySnapshot(next);
+      queueEvent(requests);
+    },
+    sessions({ upserts, removals }) {
+      liveVersion++;
+      applySessions(upserts, removals);
+    },
+    queue: queueEvent,
+  }, () => {
+    void updateSessionList().catch(() => {});
+    window.dispatchEvent(new Event('refainery-queue-fallback'));
   });
-  stream.addEventListener('sessions', event => {
-    liveVersion++;
-    const { upserts, removals } = JSON.parse(event.data);
-    applySessions(upserts, removals);
-  });
-  stream.addEventListener('queue', event => queueEvent(JSON.parse(event.data)));
-  stream.onerror = () => { connected = false; };
-  setInterval(() => {
-    if (!connected && !document.hidden) {
-      void updateSessionList().catch(() => {});
-      window.dispatchEvent(new Event('refainery-queue-fallback'));
-    }
-  }, 5000);
 }

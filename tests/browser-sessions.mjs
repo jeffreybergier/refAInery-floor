@@ -298,6 +298,45 @@ try {
   await page.goto(`${origin}${detail}`);
   await timeline.getByText('Formatted reply').waitFor();
   assert.equal(await composer.isVisible(), false);
+  // Exercise lifecycle signals explicitly: headless tabs don't necessarily
+  // hide when another tab is opened. Observe the actual server-side SSE close.
+  let eventResponse;
+  const eventPath = '/api/pi-sessions/events';
+  server.prependListener('request', (request, response) => {
+    if (new URL(request.url, origin).pathname === eventPath) eventResponse = response;
+  });
+  const nextStream = () => page.waitForResponse(response => new URL(response.url()).pathname === eventPath);
+  const setHidden = hidden => page.evaluate(hidden => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+
+  let opening = nextStream();
+  await page.goto(origin);
+  await opening;
+  let closing = once(eventResponse, 'close');
+  await setHidden(true);
+  await closing;
+  await appendFile(f.desktop, jsonl(entry('session_info', 'hidden-name', 'composer-reply', { name: 'Renamed while hidden' })));
+  assert.equal(await list.getByText('Renamed while hidden').count(), 0);
+  opening = nextStream();
+  await setHidden(false);
+  await opening;
+  await list.getByText('Renamed while hidden').waitFor();
+
+  opening = nextStream();
+  await page.goto(`${origin}${desktopURL}`);
+  await opening;
+  await timeline.getByText('Saved composer reply').waitFor();
+  closing = once(eventResponse, 'close');
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+  await closing;
+  await appendFile(f.desktop, jsonl(message('assistant', 'hidden-reply', 'composer-reply', 'Saved while away')));
+  assert.equal(await timeline.getByText('Saved while away').count(), 0);
+  opening = nextStream();
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  await opening;
+  await timeline.getByText('Saved while away').waitFor();
   assert.deepEqual(errors, []);
   console.log('Browser session checks passed.');
 } finally {
