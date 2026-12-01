@@ -98,7 +98,9 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
         sendJSON(403, { error: "Same-origin submission required." }); return;
       }
       if (request.headers["content-type"] !== "application/json") { sendJSON(415, { error: "JSON required." }); return; }
+      // @relation(RF-SW-FLOOR-001, scope=range_start, role=Implementation)
       if (!dispatch?.enabled()) { sendJSON(503, { error: "Submission is unavailable. Check the server status." }); return; }
+      // @relation(RF-SW-FLOOR-001, scope=range_end)
       try {
         if (cancellation) {
           if (!dispatch.cancel) throw new SubmissionError(503, "Cancellation is unavailable.");
