@@ -24,12 +24,25 @@ The session browser reads `~/.pi/agent/sessions` without changing it. It honors
 `PI_CODING_AGENT_DIR` or `PI_CODING_AGENT_SESSION_DIR`; it does not discover
 per-project or one-off Pi session locations. The home page lists session titles,
 working directories, last-modified times, and whether Pi saved anything since you
-last opened them. Open a row for a bookmarkable session page with saved branches
-and the native JSON for every entry; opening a session, or **Mark read** on its
-row, records that you have caught up. **Mark all read** and an **Unread only**
-filter help you clear the list.
+last opened them. Opening a session, or using **Mark read** on its row, records
+that you have caught up. **Mark all read** and an **Unread only** filter help you
+clear the list.
+
+The session page follows the latest saved branch by default. Branch, tier, order,
+and the error override are bookmarkable. Tiers are cumulative:
+
+1. **Goal & reports** — the submitted goal and saved `update_goal` reports in managed sessions.
+2. **Conversation** (default) — Pi's user prompts and agent replies.
+3. **Activity** — tool calls and results, developer and harness messages, and Pi session events.
+4. **Thinking** — readable agent thinking, not opaque provider signatures.
+
+**Always show errors** includes failures recorded in Pi even at tiers 1 and 2.
+The server filters and orders each page before sending it and renders Markdown
+without raw HTML or embedded remote images. The viewer does not consult coordinator
+state for transcript content or errors that Pi did not save.
+
 **Managed** marks sessions created by refAInery, not their current job status. Old
-sessions are not rewritten or backfilled. Only list metadata is cached in
+sessions are not rewritten or backfilled. Only list metadata is cached on disk in
 `pi-sessions-v2.sqlite` under the refAInery cache directory; it can be deleted
 while the service is stopped. Read receipts are your data, not cache: they are a
 table in `coordinator.sqlite` under `${XDG_STATE_HOME:-$HOME/.local/state}/refainery`

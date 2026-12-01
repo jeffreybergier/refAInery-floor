@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="/assets/bootstrap.min.css">
     <link rel="stylesheet" href="/assets/refainery.css">
     <link rel="stylesheet" href="/assets/sessions.css">
+    <link rel="stylesheet" href="/assets/session-detail.css">
     <script src="/assets/session-ui.js" defer></script>
     <script src="/assets/session-detail.js" defer></script>
   </head>
@@ -21,23 +22,48 @@
         </a>
       </div>
     </header>
-    <main id="main" class="container-xl session-detail py-4">
-      <a class="d-inline-block mb-3" href="/">← All sessions</a>
-      <div class="d-flex flex-wrap align-items-start justify-content-between gap-3 mb-3">
-        <h1 id="session-title" class="display-6 fw-semibold mb-0">Session history</h1>
-        <div class="d-flex gap-2">
-          <button id="detail-mark-read" class="btn btn-outline-secondary" type="button" hidden>Mark as read</button>
-          <button id="detail-refresh" class="btn btn-outline-secondary" type="button">Refresh</button>
+    <main id="main" class="container-xl session-detail">
+      <a class="transcript-back" href="/">← All sessions</a>
+      <div class="transcript-heading">
+        <div>
+          <p class="transcript-kicker">Pi / Session transcript</p>
+          <h1 id="session-title">Session history</h1>
+        </div>
+        <div class="transcript-actions">
+          <button id="detail-mark-read" class="btn btn-sm btn-outline-secondary" type="button" hidden>Mark as read</button>
+          <button id="detail-refresh" class="btn btn-sm btn-outline-secondary" type="button">Refresh</button>
         </div>
       </div>
-      <div id="session-header" class="mb-3"></div>
-      <div id="branch-control" class="mb-3" hidden>
-        <label class="form-label" for="branch-tip">Branch</label>
-        <select id="branch-tip" class="form-select"></select>
-      </div>
-      <p id="session-status" class="text-body-secondary" role="status">Loading session…</p>
-      <div id="session-entries"></div>
-      <button id="session-more" class="btn btn-outline-secondary" type="button" hidden>Load more entries</button>
+      <div id="session-header"></div>
+      <section class="transcript-controls" aria-label="Transcript filters">
+        <div class="transcript-filter-row">
+          <div class="transcript-field">
+            <label for="session-tier">Detail tier</label>
+            <select id="session-tier" class="form-select form-select-sm" aria-describedby="tier-guide">
+              <option value="1">1 · Goal &amp; reports</option>
+              <option value="2" selected>2 · Conversation</option>
+              <option value="3">3 · Activity</option>
+              <option value="4">4 · Thinking</option>
+            </select>
+          </div>
+          <div class="transcript-field">
+            <label for="session-order">Order</label>
+            <select id="session-order" class="form-select form-select-sm">
+              <option value="asc">Oldest first</option>
+              <option value="desc">Newest first</option>
+            </select>
+          </div>
+          <div id="branch-control" class="transcript-field transcript-branch" hidden>
+            <label for="branch-tip">Branch</label>
+            <select id="branch-tip" class="form-select form-select-sm"></select>
+          </div>
+          <label class="transcript-errors" for="session-errors"><input id="session-errors" type="checkbox" checked> Always show errors</label>
+        </div>
+        <p id="tier-guide">Each tier includes the ones above it. Goal &amp; reports are for managed sessions only.</p>
+      </section>
+      <p id="session-status" class="transcript-status" role="status">Loading session…</p>
+      <div id="session-entries" class="transcript-timeline" aria-label="Transcript" role="region" aria-busy="true"></div>
+      <button id="session-more" class="btn btn-sm btn-outline-secondary" type="button" hidden>Load more entries</button>
       <noscript><p>Enable JavaScript to browse Pi sessions.</p></noscript>
     </main>
   </body>

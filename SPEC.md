@@ -42,14 +42,17 @@ capacity, the agent tree, and durable coordination. There is one runtime.
   not replay tools or claimed jobs. Work still queued can start at the next
   boot; a stopped Pi conversation can be opened manually without resuming
   refAInery's workflow.
-- The only browser page lists the service user's native Pi sessions and offers
-  goal intake and active-goal cancellation. Goals without persisted Pi sessions
+- The home page lists the service user's native Pi sessions and offers goal
+  intake and active-goal cancellation. Goals without persisted Pi sessions
   appear only as coordinator records.
-  The browser reads the last persisted branch by default, exposes native entries
-  and alternate branches, and never rewrites a Pi file. A namespaced Pi custom
-  entry matching the session header identifies refAInery-created sessions; it
-  does not confer control or signal job status. A disposable SQLite index caches
-  list metadata, not transcripts.
+- Session detail reads the last persisted branch by default and exposes alternate
+  branches without rewriting a Pi file. The server projects native records into
+  cumulative goal/report, conversation, activity, and thinking tiers, with an
+  independent override for saved failures. Filtering and order apply before
+  pagination. Only selected parts of mixed records are sent to the browser.
+  A namespaced Pi custom entry matching the session header identifies
+  refAInery-created sessions; it does not confer control or signal job status.
+  A disposable SQLite index caches list metadata, not transcripts.
 - The coordinator does not copy Pi transcripts or access the legacy Git archive.
 
 See [agent trees](docs/agent-trees.md) and [host operation](docs/host-pi.md)

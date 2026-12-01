@@ -8,6 +8,36 @@ export const message = (role, id, parentId, text) => entry('message', id, parent
 export const marker = entry('custom', 'mark', null, { customType: 'refainery.session',
   data: { v: 1, sessionId: 'managed', runId: 'run-test', agentId: 'agent-001' } });
 
+export function transcriptEntries() {
+  const mixed = entry('message', 'mixed', 'new', { message: { role: 'assistant', provider: 'fixture', model: 'test-model', content: [
+    { type: 'thinking', thinking: 'Thinking with *emphasis*.', thinkingSignature: 'opaque-signature' },
+    { type: 'text', text: '### Answer notes\n\n**Formatted reply**\n\n[Safe link](https://example.org) [App link](/api/pi-sessions)\n\n![Remote chart](https://example.org/tracker.gif)\n\n| Result | Value |\n| --- | ---: |\n| Jobs | 1 |' },
+    { type: 'toolCall', name: 'fixture_tool', id: 'call-ordinary', arguments: { input: 'Activity arguments' } },
+    { type: 'thinking', thinking: 'do-not-display-redacted-text', redacted: true },
+  ] } });
+  const toolResult = (id, parentId, toolName, toolCallId, text, fields = {}) => entry('message', id, parentId,
+    { message: { role: 'toolResult', toolName, toolCallId, content: [{ type: 'text', text }], isError: false, ...fields } });
+  const reportCall = (id, parentId, report, status) => entry('message', id, parentId, { message: { role: 'assistant',
+    content: [{ type: 'toolCall', name: 'update_goal', id, arguments: { status, report } }] } });
+  return [mixed,
+    toolResult('ordinary', 'mixed', 'fixture_tool', 'call-ordinary', 'Successful tool output', { nestedCalls: { calls: [
+      { name: 'subtask', status: 'error', error: 'Nested failure output', arguments: { private: 'Nested arguments' } },
+    ] } }),
+    message('user', 'follow-up', 'ordinary', 'Follow-up with `inline code`.'),
+    message('developer', 'developer', 'follow-up', 'System scaffolding'),
+    entry('custom_message', 'notice', 'developer', { customType: 'lifecycle-example', content: 'Harness guidance',
+      details: { injected: [{ name: 'lifecycle_tool', isError: true }] } }),
+    entry('message', 'interrupted', 'notice', { message: { role: 'assistant', content: [
+      { type: 'thinking', thinking: 'Thinking before failure' }, { type: 'text', text: 'Partial answer' },
+    ], stopReason: 'error', errorMessage: 'Provider failure output' } }),
+    reportCall('rejected-call', 'interrupted', 'Unsubmitted draft', 'complete'),
+    toolResult('rejected', 'rejected-call', 'update_goal', 'rejected-call', 'Report was rejected', { isError: true }),
+    reportCall('saved-call', 'rejected', 'The **saved report**.', 'blocked'),
+    toolResult('saved', 'saved-call', 'update_goal', 'saved-call', 'Accepted report tool output',
+      { details: { saved: true, instanceId: 'agent-001', status: 'blocked', report: 'The **saved report**.' } }),
+  ];
+}
+
 export async function piSessionsFixture(root) {
   const sessions = join(root, 'sessions'), directory = join(sessions, '--test-project--');
   await mkdir(directory, { recursive: true });

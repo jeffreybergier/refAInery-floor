@@ -4,8 +4,8 @@ import { mkdir, open, readdir, realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { managedEntryType, type ManagedSession } from "../pi-session-marker.ts";
+import { object, transcriptPage, type Entry, type SessionRecord, type TranscriptFilters } from "./session-transcript.ts";
 
-type Entry = Record<string, unknown>;
 export interface SessionSummary {
   key: string;
   sessionId: string;
@@ -19,7 +19,6 @@ export interface SessionSummary {
 
 interface Row { path: string; fingerprint: string; summary: string }
 const missing = (error: unknown) => ["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "");
-const object = (value: unknown): Entry | null => value && typeof value === "object" && !Array.isArray(value) ? value as Entry : null;
 const keyFor = (root: string, path: string) => createHash("sha256").update(join(root, path)).digest("hex");
 
 export class PiSessionError extends Error {
@@ -49,14 +48,15 @@ function headerEntry(value: Entry | null | undefined): (Entry & { id: string; cw
   }
 }
 
-function summarize(header: NonNullable<ReturnType<typeof headerEntry>>, lines: Iterable<{ entry: Entry | null }>,
-  key: string, modified: number, revision: string): SessionSummary {
-  let name = "", preview = "", managed: ManagedSession | null = null;
-  for (const { entry } of lines) {
+function describe(header: NonNullable<ReturnType<typeof headerEntry>>, lines: Iterable<{ line: number; entry: Entry | null }>,
+  key: string, modified: number, revision: string) {
+  let name = "", preview = "", managed: ManagedSession | null = null, firstPrompt: number | undefined;
+  for (const { line, entry } of lines) {
     if (entry?.type === "session_info") name = typeof entry.name === "string" ? entry.name.trim() : "";
     if (!preview && entry?.type === "message") {
       const message = object(entry.message);
       if (message?.role === "user") {
+        firstPrompt ??= line;
         const text = typeof message.content === "string" ? message.content : Array.isArray(message.content)
           ? message.content.flatMap(block => block?.type === "text" && typeof block.text === "string" ? [block.text] : []).join(" ") : "";
         preview = text.trim().replace(/\s+/g, " ").slice(0, 180);
@@ -70,13 +70,36 @@ function summarize(header: NonNullable<ReturnType<typeof headerEntry>>, lines: I
       }
     }
   }
-  return { key, sessionId: header.id, cwd: header.cwd, title: name || preview || "Untitled session", modified, revision, managed };
+  const summary: SessionSummary = { key, sessionId: header.id, cwd: header.cwd, title: name || preview || "Untitled session", modified, revision, managed };
+  return { summary, name, goal: managed ? firstPrompt : undefined };
+}
+
+function parseTranscript(content: string, key: string, modified: number, revision: string) {
+  const lines = records(content);
+  const header = headerEntry(lines.next().value?.entry);
+  if (!header) throw new PiSessionError(404, "Session not found.");
+  const entries: SessionRecord[] = [];
+  const byId = new Map<string, SessionRecord>(), parents = new Set<string>();
+  let unreadable = 0;
+  for (const { line, entry } of lines) {
+    if (!entry) { unreadable++; continue; }
+    const record = { line, entry };
+    entries.push(record);
+    if (typeof entry.id === "string") byId.set(entry.id, record);
+    if (typeof entry.parentId === "string") parents.add(entry.parentId);
+  }
+  const latest = entries.at(-1);
+  const tips = byId.size ? entries.filter(record => record === latest ||
+    (typeof record.entry.id === "string" && !parents.has(record.entry.id))) : [];
+  return { ...describe(header, entries, key, modified, revision), entries, byId, latest, tips, unreadable };
 }
 
 /** A read-only projection. Only list metadata lives in SQLite; entry bodies come from Pi. */
 export class PiSessionIndex {
   private db?: DatabaseSync;
   private scanning?: Promise<SessionSummary[]>;
+  // One bounded, fingerprint-checked snapshot amortizes reads across filter and page changes.
+  private snapshot?: ReturnType<typeof parseTranscript>;
   private root: string;
   private cacheDirectory?: string;
   constructor(root: string, cacheDirectory?: string) { this.root = root; this.cacheDirectory = cacheDirectory; }
@@ -97,7 +120,8 @@ export class PiSessionIndex {
     } catch (error) { db.close(); throw error; }
   }
 
-  private async read(root: string, path: string, fingerprint?: string) {
+  /** A null fingerprint requests just the stat, without reading any transcript bytes. */
+  private async read(root: string, path: string, fingerprint?: string | null) {
     const file = join(root, path);
     // Pi can also store files directly in a custom session root. Do not follow a
     // substituted project directory or a symlink in place of a session file.
@@ -107,7 +131,7 @@ export class PiSessionIndex {
       const stat = await handle.stat({ bigint: true });
       if (!stat.isFile()) return null;
       const current = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
-      return { current, modified: Number(stat.mtimeMs), content: current === fingerprint ? null : await handle.readFile("utf8") };
+      return { current, modified: Number(stat.mtimeMs), content: fingerprint === null || current === fingerprint ? null : await handle.readFile("utf8") };
     } finally { await handle.close(); }
   }
 
@@ -116,8 +140,7 @@ export class PiSessionIndex {
   }
 
   private lookup(key: string) {
-    return this.db?.prepare("SELECT path, fingerprint FROM sessions WHERE key = ?").get(key) as
-      { path: string; fingerprint: string } | undefined;
+    return this.db?.prepare("SELECT path FROM sessions WHERE key = ?").get(key) as { path: string } | undefined;
   }
 
   /** Current transcript revision for one indexed session, or null when it is gone. */
@@ -127,9 +150,8 @@ export class PiSessionIndex {
     if (!row) { await this.list(); row = this.lookup(key); }
     const target = row;
     if (!target) return null;
-    // Passing the indexed fingerprint lets an unchanged transcript skip its content read.
     const found = await realpath(this.root)
-      .then(root => keyFor(root, target.path) === key ? this.read(root, target.path, target.fingerprint) : null)
+      .then(root => keyFor(root, target.path) === key ? this.read(root, target.path, null) : null)
       .catch(error => { if (!missing(error)) throw error; return null; });
     return found?.current ?? null;
   }
@@ -159,7 +181,7 @@ export class PiSessionIndex {
           const lines = records(found.content);
           const header = headerEntry(lines.next().value?.entry);
           if (header) {
-            const summary = summarize(header, lines, key, found.modified, found.current);
+            const { summary } = describe(header, lines, key, found.modified, found.current);
             current.set(key, { path, fingerprint: found.current, summary: JSON.stringify(summary) });
           }
         }
@@ -177,32 +199,25 @@ export class PiSessionIndex {
       .sort((a, b) => b.modified - a.modified || a.key.localeCompare(b.key));
   }
 
-  async detail(key: string, tip: number | null, offset: number) {
+  async detail(key: string, tip: number | null, offset: number, filters: TranscriptFilters) {
     if (!this.db) await this.list();
     let row = this.lookup(key);
     if (!row) { await this.list(); row = this.lookup(key); }
     const path = row?.path;
     if (!path || !/^(?:[^/]+\/)?[^/]+\.jsonl$/.test(path) || path.split("/").includes("..")) throw new PiSessionError(404, "Session not found.");
-    const found = await realpath(this.root).then(root => keyFor(root, path) === key ? this.read(root, path) : null)
+    const cached = this.snapshot?.summary.key === key ? this.snapshot : undefined;
+    const found = await realpath(this.root)
+      .then(root => keyFor(root, path) === key ? this.read(root, path, cached?.summary.revision) : null)
       .catch(error => { if (!missing(error)) throw error; return null; });
-    if (!found?.content) throw new PiSessionError(404, "Session not found.");
-    const lines = records(found.content);
-    const header = headerEntry(lines.next().value?.entry);
-    if (!header) throw new PiSessionError(404, "Session not found.");
-    const entries: { line: number; entry: Entry }[] = [];
-    let unreadable = 0;
-    for (const { line, entry } of lines) {
-      if (entry) entries.push({ line, entry });
-      else unreadable++;
-    }
-    const byId = new Map(entries.flatMap(record => typeof record.entry.id === "string" ? [[record.entry.id, record] as const] : []));
-    const parents = new Set(entries.map(({ entry }) => entry.parentId));
-    const latest = entries.at(-1);
-    const tips = byId.size ? entries.filter(record => record === latest || (typeof record.entry.id === "string" && !parents.has(record.entry.id))) : [];
+    if (!found) throw new PiSessionError(404, "Session not found.");
+    const snapshot = found.content === null ? cached : parseTranscript(found.content, key, found.modified, found.current);
+    if (!snapshot) throw new PiSessionError(404, "Session not found.");
+    if (found.content !== null) this.snapshot = found.content.length <= 8 * 1024 * 1024 ? snapshot : undefined;
+    const { summary, name, goal, entries, byId, latest, tips, unreadable } = snapshot;
     // A pinned tip can become an interior node when a live session appends.
     const selected = tip === null ? latest : entries.find(record => record.line === tip);
     if (tip !== null && (!selected || !byId.size)) throw new PiSessionError(400, "Unknown branch tip.");
-    if (selected && tips.length && !tips.includes(selected)) tips.push(selected);
+    const choices = selected && tips.length && !tips.includes(selected) ? [...tips, selected] : tips;
     // Legacy linear sessions are readable without migrating or rewriting them.
     let branch = entries;
     if (byId.size) {
@@ -215,14 +230,16 @@ export class PiSessionIndex {
       }
       branch.reverse();
     }
-    const page = branch.slice(offset, offset + 50);
-    return { summary: summarize(header, entries, key, found.modified, found.current), header, unreadable,
+    // The list can use a prompt as a title. Tier 1 must not expose an unselected prompt this way.
+    return { summary: filters.tier === 1 ? { ...summary, title: name || "Untitled session" } : summary,
+      unreadable: filters.errors || filters.tier >= 3 ? unreadable : 0,
       tip: tips.length ? selected?.line ?? null : null, latest: tips.length ? latest?.line ?? null : null,
-      tips: tips.map(({ line, entry }) => ({ line, id: entry.id, timestamp: entry.timestamp })),
-      entries: page, nextOffset: offset + page.length < branch.length ? offset + page.length : null };
+      tips: choices.map(({ line, entry }) => ({ line, id: typeof entry.id === "string" ? entry.id : undefined,
+        timestamp: typeof entry.timestamp === "string" ? entry.timestamp : undefined })),
+      ...transcriptPage(branch, summary.managed, goal, filters, offset) };
   }
 
   async close() {
-    try { await this.scanning; } finally { this.db?.close(); this.db = undefined; }
+    try { await this.scanning; } finally { this.db?.close(); this.db = undefined; this.snapshot = undefined; }
   }
 }

@@ -7,15 +7,15 @@ import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { createAppServer } from '../source/server.ts';
 import { SubmissionError } from '../source/backend/web-dispatch.ts';
-import { entry, header, jsonl, marker, message, piSessionsFixture } from './helpers/pi-sessions.mjs';
+import { entry, header, jsonl, marker, message, piSessionsFixture, transcriptEntries } from './helpers/pi-sessions.mjs';
 
 const root = await mkdtemp(join(tmpdir(), 'refainery-browser-sessions-'));
 process.env.REFAINERY_BIND = '0.0.0.0';
 let browser, server;
 try {
   const f = await piSessionsFixture(root);
-  await appendFile(f.managed, jsonl(...Array.from({ length: 50 }, (_, i) =>
-    message('assistant', `page-${i}`, i ? `page-${i - 1}` : 'new', `Page reply ${i}`))));
+  await appendFile(f.managed, jsonl(...transcriptEntries(), ...Array.from({ length: 50 }, (_, i) =>
+    message('assistant', `page-${i}`, i ? `page-${i - 1}` : 'saved', `Page reply ${i}`))));
   const submissions = [];
   const queued = { request: { id: 'request-queued', prompt: 'Queued fixture goal', rootAgent: 'root', priority: 'background' }, status: 'queued' };
   let active = [queued];
@@ -38,8 +38,9 @@ try {
   const origin = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ executablePath: process.env.REFAINERY_TEST_CHROMIUM, headless: true, args: ['--no-proxy-server'] });
   const page = await browser.newPage();
-  const errors = [];
+  const errors = [], external = [];
   page.on('pageerror', error => errors.push(error.message));
+  page.on('request', request => { if (request.url().startsWith('https://example.org')) external.push(request.url()); });
   await page.goto(origin);
   await page.getByRole('heading', { name: 'Pi sessions', exact: true }).waitFor();
   assert.equal(await page.locator('#session-entries').count(), 0);
@@ -104,15 +105,51 @@ try {
   assert.equal(await page.getByText('Alternative reply', { exact: true }).count(), 0);
   assert.equal(await page.evaluate(() => window.pwned), undefined);
   assert.equal(await page.locator('#session-entries script').count(), 0);
-  const future = page.locator('article').filter({ has: page.getByRole('heading', { name: 'unexpected_new_type' }) });
-  await future.getByText('Entry JSON').click();
-  await future.getByText(/Keep me verbatim/).waitFor();
-  await page.getByRole('button', { name: 'Load more entries' }).click();
+  const timeline = page.getByRole('region', { name: 'Transcript', exact: true });
+  const tier = page.getByRole('combobox', { name: 'Detail tier' });
+  const order = page.getByRole('combobox', { name: 'Order' });
+  const alwaysErrors = page.getByRole('checkbox', { name: 'Always show errors' });
+  const more = page.getByRole('button', { name: 'Load more entries' });
+  await timeline.locator('strong', { hasText: 'Formatted reply' }).waitFor();
+  await timeline.getByRole('table').waitFor();
+  assert.deepEqual(external, []);
+  assert.equal(await timeline.getByRole('link', { name: 'App link' }).count(), 0);
+  assert.equal(await timeline.getByText('Activity arguments', { exact: false }).count(), 0);
+  await more.click();
   await page.getByText('Page reply 49', { exact: true }).waitFor();
+
+  const filtered = page.waitForResponse(r => new URL(r.url()).searchParams.get('tier') === '1' && r.url().includes('/api/pi-sessions/'));
+  await tier.selectOption('1');
+  assert.doesNotMatch(await (await filtered).text(), /Formatted reply|Thinking with|Activity arguments/);
+  await timeline.getByText('Report was rejected').waitFor();
+  assert.equal(await timeline.getByText('Formatted reply').count(), 0);
+  await alwaysErrors.uncheck();
+  await page.getByRole('status').getByText('2 entries shown').waitFor();
+  assert.equal(await timeline.getByText('Report was rejected').count(), 0);
+  assert.equal(await more.isVisible(), false);
+  await tier.selectOption('3');
+  await timeline.getByText(/Keep me verbatim/).waitFor();
+  assert.equal(await timeline.locator('[data-kind="thinking"]').count(), 0);
+  await tier.selectOption('4');
+  await timeline.locator('em', { hasText: 'emphasis' }).waitFor();
+  assert.equal(await timeline.locator('script').count(), 0);
+
+  await order.selectOption('desc');
+  await timeline.locator('article').first().getByText('Page reply 49').waitFor();
+  await page.reload();
+  await timeline.locator('article').first().getByText('Page reply 49').waitFor();
+  assert.equal(await tier.inputValue(), '4');
+  assert.equal(await order.inputValue(), 'desc');
+  assert.equal(await alwaysErrors.isChecked(), false);
+  await more.click();
+  await timeline.getByRole('heading', { name: 'Submitted goal' }).waitFor();
   const branch = page.getByRole('combobox', { name: 'Branch' });
   await branch.selectOption({ label: await branch.locator('option').filter({ hasText: '· old ·' }).textContent() });
   await page.getByText('Alternative reply', { exact: true }).waitFor();
   assert.equal(await page.getByText('Latest reply', { exact: true }).count(), 0);
+  await tier.selectOption('2');
+  await timeline.getByText('Alternative reply', { exact: true }).waitFor();
+  assert.equal(await timeline.getByText('Latest reply', { exact: true }).count(), 0);
   await appendFile(f.managed, jsonl(entry('session_info', 'new-title', 'page-49', { name: 'Live rename' })));
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
   await page.getByRole('heading', { name: 'Live rename' }).waitFor();
@@ -141,9 +178,11 @@ try {
   await page.goto(`${origin}/#${detail.split('/').pop()}`);
   await page.waitForURL(`${origin}${detail}`);
   await page.getByRole('heading', { name: 'Live rename' }).waitFor();
+  await page.setViewportSize({ width: 375, height: 812 });
+  await timeline.getByText('Formatted reply').waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.goto(`${origin}/sessions/${'0'.repeat(64)}`);
   await page.getByRole('status').getByText('Session not found.').waitFor();
-  await page.setViewportSize({ width: 375, height: 812 });
   await page.getByRole('link', { name: '← All sessions' }).click();
   await list.getByRole('link', { name: /Live rename/ }).waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

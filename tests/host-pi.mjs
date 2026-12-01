@@ -204,6 +204,21 @@ test('host process delegates, reacts, saves native sessions, and allows interact
   const sessions = await fetch(f.networkUrl + '/api/pi-sessions').then(response => response.json());
   assert.equal(sessions.sessions.length, 2);
   assert.ok(sessions.sessions.every(session => session.managed?.runId === ended.runId));
+  for (const { key, managed } of sessions.sessions) {
+    const response = await fetch(`${f.networkUrl}/api/pi-sessions/${key}?tier=1&errors=0`);
+    assert.equal(response.status, 200);
+    const { entries } = await response.json();
+    assert.deepEqual(entries.map(card => card.kind), ['goal', 'report']);
+    const [goal, report] = entries;
+    assert.equal(report.context, 'complete');
+    if (managed.agentId === 'agent-001') {
+      assert.match(goal.body[0].html, /Evaluate the host fixture/);
+      assert.match(report.body[0].html, /Root finished/);
+    } else {
+      assert.match(goal.body[0].html, /Child only objective/);
+      assert.match(report.body[0].html, /Exact child report: 一行/);
+    }
+  }
   assert.doesNotMatch(parent + child, new RegExp(f.fixtureKey));
   const head = JSON.parse(parent.split('\n', 1)[0]);
   await assert.rejects(access(join(head.cwd, 'unsafe-batch-marker')), { code: 'ENOENT' });
@@ -296,7 +311,7 @@ exec "$REFAINERY_WRAPPED_PI" "$@"
   const { sessions } = await fetch(`${f.url}/api/pi-sessions`).then(r => r.json());
   const session = sessions.find(item => item.managed?.requestId === first.requestId);
   assert.ok(session);
-  const detail = await fetch(`${f.url}/api/pi-sessions/${session.key}`);
+  const detail = await fetch(`${f.url}/api/pi-sessions/${session.key}?tier=3`);
   assert.equal(detail.status, 200);
   assert.match(await detail.text(), /get_goal/);
   const next = await f.submit('Run after the other process died.');

@@ -1,0 +1,97 @@
+.session-detail { max-width: 72rem; padding-block: 1rem 2.5rem; }
+.transcript-back { display: inline-block; font-size: .82rem; margin-bottom: .9rem; }
+.transcript-heading { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: .6rem 1rem; }
+.transcript-kicker, .transcript-field label {
+  font-size: .69rem; font-weight: 650; letter-spacing: .085em; text-transform: uppercase;
+  color: var(--bs-secondary-color);
+}
+.transcript-kicker { margin: 0 0 .3rem; color: #e4a67c; }
+#session-title { margin: 0; font-size: clamp(1.45rem, 1rem + 1.7vw, 2.1rem); line-height: 1.15; overflow-wrap: anywhere; }
+.transcript-actions { display: flex; flex-wrap: wrap; gap: .35rem; }
+.transcript-actions .btn, #session-more { color: var(--bs-body-color); border-color: #565453; }
+#session-header { margin-block: .65rem .85rem; }
+.transcript-meta { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .7rem; color: var(--bs-secondary-color); font-size: .77rem; }
+.transcript-meta time { font-size: inherit; }
+.transcript-workspace { margin: .3rem 0 0; color: var(--bs-secondary-color); overflow-wrap: anywhere; font: .76rem/1.4 var(--bs-font-monospace); }
+
+.transcript-controls {
+  position: sticky; top: .4rem; z-index: 2; padding: .53rem .7rem .43rem;
+  background: #1a1b1d; border: 1px solid #45413e; border-radius: .55rem; box-shadow: 0 .25rem .85rem #0005;
+}
+.transcript-filter-row { display: flex; flex-wrap: wrap; gap: .35rem .75rem; align-items: end; }
+.transcript-field { display: grid; min-width: 0; gap: .17rem; }
+.transcript-field select { min-width: 0; background-color: #141517; font-size: .81rem; }
+.transcript-branch { flex: 1 1 11rem; }
+.transcript-errors { display: flex; gap: .42rem; align-items: center; min-height: 1.8rem; margin-left: auto; font-size: .81rem; cursor: pointer; }
+.transcript-errors input { accent-color: var(--furnace); }
+#tier-guide, .transcript-status { margin: .38rem 0 0; color: var(--bs-secondary-color); font-size: .76rem; }
+.transcript-status { margin: .7rem 0 .55rem; min-height: 1.15em; }
+
+.transcript-timeline {
+  --rail: .42rem;
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: .45rem;
+  position: relative; padding-left: 1.35rem;
+}
+.transcript-timeline:not(:empty)::before {
+  content: ''; position: absolute; top: .9rem; bottom: .6rem; left: var(--rail); border-left: 1px solid #484342;
+}
+.transcript-card {
+  --ink: #b9b6b1; --paper: #19191b;
+  position: relative; min-width: 0; padding: .48rem .7rem .63rem; border: 1px solid #363638;
+  border-radius: .45rem; background: var(--paper); overflow-wrap: anywhere; scroll-margin-top: 7rem;
+}
+.transcript-card::before {
+  content: ''; position: absolute; top: .74rem; left: -.95rem; width: .43rem; height: .43rem;
+  transform: translateX(-50%); border: 1px solid var(--ink); border-radius: 50%; background: var(--paper);
+}
+.transcript-card[data-kind="goal"], .transcript-card[data-kind="report"] { --ink: #ffb985; --paper: #231c19; border-color: #594134; }
+.transcript-card[data-kind="goal"]::before, .transcript-card[data-kind="report"]::before, .transcript-card.transcript-failed::before { background: var(--ink); }
+.transcript-card[data-kind="prompt"] { --ink: #a5caed; --paper: #182027; }
+.transcript-card[data-kind="answer"] { --ink: #a3ddd0; }
+.transcript-card[data-kind="thinking"] { --ink: #c6b0e3; --paper: #201d26; }
+.transcript-card[data-kind="call"], .transcript-card[data-kind="result"] { --ink: #d1c189; }
+.transcript-card.transcript-failed { --ink: #ffb3a7; --paper: #291d1e; border-color: #694043; }
+.transcript-card-header { display: flex; align-items: baseline; gap: .1rem .55rem; flex-wrap: wrap; }
+.transcript-card h2 { margin: 0; font-size: .83rem; font-weight: 650; color: var(--ink); }
+.transcript-context, .transcript-source { font: .71rem/1.4 var(--bs-font-monospace); color: var(--bs-secondary-color); }
+[data-kind="report"] .transcript-context {
+  padding-inline: .35rem; border: 1px solid currentColor; border-radius: .3rem;
+  color: var(--ink); font-size: .65rem; text-transform: uppercase; letter-spacing: .05em;
+}
+.transcript-source { margin-left: auto; font-variant-numeric: tabular-nums; }
+.transcript-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: .38rem; margin-top: .39rem; }
+.transcript-prose { font-size: .88rem; line-height: 1.48; min-width: 0; overflow-x: auto; }
+.transcript-prose :is(p, pre, ul, ol, blockquote, table) { margin: 0 0 .48rem; }
+.transcript-prose > :last-child { margin-bottom: 0; }
+.transcript-prose :is(ul, ol) { padding-left: 1.4rem; }
+.transcript-prose li > :is(ul, ol) { margin-bottom: 0; }
+.transcript-prose :is(h3, h4, h5, h6) { font-size: 1em; font-weight: 650; margin: .65em 0 .3em; }
+.transcript-prose > :first-child { margin-top: 0; }
+.transcript-prose blockquote { padding-left: .65rem; border-left: 2px solid #6e625c; color: #c8bfb8; }
+.transcript-prose blockquote > :last-child { margin-bottom: 0; }
+.transcript-prose :not(pre) > code { color: #ffd5b7; background: #0e0e11; border-radius: .2rem; padding-inline: .18em; }
+.transcript-prose pre, .transcript-plain {
+  padding: .42rem .55rem; color: #e1d9d1; background: #111214; border: 1px solid #ffffff1c; border-radius: .25rem;
+  font-size: .76rem; line-height: 1.42;
+}
+.transcript-plain { margin: 0; max-height: 23rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.transcript-prose pre code { color: inherit; }
+.transcript-prose table { border-collapse: collapse; font-size: .83em; }
+.transcript-prose :is(th, td) { border: 1px solid #494546; padding: .18rem .4rem; }
+.transcript-prose th { background: #ffffff0b; }
+.transcript-align-left { text-align: left; }
+.transcript-align-center { text-align: center; }
+.transcript-align-right { text-align: right; }
+.transcript-prose hr { margin: .6rem 0; }
+.transcript-image-note { font-style: italic; color: var(--bs-secondary-color); }
+.transcript-image { max-width: 100%; max-height: 30rem; object-fit: contain; justify-self: start; border-radius: .25rem; }
+#session-more { margin: .55rem 0 0 1.35rem; }
+@media (max-width: 575.98px) {
+  .transcript-controls { position: static; }
+  .transcript-errors { margin-left: 0; }
+  .transcript-timeline { --rail: .21rem; padding-left: .85rem; }
+  .transcript-card { padding-inline: .55rem; scroll-margin-top: .5rem; }
+  .transcript-card::before { left: -.64rem; width: .37rem; height: .37rem; }
+  .transcript-source { font-size: .65rem; }
+  #session-more { margin-left: .85rem; }
+}

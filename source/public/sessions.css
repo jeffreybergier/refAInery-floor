@@ -18,8 +18,3 @@
 .session-kind { background: var(--bs-tertiary-bg); color: var(--bs-secondary-color); border: 1px solid var(--bs-border-color); }
 .session-kind-managed { background: #30221b; color: var(--bs-link-color); border-color: #594032; }
 .session-unread { background: var(--furnace); color: #17110d; font-weight: 650; }
-.session-detail { overflow-wrap: anywhere; }
-.session-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-.session-detail summary { cursor: pointer; }
-.session-detail img { max-width: 100%; max-height: 32rem; object-fit: contain; }
-.session-detail .form-select { max-width: 36rem; }

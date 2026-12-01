@@ -19,6 +19,7 @@ const assets = new Map([
   ["/assets/sessions.js", ["./public/sessions.js", "text/javascript; charset=utf-8"]],
   ["/assets/session-detail.js", ["./public/session-detail.js", "text/javascript; charset=utf-8"]],
   ["/assets/sessions.css", ["./public/sessions.css", "text/css; charset=utf-8"]],
+  ["/assets/session-detail.css", ["./public/session-detail.css", "text/css; charset=utf-8"]],
   ["/assets/refainery.css", ["./public/refainery.css", "text/css; charset=utf-8"]],
   ["/assets/bootstrap.min.css", ["../node_modules/bootstrap/dist/css/bootstrap.min.css", "text/css; charset=utf-8"]],
 ]);
@@ -159,10 +160,15 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           const key = /^\/api\/pi-sessions\/([a-f0-9]{64})$/.exec(pathname)?.[1];
           if (!key) throw new PiSessionError(404, "Session not found.");
           const offset = params.get("offset") ?? "0", tip = params.get("tip");
-          if ([...params.keys()].some(p => !["offset", "tip"].includes(p) || params.getAll(p).length !== 1) ||
-              !/^\d{1,9}$/.test(offset) || (tip !== null && !/^[1-9]\d{0,8}$/.test(tip))) throw new PiSessionError(400, "Invalid session page.");
-          const detail = await piSessions.detail(key, tip === null ? null : Number(tip), Number(offset));
-          sendJSON(200, { ...detail, summary: withReadState(detail.summary, (await reads.all()).get(key)) });
+          const tier = params.get("tier") ?? "2", order = params.get("order") ?? "asc", errors = params.get("errors") ?? "1";
+          if ([...params.keys()].some(p => !["offset", "tip", "tier", "order", "errors"].includes(p) || params.getAll(p).length !== 1) ||
+              !/^\d{1,9}$/.test(offset) || (tip !== null && !/^[1-9]\d{0,8}$/.test(tip)) ||
+              !/^[1-4]$/.test(tier) || (order !== "asc" && order !== "desc") || (errors !== "0" && errors !== "1")) {
+            throw new PiSessionError(400, "Invalid session page.");
+          }
+          const detail = await piSessions.detail(key, tip === null ? null : Number(tip), Number(offset),
+            { tier: Number(tier) as 1 | 2 | 3 | 4, order, errors: errors === "1" });
+          sendJSON(200, { ...detail, summary: withReadState(detail.summary, await reads.get(key)) });
         }
       } catch (error) {
         sendJSON(error instanceof PiSessionError ? error.status : 503,

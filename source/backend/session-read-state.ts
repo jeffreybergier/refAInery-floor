@@ -66,6 +66,12 @@ export class SessionReadState {
     } catch (error) { db.close(); throw error; }
   }
 
+  async get(key: string): Promise<SessionRead | undefined> {
+    const db = await this.initialize();
+    const row = db.prepare("SELECT revision, read_at FROM session_reads WHERE key = ?").get(key) as Omit<Row, "key"> | undefined;
+    return row && { readAt: row.read_at, revision: row.revision };
+  }
+
   async all() {
     const db = await this.initialize();
     const rows = db.prepare("SELECT key, revision, read_at FROM session_reads").all() as unknown as Row[];
