@@ -3,6 +3,8 @@ const entries = byId('session-entries'), branch = byId('branch-tip'), more = byI
 const liveEntries = byId('session-live-entries'), newMessages = byId('session-new');
 const tier = byId('session-tier'), order = byId('session-order'), errors = byId('session-errors'), usage = byId('session-usage');
 const branchControl = byId('branch-control'), markReadButton = byId('detail-mark-read');
+const followupForm = byId('session-followup'), followupPrompt = byId('followup-prompt');
+const followupSend = byId('followup-send'), followupStatus = byId('followup-status');
 const key = location.pathname.split('/').pop();
 const query = new URLSearchParams(location.search);
 tier.value = /^[1-4]$/.test(query.get('tier')) ? query.get('tier') : '2';
@@ -12,6 +14,43 @@ usage.checked = query.get('usage') === '1';
 let chosenTip = /^[1-9]\d{0,8}$/.test(query.get('tip')) ? query.get('tip') : '';
 let request, pageState, markRequest, opened = false;
 let cursor, busy = false, dirty = false, connected = false, branchOptions;
+let followup = null, sending = false, sendError = '';
+
+function positionFollowup() {
+  const next = order.value === 'desc' ? entries : newMessages;
+  if (followupForm.nextElementSibling !== next) next.before(followupForm);
+}
+
+function renderFollowup() {
+  followupForm.hidden = followup == null || !!chosenTip;
+  followupSend.disabled = sending || followup === 'running' || !followupPrompt.value.trim();
+  followupStatus.textContent = sending ? 'Sending…' : sendError || (followup === 'running' ? 'Pi is replying…' :
+    followup === 'failed' ? 'Pi did not finish successfully. Check the transcript before retrying.' : '');
+}
+
+followupPrompt.addEventListener('input', () => { sendError = ''; renderFollowup(); });
+followupForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (followupForm.hidden || followupSend.disabled) return;
+  const prompt = followupPrompt.value;
+  sending = true;
+  sendError = '';
+  renderFollowup();
+  try {
+    const response = await fetch(`/api/pi-sessions/${key}/prompt`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Refainery-Request': 'submit' },
+      body: JSON.stringify({ prompt }),
+    });
+    if (!response.ok) throw new Error((await response.json()).error);
+    if (followupPrompt.value === prompt) followupPrompt.value = '';
+  } catch (error) {
+    sendError = error.message || 'Could not send the follow-up.';
+  } finally {
+    sending = false;
+    renderFollowup();
+    void updateLive();
+  }
+});
 
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const dollars = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 8 });
@@ -150,7 +189,9 @@ function markThisRead() {
   return markRequest;
 }
 
-function renderHeader({ summary, tips, latest, job }) {
+function renderHeader({ summary, tips, latest, job, followup: nextFollowup }) {
+  followup = nextFollowup;
+  renderFollowup();
   title.textContent = summary.title;
   document.title = `${summary.title} · refAInery`;
   const metadata = element('div', null, 'transcript-meta');
@@ -336,6 +377,8 @@ markReadButton.addEventListener('click', () => void markThisRead());
 byId('detail-refresh').addEventListener('click', () => { chosenTip = ''; rememberView(); void show(0, true); });
 for (const control of [tier, order, branch, errors, usage]) control.addEventListener('change', () => {
   if (control === branch) chosenTip = branch.value;
+  positionFollowup();
+  renderFollowup();
   rememberView();
   void show();
 });
@@ -345,12 +388,13 @@ more.addEventListener('click', () => {
     void show(pageState.nextOffset);
   }
 });
+positionFollowup();
 void show();
 const stream = new EventSource(`/api/pi-sessions/events?key=${key}`);
 stream.addEventListener('session', event => {
   connected = true;
   if (JSON.parse(event.data).available) void updateLive();
-  else status.textContent = 'Session not found.';
+  else { followup = null; renderFollowup(); status.textContent = 'Session not found.'; }
 });
 stream.onerror = () => { connected = false; };
 setInterval(() => { if (!connected && !document.hidden) void updateLive(); }, 5000);

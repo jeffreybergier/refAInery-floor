@@ -25,6 +25,7 @@ try {
   let active = [queued];
   server = createAppServer({
     enabled: () => true, busy: () => true,
+    followupPi: () => ({ executable: '/no-model-calls-in-browser-test' }),
     activeRequests: () => active,
     cancel: async id => { assert.equal(id, queued.request.id); active = []; },
     requestStatus: () => ({ request: { id: 'request-fixture', prompt: 'Fixture goal' }, status: 'running' }),
@@ -250,6 +251,41 @@ try {
   await page.getByRole('link', { name: '← All sessions' }).click();
   await list.getByRole('link', { name: /Live rename/ }).waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const desktopLink = row(/Desktop conversation/).getByRole('link');
+  const desktopURL = await desktopLink.getAttribute('href');
+  await desktopLink.click();
+  const composer = page.locator('#session-followup');
+  const prompt = page.getByRole('textbox', { name: 'Send a follow-up' });
+  await prompt.waitFor();
+  const precedes = (a, b) => page.evaluate(([a, b]) => !!(document.querySelector(a).compareDocumentPosition(document.querySelector(b)) &
+    Node.DOCUMENT_POSITION_FOLLOWING), [a, b]);
+  await order.selectOption('asc');
+  assert.ok(await precedes('#session-live-entries', '#session-followup'));
+  const draft = '@literal\nSecond line.';
+  await prompt.fill(draft);
+  await order.selectOption('desc');
+  assert.ok(await precedes('#session-followup', '#session-entries'));
+  assert.equal(await prompt.inputValue(), draft);
+  let attempts = 0;
+  await page.route(`**/api/pi-sessions/${desktopURL.split('/').pop()}/prompt`, async route => {
+    assert.deepEqual(route.request().postDataJSON(), { prompt: draft });
+    if (++attempts === 1) await route.fulfill({ status: 503, json: { error: 'Fixture failed to start.' } });
+    else await route.fulfill({ status: 202, json: { accepted: true } });
+  });
+  const send = composer.getByRole('button', { name: 'Send', exact: true });
+  await send.click();
+  await composer.getByText('Fixture failed to start.').waitFor();
+  assert.equal(await prompt.inputValue(), draft);
+  await send.click();
+  await page.waitForFunction(() => document.querySelector('#followup-prompt').value === '');
+  await appendFile(f.desktop, jsonl(message('assistant', 'composer-reply', 'newer-reply', 'Saved composer reply')));
+  await timeline.getByText('Saved composer reply').waitFor();
+  await page.goto(`${origin}${desktopURL}?tip=3`);
+  await timeline.getByText('Desktop conversation', { exact: true }).waitFor();
+  assert.equal(await composer.isVisible(), false);
+  await page.goto(`${origin}${detail}`);
+  await timeline.getByText('Formatted reply').waitFor();
+  assert.equal(await composer.isVisible(), false);
   assert.deepEqual(errors, []);
   console.log('Browser session checks passed.');
 } finally {

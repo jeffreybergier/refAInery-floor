@@ -30,6 +30,7 @@ export class SessionLive {
     load: () => Promise<Row[]>;
     loadQueue: () => unknown;
     requestRevision: (id: string) => string | undefined;
+    followupRevision?: (key: string) => string;
   };
 
   constructor(source: SessionLive["source"]) { this.source = source; }
@@ -116,7 +117,8 @@ export class SessionLive {
       for (const client of this.clients) {
         if (client.key) {
           const row = next.get(client.key);
-          const revision = row && JSON.stringify([row.revision, row.requestId && this.source.requestRevision(row.requestId)]);
+          const revision = row && JSON.stringify([row.revision, row.requestId && this.source.requestRevision(row.requestId),
+            this.source.followupRevision?.(client.key)]);
           if (!client.ready || client.revision !== revision) this.write(client, event("session", { available: revision !== undefined }));
           client.revision = revision;
         } else {

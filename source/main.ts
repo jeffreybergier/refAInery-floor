@@ -14,7 +14,7 @@ async function main() {
   let control: Awaited<ReturnType<typeof listenForControl>> | undefined;
   const stop = () => {
     control?.close(); server.closeLive(); server.close();
-    return dispatcher.stop();
+    return Promise.all([server.closeFollowups(), dispatcher.stop()]);
   };
   try {
     // Validate configuration and acquire coordinator state before opening the listeners,

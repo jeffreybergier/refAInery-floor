@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdir, open, readdir, realpath } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { managedEntryType, type ManagedSession } from "../pi-session-marker.ts";
 import { object, transcriptPage, type Entry, type SessionRecord, type TranscriptFilters } from "./session-transcript.ts";
@@ -204,20 +204,37 @@ export class PiSessionIndex {
       .sort((a, b) => b.modified - a.modified || a.key.localeCompare(b.key));
   }
 
-  async detail(key: string, tip: number | null, offset: number, filters: TranscriptFilters, after?: string) {
+  private async loadTranscript(key: string) {
     if (!this.db) await this.list();
     let row = this.lookup(key);
     if (!row) { await this.list(); row = this.lookup(key); }
     const path = row?.path;
     if (!path || !/^(?:[^/]+\/)?[^/]+\.jsonl$/.test(path) || path.split("/").includes("..")) throw new PiSessionError(404, "Session not found.");
     const cached = this.snapshot?.summary.key === key ? this.snapshot : undefined;
-    const found = await realpath(this.root)
-      .then(root => keyFor(root, path) === key ? this.read(root, path, cached?.summary.revision) : null)
-      .catch(error => { if (!missing(error)) throw error; return null; });
+    const root = await realpath(this.root).catch(error => { if (!missing(error)) throw error; return null; });
+    if (!root || keyFor(root, path) !== key) throw new PiSessionError(404, "Session not found.");
+    const found = await this.read(root, path, cached?.summary.revision).catch(error => { if (!missing(error)) throw error; return null; });
     if (!found) throw new PiSessionError(404, "Session not found.");
     const snapshot = found.content === null ? cached : parseTranscript(found.content, key, found.modified, found.current);
     if (!snapshot) throw new PiSessionError(404, "Session not found.");
     if (found.content !== null) this.snapshot = found.content.length <= 8 * 1024 * 1024 ? snapshot : undefined;
+    return { snapshot, file: join(root, path) };
+  }
+
+  async followupTarget(key: string) {
+    const { snapshot, file } = await this.loadTranscript(key);
+    if (snapshot.summary.managed) {
+      throw new PiSessionError(409, "Managed sessions do not accept follow-ups here.");
+    }
+    const { cwd } = snapshot.summary;
+    if (snapshot.unreadable || !isAbsolute(cwd) || cwd.includes("\0")) {
+      throw new PiSessionError(409, "This session cannot be safely resumed.");
+    }
+    return { file, cwd };
+  }
+
+  async detail(key: string, tip: number | null, offset: number, filters: TranscriptFilters, after?: string) {
+    const { snapshot } = await this.loadTranscript(key);
     const { summary, name, goal, entries, byId, latest, tips, unreadable } = snapshot;
     // A pinned tip can become an interior node when a live session appends.
     const selected = tip === null ? latest : entries.find(record => record.line === tip);

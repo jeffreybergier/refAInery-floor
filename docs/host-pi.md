@@ -54,10 +54,17 @@ npm run submit -- --prompt-file request.md
 Start and submit in separate terminals. The server accepts work at startup and
 may run previously queued requests. `REFAINERY_PORT` defaults to `8000`. Use
 `REFAINERY_BIND=0.0.0.0` only on a trusted network: anyone who can reach the
-chosen address and port can view desktop and managed Pi sessions and submit
-or cancel jobs without a login. The same UI is served on either bind. Host and
+chosen address and port can view desktop and managed Pi sessions, send chat
+follow-ups, and submit or cancel jobs without a login. The same UI is served on either bind. Host and
 same-origin checks still apply. The machine's hostname, `.local`
 name and IPv4 address work; use `REFAINERY_NETWORK_HOSTNAMES` for additional names.
+
+On an ordinary Pi session's detail page, **Send a follow-up** resumes the latest
+branch in the session's original working directory. Exit terminal Pi before
+sending to avoid concurrent writers. Web follow-ups run once as chat only (no
+tools, extensions, skills, or MCP), outside the goal queue. The transcript
+updates from saved Pi history; the page does not need to stay open. Interrupted
+follow-ups are not replayed.
 
 The [systemd user unit](../examples/systemd/refainery-native.service) is an
 example for the standard checkout. Verify paths and any service-specific `PATH`,

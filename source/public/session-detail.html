@@ -68,6 +68,13 @@
       <div id="session-entries" class="transcript-timeline" aria-label="Transcript" role="region" aria-busy="true"></div>
       <button id="session-more" class="btn btn-sm btn-outline-secondary" type="button" hidden>Load more entries</button>
       <div id="session-live-entries" class="transcript-timeline" aria-label="Live entries after unloaded history" role="region" hidden></div>
+      <form id="session-followup" class="transcript-followup" hidden>
+        <label for="followup-prompt" class="form-label">Send a follow-up</label>
+        <textarea id="followup-prompt" class="form-control" rows="3" maxlength="65536" required aria-describedby="followup-hint"></textarea>
+        <p id="followup-hint" class="form-text">Chat only (no tools). Exit terminal Pi before continuing the same session here.</p>
+        <button id="followup-send" class="btn btn-sm btn-primary" type="submit">Send</button>
+        <span id="followup-status" class="form-text" role="status"></span>
+      </form>
       <button id="session-new" class="btn btn-sm btn-primary transcript-new" type="button" hidden>New messages</button>
       <noscript><p>Enable JavaScript to browse Pi sessions.</p></noscript>
     </main>

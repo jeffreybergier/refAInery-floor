@@ -12,6 +12,7 @@ import { priorities, type Priority } from "./backend/scheduler.ts";
 import { cursorPattern, PiSessionError, PiSessionIndex, type SessionSummary } from "./backend/pi-session-index.ts";
 import { SessionLive } from "./backend/session-live.ts";
 import { SessionReadState, type SessionRead } from "./backend/session-read-state.ts";
+import { SessionFollowups } from "./backend/session-followup.ts";
 
 const assets = new Map([
   ["/", ["./public/sessions.html", "text/html; charset=utf-8"]],
@@ -48,7 +49,8 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
   // viewer still works, only forgetting unread state when the process stops.
   const reads = piSessions ? (dispatch?.sessionReads?.() ?? new SessionReadState(readStateDirectory ? { directory: readStateDirectory } : {})) : undefined;
   const job = (id?: string) => id ? dispatch?.requestStatus?.(id) : undefined;
-  const live = piSessions && reads && piSessionsDirectory ? new SessionLive({
+  const followups = new SessionFollowups(() => live?.invalidate());
+  const live: SessionLive | undefined = piSessions && reads && piSessionsDirectory ? new SessionLive({
     directory: piSessionsDirectory,
     async load() {
       const sessions = await piSessions.list();
@@ -60,6 +62,7 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
       });
     },
     loadQueue: () => (dispatch?.activeRequests?.() ?? []).map(requestSummary),
+    followupRevision: key => followups.revision(key),
     requestRevision(id) {
       const item = job(id);
       return item && JSON.stringify([item.status, item.cancelRequested]);
@@ -88,7 +91,8 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
     const detail = /^\/api\/requests\/(request-[A-Za-z0-9-]+)$/.exec(pathname);
     const cancellation = /^\/api\/requests\/(request-[A-Za-z0-9-]+)\/cancel$/.exec(pathname);
     const requestAPI = pathname === "/api/requests" || detail;
-    if ((pathname === "/api/requests" || cancellation) && request.method === "POST") {
+    const promptRoute = /^\/api\/pi-sessions\/([a-f0-9]{64})\/prompt$/.exec(pathname);
+    if ((pathname === "/api/requests" || cancellation || promptRoute) && request.method === "POST") {
       if (!(network ? acceptedHost : name === "127.0.0.1" || name === "localhost") || origin !== `http://${host}` || request.headers["x-refainery-request"] !== "submit" ||
           (fetchSite && fetchSite !== "same-origin")) {
         sendJSON(403, { error: "Same-origin submission required." }); return;
@@ -106,6 +110,20 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           size += chunk.length;
           if (size > 512 * 1024) { request.resume(); sendJSON(413, { error: "Request is too large (maximum 65,536 characters)." }); return; }
           chunks.push(Buffer.from(chunk));
+        }
+        if (promptRoute) {
+          const pi = dispatch.followupPi?.();
+          if (!piSessions || !pi) throw new SubmissionError(503, "Follow-ups are unavailable.");
+          let prompt: string;
+          try {
+            const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+            if (!body || Object.keys(body).length !== 1) throw new Error("Invalid body");
+            prompt = requireText(body.prompt);
+          } catch { throw new SubmissionError(400, "Enter a follow-up of 1–65,536 characters."); }
+          const key = promptRoute[1];
+          await followups.send(key, prompt, pi, () => piSessions.followupTarget(key));
+          sendJSON(202, { accepted: true });
+          return;
         }
         let prompt: string;
         let rootAgent: string | undefined;
@@ -132,8 +150,9 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
         }
         sendJSON(202, await dispatch.submit(prompt, rootAgent, { priority, sourceRequestId }));
       } catch (error) {
-        sendJSON(error instanceof SubmissionError ? error.status : 503,
-          { error: error instanceof SubmissionError ? error.message : "Submission could not be confirmed. Retry unchanged to avoid duplication." });
+        if (error instanceof SubmissionError || error instanceof PiSessionError) sendJSON(error.status, { error: error.message });
+        else sendJSON(503, { error: promptRoute ? "The follow-up could not be confirmed. Check the transcript before retrying."
+          : "Submission could not be confirmed. Retry unchanged to avoid duplication." });
       }
       return;
     }
@@ -199,7 +218,8 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
             { tier: Number(tier) as 1 | 2 | 3 | 4, order, errors: errors === "1", usage: usage === "1" }, after ?? undefined);
           const item = job(detail.summary.managed?.requestId);
           sendJSON(200, { ...detail, summary: withReadState(detail.summary, await reads.get(key)),
-            job: item ? { status: item.status, cancelRequested: item.cancelRequested } : null });
+            job: item ? { status: item.status, cancelRequested: item.cancelRequested } : null,
+            followup: tip === null && !detail.summary.managed && dispatch?.followupPi?.() ? followups.status(key) : null });
         }
       } catch (error) {
         sendJSON(error instanceof PiSessionError ? error.status : 503,
@@ -245,8 +265,9 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
   server.on("close", () => {
     unsubscribe?.();
     live?.close();
+    void followups.close();
     void piSessions?.close().catch(() => {});
     void reads?.close().catch(() => {});
   });
-  return Object.assign(server, { closeLive: () => live?.close() });
+  return Object.assign(server, { closeLive: () => live?.close(), closeFollowups: () => followups.close() });
 }

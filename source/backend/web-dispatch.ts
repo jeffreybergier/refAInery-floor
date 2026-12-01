@@ -26,6 +26,7 @@ export interface WebDispatch {
   catalog?(): ReturnType<typeof selectableRootCatalog> | undefined;
   /** Durable read receipts, stored beside the queue instead of in a database per feature. */
   sessionReads?(): SessionReadState | undefined;
+  followupPi?(): HostPi | undefined;
 }
 export class SubmissionError extends Error {
   readonly status: number;
@@ -49,6 +50,7 @@ export class RequestDispatcher implements WebDispatch {
   onQueueChange(listener: () => void) { return this.runtime?.db.onChange(listener); }
   requestStatus(id: string) { return typeof id === "string" ? this.runtime?.db.get(id) : undefined; }
   halted() { return this.failed; }
+  followupPi() { return this.enabled() ? this.runtime?.pi : undefined; }
   sessionReads() {
     const file = this.runtime?.db.stateFile;
     if (!file) return undefined;

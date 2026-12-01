@@ -138,6 +138,56 @@ async function fixture(t, respond) {
 
 function toolNames(call) { return call.body.tools.map(tool => tool.function.name).sort(); }
 
+test('web follow-up resumes one ordinary Pi transcript and guards concurrent sends', { timeout: 30_000 }, async t => {
+  let release;
+  const replying = new Promise(resolve => { release = resolve; });
+  const f = await fixture(t, async (call, n) => {
+    assert.equal(call.auth, 'Bearer ' + f.fixtureKey);
+    if (n === 1) return { text: 'Original fixture reply' };
+    assert.equal(n, 2);
+    assert.deepEqual(call.body.tools ?? [], []);
+    assert.match(JSON.stringify(call.body.messages), /Original fixture reply/);
+    assert.doesNotMatch(JSON.stringify(call.body.messages), /User profile extension fixture/);
+    await replying;
+    return { text: 'A fixture follow-up reply' };
+  });
+  const prompt = '@literal\n--still literal';
+  const seed = exec(pi, ['--print', '--no-approve', '--no-mcp', '--no-extensions', '--no-tools',
+    '--provider', 'loopback', '--model', 'fixture', 'Original fixture question'], { env: f.env, cwd: f.workspace, timeout: 10_000 });
+  seed.child.stdin.end();
+  await seed;
+  await f.start();
+  const list = async () => (await fetch(f.url + '/api/pi-sessions').then(r => r.json())).sessions;
+  const [session] = await list();
+  assert.equal(session.cwd, f.workspace);
+  assert.equal(session.managed, null);
+  const path = `/api/pi-sessions/${session.key}`;
+  const detail = () => fetch(f.url + path).then(r => r.json());
+  const post = data => f.post(path + '/prompt', data);
+  assert.equal((await detail()).followup, 'idle');
+  assert.equal((await f.post(path + '/prompt', { prompt }, f.url, 'http://other.example')).status, 403);
+  assert.equal((await post({ prompt: '  ' })).status, 400);
+  assert.equal((await post({ prompt, cwd: '/tmp' })).status, 400);
+  assert.equal((await f.post(`/api/pi-sessions/${'0'.repeat(64)}/prompt`, { prompt })).status, 404);
+  try {
+    assert.equal((await post({ prompt })).status, 202);
+    assert.equal((await detail()).followup, 'running');
+    assert.equal((await post({ prompt })).status, 409);
+    await until(() => f.calls.length === 2);
+  } finally { release(); }
+  await until(async () => {
+    const data = await detail();
+    return data.followup === 'idle' && JSON.stringify(data.entries).includes('A fixture follow-up reply');
+  });
+  assert.match(JSON.stringify(f.calls[1].body.messages), /@literal\\n--still literal/);
+  assert.deepEqual((await list()).map(s => s.key), [session.key]);
+  assert.deepEqual(f.fixtureErrors, []);
+  await rm(f.workspace, { recursive: true });
+  assert.equal((await post({ prompt })).status, 503);
+  await until(async () => (await detail()).followup === 'failed');
+  assert.equal(f.calls.length, 2);
+});
+
 test('host process delegates, reacts, saves native sessions, and allows interactive takeover', { timeout: 30_000 }, async t => {
   const f = await fixture(t, (call, n) => {
     assert.equal(call.auth, 'Bearer ' + f.fixtureKey);
@@ -207,7 +257,9 @@ test('host process delegates, reacts, saves native sessions, and allows interact
   for (const { key, managed } of sessions.sessions) {
     const response = await fetch(`${f.networkUrl}/api/pi-sessions/${key}?tier=1&errors=0`);
     assert.equal(response.status, 200);
-    const { entries } = await response.json();
+    const { entries, followup } = await response.json();
+    assert.equal(followup, null);
+    assert.equal((await f.post(`/api/pi-sessions/${key}/prompt`, { prompt: 'Not a goal' }, f.networkUrl)).status, 409);
     assert.deepEqual(entries.map(card => card.kind), ['goal', 'report']);
     const [goal, report] = entries;
     assert.equal(report.context, 'complete');
