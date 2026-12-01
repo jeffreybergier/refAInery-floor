@@ -30,6 +30,7 @@
     try {
       const [catalog, service] = await Promise.all([read('/api/agents'), read('/api/status')]);
       const previous = [agent.value, retry?.rootAgent, catalog.rootAgent].find(id => catalog.agents.some(item => item.id === id));
+      // @relation(RF-SW-FLOOR-005, scope=line, role=Implementation)
       agent.replaceChildren(...catalog.agents.map(({ id, name }) => new Option(`${name} (${id})`, id)));
       agent.value = previous ?? '';
       ready = Boolean(agent.value && service.enabled);

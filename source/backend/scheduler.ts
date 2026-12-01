@@ -1,3 +1,4 @@
+// @relation(RF-SW-FLOOR-009, scope=line, role=Implementation)
 export const priorities = ["user-interactive", "user-initiated", "background"] as const;
 export type Priority = typeof priorities[number];
 export const priorityRank = (priority: Priority) => priorities.indexOf(priority);
@@ -23,6 +24,7 @@ export class ProviderScheduler {
   }
   session(identity: SessionIdentity) {
     if (this.stopped) throw cancelled();
+    // @relation(RF-SW-FLOOR-010, scope=line, role=Implementation)
     const pool = this.pools.get(identity.provider);
     if (!pool || !priorities.includes(identity.priority)) throw new Error("Unknown provider or priority");
     if ([...pool.sessions].some(s => s.identity.requestId === identity.requestId && s.identity.agentId === identity.agentId)) {
@@ -50,14 +52,20 @@ export class ProviderScheduler {
   }
   drain(pool: Pool) {
     if (this.stopped) return;
+    // @relation(RF-SW-FLOOR-010, scope=range_start, role=Implementation)
     let seats = pool.limit ? pool.limit - [...pool.sessions].filter(s => s.held).length : Infinity;
     if (seats <= 0) return;
+    // @relation(RF-SW-FLOOR-010, scope=range_end)
+    // @relation(RF-SW-FLOOR-009, scope=range_start, role=Implementation)
     const pending = [...pool.sessions].filter(s => s.waiter).sort((a, b) =>
       priorityRank(a.identity.priority) - priorityRank(b.identity.priority) || a.waiter!.order - b.waiter!.order);
+    // @relation(RF-SW-FLOOR-009, scope=range_end)
+    // @relation(RF-SW-FLOOR-010, scope=range_start, role=Implementation)
     for (const slot of pending) {
       if (seats-- <= 0) break;
       slot.grant();
     }
+    // @relation(RF-SW-FLOOR-010, scope=range_end)
   }
 }
 
@@ -77,6 +85,7 @@ export class ExecutionSlot {
     if (this.waiter) throw new Error("Concurrent scheduling on one agent");
     await new Promise<void>((resolve, reject) => {
       const abort = () => this.cancelWait();
+      // @relation(RF-SW-FLOOR-009, scope=line, role=Implementation)
       this.waiter = { order: this.scheduler.order(), resolve, reject,
         cleanup: () => signal?.removeEventListener("abort", abort) };
       signal?.addEventListener("abort", abort, { once: true });

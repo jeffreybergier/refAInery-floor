@@ -37,15 +37,19 @@ export class SessionLive {
   constructor(source: SessionLive["source"]) { this.source = source; }
 
   connect(response: ServerResponse, key?: string) {
+    // @relation(RF-SW-FLOOR-046, scope=line, role=Implementation)
     if (this.clients.size >= 64) { response.writeHead(503).end(); return; }
     const client: Client = { response, key };
     response.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no",
     });
     response.write("retry: 2000\n\n");
+    // @relation(RF-SW-FLOOR-046, scope=line, role=Implementation)
     this.clients.add(client);
     response.on("close", () => {
+      // @relation(RF-SW-FLOOR-046, scope=line, role=Implementation)
       this.clients.delete(client);
+      // @relation(RF-SW-FLOOR-045, scope=line, role=Implementation)
       if (!this.clients.size) this.stopWatching();
     });
     this.startWatcher();
@@ -87,6 +91,7 @@ export class SessionLive {
   queueChanged() { this.queueDirty = true; this.schedule(); }
 
   private schedule() {
+    // @relation(RF-SW-FLOOR-045, scope=line, role=Implementation)
     if (!this.clients.size) return;
     this.dirty = true;
     if (!this.running && !this.timer) this.timer = setTimeout(() => {
@@ -113,7 +118,9 @@ export class SessionLive {
       const next = refreshSessions ? new Map((await this.source.load()).map(row => [row.key, row])) : this.rows;
       // An in-flight index scan may finish after idle. Don't publish its
       // results to a new group of clients; they need a fresh baseline.
+      // @relation(RF-SW-FLOOR-045, scope=line, role=Implementation)
       if (generation !== this.generation) return;
+      // @relation(RF-SW-FLOOR-028, scope=range_start, role=Implementation)
       const upserts = refreshSessions ? [...next.values()].filter(row => row.revision !== this.rows.get(row.key)?.revision).map(row => row.view) : [];
       const removals = refreshSessions ? [...this.rows.keys()].filter(key => !next.has(key)) : [];
       const patch = upserts.length || removals.length ? event("sessions", { upserts, removals }) : undefined;
@@ -137,6 +144,7 @@ export class SessionLive {
         }
         client.ready = true;
       }
+      // @relation(RF-SW-FLOOR-028, scope=range_end)
       this.rows = next;
       this.queue = queue;
     } catch { this.queueDirty = this.sessionsDirty = true; /* Retry on the next invalidation or heartbeat. */ }
@@ -146,6 +154,7 @@ export class SessionLive {
     }
   }
 
+  // @relation(RF-SW-FLOOR-045, scope=range_start, role=Implementation)
   private stopWatching() {
     this.generation++;
     this.dirty = false;
@@ -158,6 +167,8 @@ export class SessionLive {
     this.rows.clear();
     this.queue = undefined;
   }
+
+  // @relation(RF-SW-FLOOR-045, scope=range_end)
 
   close() {
     for (const { response } of this.clients) response.end();

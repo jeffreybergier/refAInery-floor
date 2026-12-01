@@ -54,9 +54,11 @@ export class RequestDispatcher implements WebDispatch {
   sessionReads() {
     const file = this.runtime?.db.stateFile;
     if (!file) return undefined;
+    // @relation(RF-SW-FLOOR-027, scope=line, role=Implementation)
     return this.reads ??= new SessionReadState({ file, directory: stateRoot });
   }
   async start() {
+    // @relation(RF-SW-FLOOR-049, scope=line, role=Implementation)
     const agents = await loadAgentConfiguration(configRoot);
     const pi = await discoverHostPi(configRoot);
     const { agents: definitions, models } = pi.resolve(agents.agents);
@@ -68,30 +70,38 @@ export class RequestDispatcher implements WebDispatch {
     } catch (error) { db.close(); throw error; }
   }
   resumeQueue() {
+    // @relation(RF-SW-FLOOR-032, scope=line, role=Implementation)
     for (const item of this.activeRequests().filter(i => i.status === "queued").sort((a, b) =>
       priorityRank(a.request.priority!) - priorityRank(b.request.priority!) || a.request.receivedAt.localeCompare(b.request.receivedAt))) {
       this.launch(item);
     }
   }
+  // @relation(RF-SW-FLOOR-036, scope=range_start, role=Implementation)
   private halt() {
     this.failed = true;
     this.runtime?.scheduler.stop();
     for (const task of this.active.values()) task.controller.abort();
   }
+  // @relation(RF-SW-FLOOR-036, scope=range_end)
   async submit(prompt: string, rootAgent?: string, options: SubmitOptions = {}): Promise<Acceptance> {
     if (!this.enabled()) throw new SubmissionError(503, "The coordinator is not ready to accept submissions.");
     const catalog = this.catalog()!;
+    // @relation(RF-SW-FLOOR-005, scope=range_start, role=Implementation)
     rootAgent ??= catalog.rootAgent ?? undefined;
     if (!rootAgent || !catalog.agents.some(agent => agent.id === rootAgent)) {
       throw new SubmissionError(400, "Choose a selectable root agent from the current catalog.");
     }
+    // @relation(RF-SW-FLOOR-005, scope=range_end)
     const { db } = this.runtime!;
     try {
+      // @relation(RF-SW-FLOOR-004, scope=line, role=Implementation)
       const item = db.submit({ prompt, rootAgent, source: options.source ?? "web",
         priority: options.priority, sourceRequestId: options.sourceRequestId });
       if (item.status === "queued") this.launch(item);
+      // @relation(RF-SW-FLOOR-030, scope=line, role=Implementation)
       return { requestId: item.request.id, runId: item.runId, status: item.status };
     } catch (error) {
+      // @relation(RF-SW-FLOOR-006, scope=line, role=Implementation)
       if (error instanceof IntakeConflict) throw new SubmissionError(409, error.message);
       if (db.degraded) throw new SubmissionError(503, "Coordinator state write failed. Execution halted; inspect state before retrying.");
       throw new SubmissionError(400, "Invalid request, priority, or source request ID.");
@@ -126,6 +136,7 @@ export class RequestDispatcher implements WebDispatch {
       if (!db.degraded && (!signal.aborted || db.get(request.id)?.status === "starting")) {
         db.failToStart(request.id, signal.aborted);
       }
+    // @relation(RF-SW-FLOOR-037, scope=line, role=Implementation)
     } finally { slot?.close(); }
   }
   async cancel(requestId: string) {
@@ -135,9 +146,11 @@ export class RequestDispatcher implements WebDispatch {
     if (!item) throw new SubmissionError(404, "Unknown request.");
     if (item.status === "cancelled") return;
     if (!activeStatus(item.status)) throw new SubmissionError(409, "Request is no longer active.");
+    // @relation(RF-SW-FLOOR-031, scope=range_start, role=Implementation)
     try { db.cancel(requestId); }
     catch { throw new SubmissionError(503, "Could not durably record cancellation."); }
     this.active.get(requestId)?.controller.abort();
+    // @relation(RF-SW-FLOOR-031, scope=range_end)
   }
   stop(): Promise<void> {
     if (this.shutdown) return this.shutdown;
@@ -157,6 +170,7 @@ export class RequestDispatcher implements WebDispatch {
 
 /** Private local CLI channel. One JSON frame per socket. */
 export async function listenForControl(dispatcher: RequestDispatcher, path = controlSocket) {
+  // @relation(RF-SW-FLOOR-040, scope=range_start, role=Implementation)
   if (path === controlSocket) {
     await mkdir(controlDirectory, { mode: 0o700, recursive: true });
     const directory = await lstat(controlDirectory);
@@ -167,6 +181,7 @@ export async function listenForControl(dispatcher: RequestDispatcher, path = con
   try {
     const existing = await lstat(path);
     if (!existing.isSocket()) throw new Error("Refusing to replace a non-socket control path");
+    // @relation(RF-SW-FLOOR-040, scope=range_end)
     const stale = await new Promise<boolean>((resolve, reject) => {
       const probe = connect(path);
       probe.once("connect", () => { probe.destroy(); resolve(false); });
@@ -194,10 +209,12 @@ export async function listenForControl(dispatcher: RequestDispatcher, path = con
           socket.end("rejected: Malformed control frame\n"); return;
         }
         try {
+          // @relation(RF-SW-FLOOR-003, scope=range_start, role=Implementation)
           if (data.type === "submit") {
             const accepted = await dispatcher.submit(data.prompt, data.rootAgent,
               { priority: data.priority, sourceRequestId: data.sourceRequestId, source: "cli" });
             socket.end(JSON.stringify(accepted) + "\n");
+          // @relation(RF-SW-FLOOR-003, scope=range_end)
           } else if (data.type === "status") {
             socket.end(JSON.stringify(dispatcher.requestStatus(data.requestId) ?? null) + "\n");
           } else if (data.type === "cancel") {
@@ -210,6 +227,7 @@ export async function listenForControl(dispatcher: RequestDispatcher, path = con
     });
   });
   server.listen(path); await once(server, "listening");
+  // @relation(RF-SW-FLOOR-040, scope=line, role=Implementation)
   try { await chmod(path, 0o600); }
   catch (error) { server.close(); throw error; }
   return server;

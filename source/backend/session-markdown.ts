@@ -3,9 +3,11 @@ import { boxTable } from "./session-box-table.ts";
 
 // Session text is untrusted, including text from locally installed extensions.
 // No raw HTML, embedded remote resources, or relative links into the app.
+// @relation(RF-SW-FLOOR-043, scope=line, role=Implementation)
 const markdown = new MarkdownIt({ html: false, linkify: false });
 markdown.block.ruler.before("paragraph", "session_box_table", boxTable, { alt: ["paragraph", "reference"] });
 const { escapeHtml } = markdown.utils;
+// @relation(RF-SW-FLOOR-043, scope=range_start, role=Implementation)
 markdown.renderer.rules.link_open = (tokens, index, options, _env, renderer) => {
   const token = tokens[index];
   if (!/^https?:\/\//i.test(String(token.attrGet("href") ?? ""))) {
@@ -21,6 +23,7 @@ markdown.renderer.rules.image = (tokens, index, options, env, renderer) => {
   const label = renderer.renderInlineAsText(tokens[index].children ?? [], options, env);
   return `<span class="transcript-image-note">[Image${label ? `: ${escapeHtml(label)}` : ""}]</span>`;
 };
+// @relation(RF-SW-FLOOR-043, scope=range_end)
 // Markdown-it emits inline style for table alignment; use a fixed class instead (CSP).
 for (const rule of ["th_open", "td_open"]) {
   markdown.renderer.rules[rule] = (tokens, index, options, _env, renderer) => {

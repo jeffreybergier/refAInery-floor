@@ -71,6 +71,7 @@ function pickNumbers<Key extends string>(record: Entry, keys: readonly Key[]): N
   return values;
 }
 
+// @relation(RF-SW-FLOOR-024, scope=range_start, role=Implementation)
 function responseTier(content: unknown): TranscriptFilters["tier"] {
   if (typeof content === "string" && content.trim()) return 2;
   let tier: TranscriptFilters["tier"] | undefined;
@@ -107,6 +108,8 @@ function usageCard({ entry }: SessionRecord, { tier, usage: alwaysShow }: Transc
     stopReason: isAssistant ? string(source.stopReason) : undefined } };
 }
 
+// @relation(RF-SW-FLOOR-024, scope=range_end)
+
 // A report is a saved receipt, not prose or an attempted, rejected or off-branch tool call.
 function savedReports(branch: SessionRecord[], managed: ManagedSession | null) {
   const reports = new Map<number, Card>();
@@ -132,6 +135,7 @@ function savedReports(branch: SessionRecord[], managed: ManagedSession | null) {
   return reports;
 }
 
+// @relation(RF-SW-FLOOR-023, scope=range_start, role=Implementation)
 function* assistant(message: Entry, { tier, errors }: TranscriptFilters): Generator<Card> {
   const model = modelLabel(message.provider, message.model);
   const answer = (body: Piece[]): Card => ({ kind: "answer", title: "Agent reply", context: model, body });
@@ -170,6 +174,8 @@ function* assistant(message: Entry, { tier, errors }: TranscriptFilters): Genera
   }
 }
 
+// @relation(RF-SW-FLOOR-023, scope=range_end)
+
 function harnessErrors(details: Entry | null): Piece[] {
   if (!details) return [];
   const lifecycle = object(details.lifecycle) ?? details;
@@ -185,6 +191,7 @@ function harnessErrors(details: Entry | null): Piece[] {
   ];
 }
 
+// @relation(RF-SW-FLOOR-023, scope=range_start, role=Implementation)
 function* cards(record: SessionRecord, filters: TranscriptFilters, goal: number | undefined, report?: Card): Generator<Card> {
   const { entry, line } = record, { tier, errors } = filters;
   const message = entry.type === "message" ? object(entry.message) : null;
@@ -260,6 +267,8 @@ function* cards(record: SessionRecord, filters: TranscriptFilters, goal: number 
   }
 }
 
+// @relation(RF-SW-FLOOR-023, scope=range_end)
+
 function cardBody(piece: Piece) {
   if (piece.format === "markdown") return { format: "html" as const, html: renderSessionMarkdown(piece.text) };
   if (piece.format === "json") return { format: "plain" as const, text: JSON.stringify(piece.value, null, 2) };
@@ -276,20 +285,27 @@ export function transcriptPage(branch: SessionRecord[], managed: ManagedSession 
   // chosen order so it can be prepended to a newest-first view.
   const live = afterLine !== undefined;
   for (let step = 0; step < branch.length; step++) {
+    // @relation(RF-SW-FLOOR-025, scope=line, role=Implementation)
     const index = live || filters.order === "asc" ? step : branch.length - 1 - step;
     const record = branch[index];
     if (live && record.line <= afterLine) continue;
+    // @relation(RF-SW-FLOOR-042, scope=line, role=Implementation)
     const scoped = [...cards(record, filters, goal, reports.get(record.line))];
+    // @relation(RF-SW-FLOOR-024, scope=range_start, role=Implementation)
     const usage = usageCard(record, filters);
     if (usage) {
       if (filters.order === "asc") scoped.push(usage);
       else scoped.unshift(usage);
     }
+    // @relation(RF-SW-FLOOR-024, scope=range_end)
+    // @relation(RF-SW-FLOOR-025, scope=range_start, role=Implementation)
     if (!scoped.length) continue;
     if (seen < offset) { seen += scoped.length; continue; }
     // Keep source records (including their usage) together across page boundaries.
     if (entries.length && entries.length + scoped.length > pageSize) { nextOffset = seen; break; }
     seen += scoped.length;
+    // @relation(RF-SW-FLOOR-025, scope=range_end)
+    // @relation(RF-SW-FLOOR-042, scope=line, role=Implementation)
     for (const card of scoped) entries.push({ ...card, line: record.line, timestamp: string(record.entry.timestamp), body: card.body.map(cardBody) });
   }
   if (live && filters.order === "desc") entries.sort((a, b) => b.line - a.line);

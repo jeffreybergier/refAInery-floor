@@ -29,16 +29,21 @@ const assets = new Map([
 /** The transcript revision stays server-side; readers only get the derived state. */
 type SessionView = Omit<SessionSummary, "revision"> & { readAt: number | null; unread: boolean };
 
+// @relation(RF-SW-FLOOR-026, scope=range_start, role=Implementation)
 function withReadState({ revision, ...session }: SessionSummary, receipt?: SessionRead) {
   return { ...session, readAt: receipt?.readAt ?? null,
     unread: receipt === undefined || receipt.revision !== revision } satisfies SessionView;
 }
 
+// @relation(RF-SW-FLOOR-026, scope=range_end)
+// @relation(RF-SW-FLOOR-007, scope=range_start, role=Implementation)
 function requestSummary(item: QueueItem) {
   const { id, prompt, rootAgent, priority } = item.request;
   return { id, title: prompt.trim().replace(/\s+/g, " ").slice(0, 180), rootAgent, priority,
     status: item.status, runId: item.runId, cancelRequested: item.cancelRequested, error: item.error };
 }
+
+// @relation(RF-SW-FLOOR-007, scope=range_end)
 
 export function createAppServer(dispatch?: WebDispatch, configurationRoot = configRoot,
   cacheDirectory?: string, piSessionsDirectory?: string, readStateDirectory?: string) {
@@ -74,9 +79,11 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
   const assetResponses = new AssetResponses(assets);
   const server = createServer(async (request, response) => {
     response.setHeader("X-Content-Type-Options", "nosniff");
+    // @relation(RF-SW-FLOOR-044, scope=range_start, role=Implementation)
     response.setHeader("Content-Security-Policy",
       "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; " +
       "frame-ancestors 'none'; form-action 'self'");
+    // @relation(RF-SW-FLOOR-044, scope=range_end)
     response.setHeader("Referrer-Policy", "no-referrer");
     response.setHeader("Cache-Control", "no-store");
     const pathname = (request.url ?? "/").split("?")[0];
@@ -93,11 +100,13 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
     const requestAPI = pathname === "/api/requests" || detail;
     const promptRoute = /^\/api\/pi-sessions\/([a-f0-9]{64})\/prompt$/.exec(pathname);
     if ((pathname === "/api/requests" || cancellation || promptRoute) && request.method === "POST") {
+      // @relation(RF-SW-FLOOR-039, scope=range_start, role=Implementation)
       if (!(network ? acceptedHost : name === "127.0.0.1" || name === "localhost") || origin !== `http://${host}` || request.headers["x-refainery-request"] !== "submit" ||
           (fetchSite && fetchSite !== "same-origin")) {
         sendJSON(403, { error: "Same-origin submission required." }); return;
       }
       if (request.headers["content-type"] !== "application/json") { sendJSON(415, { error: "JSON required." }); return; }
+      // @relation(RF-SW-FLOOR-039, scope=range_end)
       // @relation(RF-SW-FLOOR-001, scope=range_start, role=Implementation)
       if (!dispatch?.enabled()) { sendJSON(503, { error: "Submission is unavailable. Check the server status." }); return; }
       // @relation(RF-SW-FLOOR-001, scope=range_end)
@@ -119,6 +128,7 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           let prompt: string;
           try {
             const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+            // @relation(RF-SW-FLOOR-019, scope=line, role=Implementation)
             if (!body || Object.keys(body).length !== 1) throw new Error("Invalid body");
             prompt = requireText(body.prompt);
           } catch { throw new SubmissionError(400, "Enter a follow-up of 1–65,536 characters."); }
@@ -136,6 +146,7 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           if (!body || Array.isArray(body) || Object.keys(body).some(key => !["prompt", "rootAgent", "priority", "sourceRequestId"].includes(key))) {
             throw new Error("Invalid body");
           }
+          // @relation(RF-SW-FLOOR-050, scope=line, role=Implementation)
           prompt = requireText(body.prompt);
           if (body.rootAgent !== undefined && (typeof body.rootAgent !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(body.rootAgent))) throw new Error("Invalid agent");
           rootAgent = body.rootAgent;
@@ -145,11 +156,14 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
               !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(body.sourceRequestId))) throw new Error("Invalid source request ID");
           sourceRequestId = body.sourceRequestId;
         } catch { sendJSON(400, { error: "Enter a goal of 1–65,536 characters and a valid root agent." }); return; }
+        // @relation(RF-SW-FLOOR-005, scope=range_start, role=Implementation)
         const catalog = dispatch.catalog?.() ?? selectableRootCatalog(await loadAgentConfiguration(configurationRoot));
         rootAgent ??= catalog.rootAgent ?? undefined;
         if (!rootAgent || !catalog.agents.some(agent => agent.id === rootAgent)) {
           sendJSON(400, { error: "Choose a selectable root agent from the current catalog." }); return;
         }
+        // @relation(RF-SW-FLOOR-005, scope=range_end)
+        // @relation(RF-SW-FLOOR-002, scope=line, role=Implementation)
         sendJSON(202, await dispatch.submit(prompt, rootAgent, { priority, sourceRequestId }));
       } catch (error) {
         if (error instanceof SubmissionError || error instanceof PiSessionError) sendJSON(error.status, { error: error.message });
@@ -166,6 +180,7 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
         sendJSON(403, { error: "Same-origin request required." }); return;
       }
       try {
+        // @relation(RF-SW-FLOOR-027, scope=range_start, role=Implementation)
         if (readReceipt[1]) {
           const revision = await piSessions.revision(readReceipt[1]);
           if (revision === null) { sendJSON(404, { error: "Session not found." }); return; }
@@ -175,6 +190,7 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           for (const session of sessions) await reads.record(session.key, session.revision);
           sendJSON(200, { marked: sessions.length });
         }
+        // @relation(RF-SW-FLOOR-027, scope=range_end)
         live?.invalidate();
       } catch { sendJSON(503, { error: "Read state could not be saved." }); }
       return;
@@ -199,11 +215,13 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           }
           if (request.method === "HEAD") { response.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" }).end(); return; }
           live.connect(response, key ?? undefined);
+        // @relation(RF-SW-FLOOR-021, scope=range_start, role=Implementation)
         } else if (pathname === "/api/pi-sessions" && !params.size) {
           const sessions = await piSessions.list();
           const receipts = await reads.all();
           await reads.prune(new Set(sessions.map(session => session.key)));
           sendJSON(200, { sessions: sessions.map(session => withReadState(session, receipts.get(session.key))) });
+        // @relation(RF-SW-FLOOR-021, scope=range_end)
         } else {
           const key = /^\/api\/pi-sessions\/([a-f0-9]{64})$/.exec(pathname)?.[1];
           if (!key) throw new PiSessionError(404, "Session not found.");
@@ -244,6 +262,7 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
         busy: dispatch?.busy() ?? false, halted: dispatch?.halted?.() ?? false }); return;
     }
     if (pathname === "/api/agents") {
+      // @relation(RF-SW-FLOOR-005, scope=line, role=Implementation)
       try { sendJSON(200, dispatch?.catalog?.() ?? selectableRootCatalog(await loadAgentConfiguration(configurationRoot))); }
       catch { sendJSON(503, { error: "Agent configuration is unavailable or invalid. Submission is unavailable." }); }
       return;

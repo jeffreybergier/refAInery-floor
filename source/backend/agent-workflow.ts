@@ -56,23 +56,28 @@ export class AgentWorkflow {
 
   settle(id: string, message: PersistedMessage | undefined) {
     const agent = this.instance(id), pending = this.state.pending;
+    // @relation(RF-SW-FLOOR-017, scope=line, role=Implementation)
     if (!agent.sessionId || !pending || this.state.activeAgentId !== id || this.state.status !== "running") {
       throw new Error("No pending action for the active agent");
     }
+    // @relation(RF-SW-FLOOR-034, scope=range_start, role=Implementation)
     const receipt = this.state.receipts[`${agent.sessionId}:${pending.callId}`];
     if (message?.role !== "toolResult" || message.toolCallId !== pending.callId || message.isError ||
         !receipt || message.toolName !== receipt.action || JSON.stringify(message.details) !== JSON.stringify(receipt.result)) {
       throw new Error("Workflow action was not acknowledged by its durable Pi tool result");
     }
+    // @relation(RF-SW-FLOOR-034, scope=range_end)
     this.state.pending = null;
     if (pending.kind === "assign") {
       this.state.activeAgentId = pending.childId;
     } else {
+      // @relation(RF-SW-FLOOR-018, scope=range_start, role=Implementation)
       agent.result = { status: pending.status, report: pending.report };
       agent.status = "completed";
       this.state.activeAgentId = agent.parentId;
       if (agent.parentId) this.instance(agent.parentId).status = "running";
       else this.state.status = pending.status === "complete" ? "completed" : pending.status;
+      // @relation(RF-SW-FLOOR-018, scope=range_end)
     }
     this.save();
     return pending.kind;
@@ -104,6 +109,7 @@ export class AgentWorkflow {
   async action(id: string, sessionId: string, callId: string, name: string, args: Record<string, unknown>, injected = false) {
     if (this.requiresRecovery) throw new Error("Coordinator state is degraded");
     const agent = this.instance(id);
+    // @relation(RF-SW-FLOOR-015, scope=line, role=Implementation)
     if (agent.sessionId !== sessionId) throw new Error("Agent session not authorized");
     const definition = this.configuration.agents.find(definition => definition.id === agent.agent)!;
     const key = `${sessionId}:${callId}`;
@@ -113,10 +119,12 @@ export class AgentWorkflow {
       if (previous.action !== name || previous.argsHash !== argsHash) throw new Error("Call identity reused");
       return previous.result;
     }
+    // @relation(RF-SW-FLOOR-015, scope=range_start, role=Implementation)
     if (this.state.status !== "running" || this.state.activeAgentId !== id || agent.status !== "running" || this.state.pending ||
         (injected ? !["get_goal", "agent_type_list"].includes(name) : !definition.availableTools.includes(name))) {
       throw new Error("Agent tool not authorized");
     }
+    // @relation(RF-SW-FLOOR-015, scope=range_end)
     if (name === "get_goal") {
       const { childOffset = 0, childLimit = 10 } = args;
       if (Object.keys(args).some(key => !["childOffset", "childLimit"].includes(key)) ||
@@ -135,27 +143,34 @@ export class AgentWorkflow {
     }
     let result: unknown;
     if (name === "spawn_agent") {
+      // @relation(RF-SW-FLOOR-015, scope=range_start, role=Implementation)
       if (Object.keys(args).some(key => !["kind", "title", "goal"].includes(key)) ||
           typeof args.kind !== "string" || !definition.allowedAgents.includes(args.kind)) throw new Error("Selection outside frozen agent allowlist");
+      // @relation(RF-SW-FLOOR-015, scope=range_end)
       if (typeof args.title !== "string" || [...args.title].length > 128) throw new Error("Invalid title");
       const title = requireText(args.title), assignment = requireText(args.goal);
       const childId = localIdentity("agent", this.state.agents.length + 1);
       this.state.agents.push({ id: childId, agent: args.kind, parentId: id, title, assignment,
         status: "pending", sessionId: null, result: null });
+      // @relation(RF-SW-FLOOR-013, scope=line, role=Implementation)
       agent.status = "waiting";
       this.state.pending = { kind: "assign", childId, callId };
       result = { agentID: childId, title };
     } else if (name === "update_goal") {
+      // @relation(RF-SW-FLOOR-018, scope=range_start, role=Implementation)
       const status = args.status;
       if (Object.keys(args).length !== 2 || (status !== "complete" && status !== "failed" && status !== "blocked")) {
         throw new Error("Invalid goal submission");
       }
       const report = requireText(args.report, Number.MAX_SAFE_INTEGER);
       this.state.pending = { kind: "finish", status, report, callId };
+      // @relation(RF-SW-FLOOR-018, scope=range_end)
       result = { saved: true, instanceId: id, status, report, completionDestination: agent.parentId ? "parent" : "user" };
     } else throw new Error("Unknown workflow tool");
+    // @relation(RF-SW-FLOOR-034, scope=range_start, role=Implementation)
     this.state.receipts[key] = { action: name, argsHash, result };
     this.save();
     return result;
+    // @relation(RF-SW-FLOOR-034, scope=range_end)
   }
 }

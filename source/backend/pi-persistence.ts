@@ -6,6 +6,7 @@ import type { PersistedMessage } from "./agent-workflow.ts";
 
 /** After Pi's prompt ends, read its last persisted message. A terminal tool
  * result may advance the job only after the file and directory are synced. */
+// @relation(RF-SW-FLOOR-033, scope=range_start, role=Implementation)
 export async function readPersistedMessage(path: string, sessionId: string, cwd: string, durable: boolean): Promise<PersistedMessage | undefined> {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -35,3 +36,4 @@ export async function readPersistedMessage(path: string, sessionId: string, cwd:
     return message;
   } finally { await file.close(); }
 }
+// @relation(RF-SW-FLOOR-033, scope=range_end)

@@ -169,14 +169,17 @@ export class HostConversation {
       details: { source: "harness-event", event: phase.event, ...(phase.data === undefined ? {} : { result: phase.data }), injected } } : null;
   }
   private async readLastMessage() {
+    // @relation(RF-SW-FLOOR-033, scope=line, role=Implementation)
     this.last = await readPersistedMessage(this.sessionFile, this.sessionId, this.workspace, this.binding.yielded());
   }
   async prompt(input: LifecycleInput, timeout: number) {
     // Hold one provider seat throughout the prompt, tools and compaction.
+    // @relation(RF-SW-FLOOR-011, scope=line, role=Implementation)
     await this.slot.acquire(this.controller.signal);
     let timer: ReturnType<typeof setTimeout> | undefined;
     this.active = true;
     try {
+      // @relation(RF-SW-FLOOR-012, scope=line, role=Implementation)
       if (timeout > 0) timer = setTimeout(() => { void this.abort().catch(() => {}); }, timeout);
       const send = async (phase: LifecycleInput) => {
         this.assertActive();
@@ -199,7 +202,9 @@ export class HostConversation {
         await send({ event: "finalAnswer", message: reminder });
       }
     } finally {
+      // @relation(RF-SW-FLOOR-012, scope=line, role=Implementation)
       clearTimeout(timer); this.active = false; this.phase = undefined;
+      // @relation(RF-SW-FLOOR-011, scope=line, role=Implementation)
       this.slot.release();
     }
   }

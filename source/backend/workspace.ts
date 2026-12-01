@@ -6,5 +6,6 @@ import { dirname } from "node:path";
  */
 export async function createWorkspace(workspace: string) {
   await mkdir(dirname(workspace), { recursive: true });
+  // @relation(RF-SW-FLOOR-041, scope=line, role=Implementation)
   await mkdir(workspace);
 }

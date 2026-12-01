@@ -64,6 +64,7 @@ const processAlive = async (pid: number) => {
 
 /** The owner claim is held for the process lifetime by the open descriptor and is
  * released by the OS after a crash; a lock left by a dead PID is reclaimed. */
+// @relation(RF-SW-FLOOR-035, scope=range_start, role=Implementation)
 async function claimOwnerLock(root: string) {
   const path = join(root, ownerLockFile), contents = `${process.pid}\n`;
   for (let attempts = 0; attempts < 3; attempts++) {
@@ -100,6 +101,8 @@ async function claimOwnerLock(root: string) {
   }
   throw new Error("Coordinator owner lock could not be claimed");
 }
+
+// @relation(RF-SW-FLOOR-035, scope=range_end)
 
 export class CoordinatorState {
   private db: DatabaseSync;
@@ -140,6 +143,7 @@ export class CoordinatorState {
       } finally { await file.close(); }
       return path;
     };
+    // @relation(RF-SW-FLOOR-035, scope=line, role=Implementation)
     const { handle: lock, path: lockPath } = await claimOwnerLock(root);
     let db: DatabaseSync | undefined;
     try {
@@ -181,15 +185,19 @@ export class CoordinatorState {
     try {
       this.db.exec("BEGIN IMMEDIATE");
       const result = operation();
+      // @relation(RF-SW-FLOOR-030, scope=line, role=Implementation)
       this.db.exec("COMMIT");
       for (const listener of this.listeners) queueMicrotask(listener);
       return result;
     } catch (error) {
+      // @relation(RF-SW-FLOOR-036, scope=range_start, role=Implementation)
       try { this.db.exec("ROLLBACK"); } catch { /* Already rolled back or BEGIN failed. */ }
       this.degraded = true; this.onFailure(); throw error;
+      // @relation(RF-SW-FLOOR-036, scope=range_end)
     }
   }
 
+  // @relation(RF-SW-FLOOR-032, scope=range_start, role=Implementation)
   recoverInterrupted() {
     this.transaction(() => {
       this.db.exec("UPDATE runs SET status = 'interrupted' WHERE status = 'running'");
@@ -199,18 +207,23 @@ export class CoordinatorState {
     });
   }
 
+  // @relation(RF-SW-FLOOR-032, scope=range_end)
+
   get(id: string) { return item(this.db.prepare("SELECT * FROM requests WHERE id = ?").get(id) as unknown as RequestRow | undefined); }
   active(): QueueItem[] {
+    // @relation(RF-SW-FLOOR-007, scope=line, role=Implementation)
     return (this.db.prepare("SELECT * FROM requests WHERE status IN ('queued', 'starting', 'running') ORDER BY received_at, rowid").all() as unknown as RequestRow[])
       .map(row => item(row)!);
   }
 
   submit(input: { prompt: string; rootAgent: string; source: string; priority?: Priority; sourceRequestId?: string }): QueueItem {
+    // @relation(RF-SW-FLOOR-050, scope=line, role=Implementation)
     const prompt = requireText(input.prompt), priority = input.priority ?? "user-initiated";
     if (!priorities.includes(priority) || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(input.rootAgent) ||
         !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(input.source) ||
         (input.sourceRequestId !== undefined && (typeof input.sourceRequestId !== "string" ||
           !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(input.sourceRequestId)))) throw new Error("Invalid request");
+    // @relation(RF-SW-FLOOR-006, scope=range_start, role=Implementation)
     // The lifetime lock guarantees a single owner; the unique constraint also guards key insertion.
     const existing = input.sourceRequestId === undefined ? undefined : item(this.db.prepare(
       "SELECT * FROM requests WHERE source = ? AND source_key = ?").get(input.source, input.sourceRequestId) as unknown as RequestRow | undefined);
@@ -220,10 +233,14 @@ export class CoordinatorState {
       }
       return existing;
     }
+    // @relation(RF-SW-FLOOR-006, scope=range_end)
     const at = now(), id = requestIdentity();
+    // @relation(RF-SW-FLOOR-004, scope=range_start, role=Implementation)
     this.transaction(() => this.db.prepare(`INSERT INTO requests
       (id, prompt, received_at, source, root_agent, priority, source_key, status, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)`).run(id, prompt, at, input.source, input.rootAgent, priority, input.sourceRequestId ?? null, at));
+    // @relation(RF-SW-FLOOR-004, scope=range_end)
+    // @relation(RF-SW-FLOOR-030, scope=line, role=Implementation)
     return this.get(id)!;
   }
 
@@ -232,11 +249,14 @@ export class CoordinatorState {
       .run(now(), id).changes === 1);
   }
 
+  // @relation(RF-SW-FLOOR-008, scope=range_start, role=Implementation)
   cancel(id: string) {
     return this.transaction(() => this.db.prepare(`UPDATE requests
       SET status = CASE status WHEN 'queued' THEN 'cancelled' ELSE status END, cancel_requested = 1, updated_at = ?
       WHERE id = ? AND status IN ('queued', 'starting', 'running')`).run(now(), id).changes === 1);
   }
+
+  // @relation(RF-SW-FLOOR-008, scope=range_end)
 
   failToStart(id: string, interrupted: boolean) {
     this.transaction(() => this.db.prepare(`UPDATE requests SET
@@ -259,11 +279,13 @@ export class CoordinatorState {
       } else {
         if (this.db.prepare(`UPDATE runs SET status = ?, checkpoint = ? WHERE id = ? AND request_id = ? AND status = 'running'`)
           .run(run.status, body, run.runId, run.requestId).changes !== 1) throw new Error("Cannot update an inactive run");
+        // @relation(RF-SW-FLOOR-008, scope=range_start, role=Implementation)
         if (run.status !== "running" && this.db.prepare(`UPDATE requests SET
           status = CASE WHEN cancel_requested = 1 AND ? = 'interrupted' THEN 'cancelled' ELSE ? END, updated_at = ?
           WHERE id = ? AND run_id = ? AND status = 'running'`).run(run.status, run.status, now(), run.requestId, run.runId).changes !== 1) {
           throw new Error("Could not settle linked request");
         }
+        // @relation(RF-SW-FLOOR-008, scope=range_end)
       }
     });
   }

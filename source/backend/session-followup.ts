@@ -25,19 +25,25 @@ export class SessionFollowups {
 
   async send(key: string, prompt: string, pi: HostPi, resolve: () => Promise<FollowupTarget>) {
     if (this.closed) throw new SubmissionError(503, "Follow-ups are unavailable.");
+    // @relation(RF-SW-FLOOR-020, scope=line, role=Implementation)
     if (this.running.has(key)) throw new SubmissionError(409, "Pi is already responding in this session.");
+    // @relation(RF-SW-FLOOR-047, scope=range_start, role=Implementation)
     if (this.running.size >= 4) throw new SubmissionError(503, "Too many follow-ups are running. Try again later.");
     const run: { id: number; child?: ChildProcess; done?: Promise<void> } = { id: ++this.sequence };
     this.running.set(key, run);
+    // @relation(RF-SW-FLOOR-047, scope=range_end)
     try {
       const { file, cwd } = await resolve();
       if (this.closed) throw new SubmissionError(503, "Follow-ups are unavailable.");
+      // @relation(RF-SW-FLOOR-020, scope=range_start, role=Implementation)
       const child = run.child = spawn(pi.executable, ["--print", "--session", file],
         { cwd, env: pi.env, shell: false, stdio: ["pipe", "ignore", "ignore"] });
+      // @relation(RF-SW-FLOOR-020, scope=range_end)
       child.stdin!.on("error", () => {}); // Pi may stop before consuming stdin.
       const timeout = setTimeout(() => this.terminate(child), 15 * 60_000).unref();
       run.done = new Promise<void>(done => child.once("close", code => {
         clearTimeout(timeout);
+        // @relation(RF-SW-FLOOR-047, scope=line, role=Implementation)
         this.running.delete(key);
         this.settled.delete(key);
         this.settled.set(key, { id: run.id, failed: code !== 0 });
@@ -49,10 +55,12 @@ export class SessionFollowups {
         child.once("spawn", accept);
         child.once("error", reject);
       });
+      // @relation(RF-SW-FLOOR-020, scope=line, role=Implementation)
       child.stdin!.end(prompt);
       this.changed();
     } catch (error) {
       if (!run.child) {
+        // @relation(RF-SW-FLOOR-047, scope=line, role=Implementation)
         this.running.delete(key);
         this.changed();
       }

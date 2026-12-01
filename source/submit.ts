@@ -23,6 +23,7 @@ try {
   if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(sourceRequestId)) throw new Error("Invalid non-secret intake key");
   // This non-secret key makes a lost acknowledgment safe to retry explicitly.
   console.log(`refAInery intake key: ${sourceRequestId}`);
+  // @relation(RF-SW-FLOOR-003, scope=range_start, role=Implementation)
   const reply = await controlRequest({ type: "submit", prompt, rootAgent: values["root-agent"],
     priority: values.priority, sourceRequestId });
   if (reply.startsWith("rejected")) {
@@ -36,6 +37,7 @@ try {
     throw new Error("Could not confirm durable acceptance. Retry explicitly with the same intake key.");
   }
   console.log(JSON.stringify(accepted));
+  // @relation(RF-SW-FLOOR-003, scope=range_end)
 } catch (error) {
   console.error(error instanceof Error ? error.message : "Submission failed");
   process.exitCode = 1;

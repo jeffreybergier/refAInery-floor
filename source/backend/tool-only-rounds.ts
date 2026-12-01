@@ -1,5 +1,6 @@
 import type { PiMessage } from "../extensions/pi-api.ts";
 
+// @relation(RF-SW-FLOOR-051, scope=range_start, role=Implementation)
 export const toolOnlyRoundInterval = 20;
 
 /** Per-agent-instance streak, independent of projected/compacted history. Only
@@ -26,3 +27,4 @@ export class ToolOnlyRounds {
 
   prompted() { this.rounds = 0; }
 }
+// @relation(RF-SW-FLOOR-051, scope=range_end)

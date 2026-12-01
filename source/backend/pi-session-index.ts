@@ -109,6 +109,7 @@ export class PiSessionIndex {
   private cacheDirectory?: string;
   constructor(root: string, cacheDirectory?: string) { this.root = root; this.cacheDirectory = cacheDirectory; }
 
+  // @relation(RF-SW-FLOOR-048, scope=range_start, role=Implementation)
   private async initialize() {
     if (this.db) return this.db;
     const cache = this.cacheDirectory;
@@ -125,12 +126,15 @@ export class PiSessionIndex {
     } catch (error) { db.close(); throw error; }
   }
 
+  // @relation(RF-SW-FLOOR-048, scope=range_end)
+
   /** A null fingerprint requests just the stat, without reading any transcript bytes. */
   private async read(root: string, path: string, fingerprint?: string | null) {
     const file = join(root, path);
     // Pi can also store files directly in a custom session root. Do not follow a
     // substituted project directory or a symlink in place of a session file.
     if ((await realpath(dirname(file))) !== dirname(file)) return null;
+    // @relation(RF-SW-FLOOR-022, scope=line, role=Implementation)
     const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const stat = await handle.stat({ bigint: true });
@@ -166,6 +170,7 @@ export class PiSessionIndex {
     const previous = new Map((db.prepare("SELECT key, path, fingerprint, summary FROM sessions").all() as unknown as (Row & { key: string })[])
       .map(row => [row.key, row]));
     const current = new Map<string, Row>();
+    // @relation(RF-SW-FLOOR-021, scope=range_start, role=Implementation)
     const root = await realpath(this.root).catch(error => { if (!missing(error)) throw error; return null; });
     if (root) {
       const entries = await readdir(root, { withFileTypes: true });
@@ -192,6 +197,8 @@ export class PiSessionIndex {
         }
       }
     }
+    // @relation(RF-SW-FLOOR-021, scope=range_end)
+    // @relation(RF-SW-FLOOR-048, scope=range_start, role=Implementation)
     const remove = db.prepare("DELETE FROM sessions WHERE key = ?");
     const save = db.prepare("INSERT OR REPLACE INTO sessions VALUES (?, ?, ?, ?)");
     db.exec("BEGIN");
@@ -202,6 +209,7 @@ export class PiSessionIndex {
     } catch (error) { db.exec("ROLLBACK"); throw error; }
     return [...current.values()].map(row => JSON.parse(row.summary) as SessionSummary)
       .sort((a, b) => b.modified - a.modified || a.key.localeCompare(b.key));
+    // @relation(RF-SW-FLOOR-048, scope=range_end)
   }
 
   private async loadTranscript(key: string) {
@@ -215,12 +223,14 @@ export class PiSessionIndex {
     if (!root || keyFor(root, path) !== key) throw new PiSessionError(404, "Session not found.");
     const found = await this.read(root, path, cached?.summary.revision).catch(error => { if (!missing(error)) throw error; return null; });
     if (!found) throw new PiSessionError(404, "Session not found.");
+    // @relation(RF-SW-FLOOR-048, scope=line, role=Implementation)
     const snapshot = found.content === null ? cached : parseTranscript(found.content, key, found.modified, found.current);
     if (!snapshot) throw new PiSessionError(404, "Session not found.");
     if (found.content !== null) this.snapshot = found.content.length <= 8 * 1024 * 1024 ? snapshot : undefined;
     return { snapshot, file: join(root, path) };
   }
 
+  // @relation(RF-SW-FLOOR-019, scope=range_start, role=Implementation)
   async followupTarget(key: string) {
     const { snapshot, file } = await this.loadTranscript(key);
     if (snapshot.summary.managed) {
@@ -233,9 +243,12 @@ export class PiSessionIndex {
     return { file, cwd };
   }
 
+  // @relation(RF-SW-FLOOR-019, scope=range_end)
+
   async detail(key: string, tip: number | null, offset: number, filters: TranscriptFilters, after?: string) {
     const { snapshot } = await this.loadTranscript(key);
     const { summary, name, goal, entries, byId, latest, tips, unreadable } = snapshot;
+    // @relation(RF-SW-FLOOR-022, scope=range_start, role=Implementation)
     // A pinned tip can become an interior node when a live session appends.
     const selected = tip === null ? latest : entries.find(record => record.line === tip);
     if (tip !== null && (!selected || (!byId.size && !offset))) throw new PiSessionError(400, "Unknown branch tip.");
@@ -252,6 +265,8 @@ export class PiSessionIndex {
       }
       branch.reverse();
     }
+    // @relation(RF-SW-FLOOR-022, scope=range_end)
+    // @relation(RF-SW-FLOOR-029, scope=range_start, role=Implementation)
     const { complete, fingerprint } = snapshot;
     const scope = cursorHash(JSON.stringify([key, tip, filters.tier, filters.order, filters.errors, filters.usage, goal]));
     let cursor = `${complete.length}.${selected?.line ?? 0}.${fingerprint}.${scope}`;
@@ -276,13 +291,16 @@ export class PiSessionIndex {
         }
       }
     }
+    // @relation(RF-SW-FLOOR-029, scope=range_end)
     // The list can use a prompt as a title. Tier 1 must not expose an unselected prompt this way.
+    // @relation(RF-SW-FLOOR-042, scope=line, role=Implementation)
     return { summary: filters.tier === 1 ? { ...summary, title: name || "Untitled session" } : summary,
       unreadable: filters.errors || filters.tier >= 3 ? unreadable : 0,
       tip: tips.length ? selected?.line ?? null : null, latest: tips.length ? latest?.line ?? null : null,
       pageTip: selected?.line ?? null,
       tips: choices.map(({ line, entry }) => ({ line, id: typeof entry.id === "string" ? entry.id : undefined,
         timestamp: typeof entry.timestamp === "string" ? entry.timestamp : undefined })), cursor,
+      // @relation(RF-SW-FLOOR-029, scope=line, role=Implementation)
       ...(after ? { reset: !delta, deltaMore } : {}),
       ...(delta ?? transcriptPage(branch, summary.managed, goal, filters, offset)) };
   }

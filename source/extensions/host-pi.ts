@@ -22,19 +22,23 @@ export default async function hostPi(pi: PiExtension) {
   const { agent, guidance, socket } = options;
   let terminal = false, failed = false, running = false;
   const rounds = new ToolOnlyRounds();
+  // @relation(RF-SW-FLOOR-051, scope=range_start, role=Implementation)
   const loopNotice = () => {
     rounds.prompted();
     return { customType: "refainery-tool-loop-check", content: guidance.toolOnlyLoopPrompt, display: true as const,
       details: { source: "harness-event", rounds: toolOnlyRoundInterval } };
   };
+  // @relation(RF-SW-FLOOR-051, scope=range_end)
   createWorkflowExtension(Type, agent.availableTools, async (callId, name, args) => {
     const result = await workerRequest(socket, { type: "tool", callId, name, args });
+    // @relation(RF-SW-FLOOR-017, scope=line, role=Implementation)
     if (name === "spawn_agent" || name === "update_goal") terminal = true;
     return result;
   }, agent.allowedAgents, guidance.toolDescriptions)(pi);
   let marked = false;
   pi.on("session_start", async (_event, ctx) => {
     const sessionId = ctx.sessionManager.getSessionId();
+    // @relation(RF-SW-FLOOR-014, scope=line, role=Implementation)
     pi.setActiveTools(agent.availableTools);
     if (!marked && sessionId === options.provenance.sessionId) {
       pi.appendEntry(managedEntryType, options.provenance);
@@ -56,30 +60,36 @@ export default async function hostPi(pi: PiExtension) {
       return { message: notice ?? (rounds.due ? loopNotice() : undefined) };
     } catch { failed = true; ctx.abort(); }
   });
+  // @relation(RF-SW-FLOOR-017, scope=range_start, role=Implementation)
   pi.on("before_provider_request", (_event, ctx) => {
     if (!running || failed || terminal) {
       // Abort the native request, rather than throw from an advisory payload hook.
       ctx.abort();
     }
   });
+  // @relation(RF-SW-FLOOR-017, scope=range_end)
   pi.on("tool_call", (event, ctx) => {
     if (!running || failed || terminal) return { block: true, reason: "refAInery worker is not active" };
     const entry = [...ctx.sessionManager.getBranch()].reverse().find(e => e.type === "message" && e.message?.role === "assistant");
     const message = entry?.message;
     if (message?.role === "assistant") {
+      // @relation(RF-SW-FLOOR-016, scope=range_start, role=Implementation)
       const calls = message.content.filter(c => c.type === "toolCall");
       if (calls.length !== 1 && calls.some(c => c.name === "update_goal" || c.name === "spawn_agent")) {
         return { block: true, reason: guidance.terminalCallRequired };
       }
+      // @relation(RF-SW-FLOOR-016, scope=range_end)
     }
     if (event.toolName === "bash") (event.input as { timeout?: number }).timeout ??= 30;
   });
   pi.on("session_before_compact", () => terminal || failed ? { cancel: true } : undefined);
   pi.on("cache_warming_decision", () => ({ action: "stop" }));
+  // @relation(RF-SW-FLOOR-051, scope=range_start, role=Implementation)
   pi.on("turn_end", (event, ctx) => {
     if (event.message.role === "assistant") rounds.observe(event.message);
     if (rounds.due && !terminal && !failed && !ctx.signal?.aborted) {
       pi.sendMessage(loopNotice(), { deliverAs: "steer" });
     }
   });
+  // @relation(RF-SW-FLOOR-051, scope=range_end)
 }

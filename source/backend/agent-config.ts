@@ -27,6 +27,7 @@ export interface AgentConfiguration {
   guidance: AgentGuidance;
   toolCatalogVersion: string;
 }
+// @relation(RF-SW-FLOOR-005, scope=range_start, role=Implementation)
 const requiredRootTools = ["get_goal", "update_goal"];
 const canStart = (agent: AgentDefinition) => requiredRootTools.every(tool => agent.availableTools.includes(tool));
 
@@ -37,8 +38,10 @@ export function selectableRootCatalog(configuration: AgentConfiguration) {
   return { rootAgent: agents.some(agent => agent.id === configuration.rootAgent)
     ? configuration.rootAgent : agents[0]?.id ?? null, agents };
 }
+// @relation(RF-SW-FLOOR-005, scope=range_end)
 
 export class AgentConfigurationError extends Error {}
+
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 
 /** Compose only authored fields, never recursively expand inserted parent text. */
@@ -120,6 +123,7 @@ async function load(root: string): Promise<AgentConfiguration> {
   const compile = async (name: string) => ajv.compile<any>(JSON.parse(await readFile(
     new URL(`../../schemas/config/v3/${name}.schema.json`, import.meta.url), "utf8")));
   const validateCatalog = await compile("catalog");
+  // @relation(RF-SW-FLOOR-049, scope=line, role=Implementation)
   if (!validateCatalog(manifest)) throw new Error(`Invalid agent catalog: ${ajv.errorsText(validateCatalog.errors)}`);
   const validateAgent = await compile("agent");
   const resolve = inheritedResolver(root, validateAgent);
@@ -169,6 +173,7 @@ async function load(root: string): Promise<AgentConfiguration> {
     const value = JSON.parse(await safeRead(root, "runtime.json"));
     const schema = JSON.parse(await readFile(new URL("../../schemas/config/runtime.schema.json", import.meta.url), "utf8"));
     const validateRuntime = ajv.compile<AgentConfiguration["runtime"]>(schema);
+    // @relation(RF-SW-FLOOR-049, scope=line, role=Implementation)
     if (!validateRuntime(value)) throw new Error("Invalid runtime configuration");
     runtime = { ...value, promptTimeoutMs: value.promptTimeoutMs ?? 0 };
   }

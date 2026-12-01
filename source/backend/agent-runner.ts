@@ -18,18 +18,23 @@ export interface RunOptions {
 export async function runAgentTree({ db, request, signal, ...options }: RunOptions) {
   const conversations = new Map<string, HostConversation>();
   const abort = () => {
+    // @relation(RF-SW-FLOOR-008, scope=line, role=Implementation)
     for (const worker of conversations.values()) void worker.abort().catch(() => {});
   };
   let flow: AgentWorkflow | undefined;
   signal.addEventListener("abort", abort);
   try {
     signal.throwIfAborted();
+    // @relation(RF-SW-FLOOR-014, scope=line, role=Implementation)
     const config = structuredClone(options.configuration);
+    // @relation(RF-SW-FLOOR-041, scope=range_start, role=Implementation)
     const workspace = join(options.workspaceRoot, request.id);
     await createWorkspace(workspace);
+    // @relation(RF-SW-FLOOR-041, scope=range_end)
     signal.throwIfAborted();
     for (const definition of config.agents) definition.instructions = resolveWorkspaceInstructions(definition.instructions, workspace);
     const workflow = flow = new AgentWorkflow(db, request, config);
+    // @relation(RF-SW-FLOOR-041, scope=line, role=Implementation)
     const host = new HostAdapter(options.pi, workflow, workspace, options.execution, options.models);
     const prompts = new Map<string, LifecycleInput>();
     while (workflow.state.status === "running") {
@@ -37,6 +42,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
       const id = workflow.state.activeAgentId!;
       const instance = workflow.instance(id);
       const definition = config.agents.find(agent => agent.id === instance.agent)!;
+      // @relation(RF-SW-FLOOR-013, scope=range_start, role=Implementation)
       let conversation = conversations.get(id);
       if (!conversation) {
         conversation = await host.create(definition, `${id}-001`, {
@@ -46,6 +52,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
           yielded: () => !!workflow.state.pending,
         });
         conversations.set(id, conversation);
+        // @relation(RF-SW-FLOOR-013, scope=range_end)
         signal.throwIfAborted();
         workflow.startSession(id, conversation.sessionId);
       }
@@ -53,6 +60,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
       prompts.delete(id);
       await conversation.prompt(prompt, config.runtime.promptTimeoutMs);
       signal.throwIfAborted();
+      // @relation(RF-SW-FLOOR-013, scope=range_start, role=Implementation)
       if (workflow.settle(id, conversation.lastMessage) === "assign") continue;
       await conversation.close(); conversations.delete(id);
       if (instance.parentId) {
@@ -62,6 +70,8 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
           data: { event: "spawnFinished", ...workflow.childResult(id) } });
       }
     }
+    // @relation(RF-SW-FLOOR-013, scope=range_end)
+  // @relation(RF-SW-FLOOR-037, scope=range_start, role=Implementation)
   } catch (error) {
     await Promise.allSettled([...conversations.values()].map(conversation => conversation.abort()));
     if (flow && !db.degraded) flow.interrupt();
@@ -70,4 +80,5 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
     signal.removeEventListener("abort", abort);
     await Promise.allSettled([...conversations.values()].map(conversation => conversation.close()));
   }
+  // @relation(RF-SW-FLOOR-037, scope=range_end)
 }
