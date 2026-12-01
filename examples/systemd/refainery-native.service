@@ -3,7 +3,7 @@ Description=refAInery native Pi coordinator
 
 [Service]
 Type=simple
-WorkingDirectory=%h/Developer/refAInery/refAInery
+WorkingDirectory=%h/Developer/refAInery/refAInery-floor
 Environment=REFAINERY_BIND=127.0.0.1 REFAINERY_PORT=8000
 # One-launch bind choice written by Quickshell.
 EnvironmentFile=-%t/refainery-native/launch.env
