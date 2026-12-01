@@ -267,13 +267,18 @@ function cardBody(piece: Piece) {
 }
 
 /** Walk persisted records in the chosen order before slicing. Only render bodies on this page. */
-export function transcriptPage(branch: SessionRecord[], managed: ManagedSession | null, goal: number | undefined, filters: TranscriptFilters, offset: number) {
+export function transcriptPage(branch: SessionRecord[], managed: ManagedSession | null, goal: number | undefined,
+  filters: TranscriptFilters, offset: number, afterLine?: number) {
   const reports = savedReports(branch, managed);
   const entries = [];
-  let seen = 0;
+  let seen = 0, nextOffset: number | null = null;
+  // Catch up oldest-first across batches; each batch still displays in the
+  // chosen order so it can be prepended to a newest-first view.
+  const live = afterLine !== undefined;
   for (let step = 0; step < branch.length; step++) {
-    const index = filters.order === "asc" ? step : branch.length - 1 - step;
+    const index = live || filters.order === "asc" ? step : branch.length - 1 - step;
     const record = branch[index];
+    if (live && record.line <= afterLine) continue;
     const scoped = [...cards(record, filters, goal, reports.get(record.line))];
     const usage = usageCard(record, filters);
     if (usage) {
@@ -283,9 +288,10 @@ export function transcriptPage(branch: SessionRecord[], managed: ManagedSession 
     if (!scoped.length) continue;
     if (seen < offset) { seen += scoped.length; continue; }
     // Keep source records (including their usage) together across page boundaries.
-    if (entries.length && entries.length + scoped.length > pageSize) return { entries, nextOffset: seen };
+    if (entries.length && entries.length + scoped.length > pageSize) { nextOffset = seen; break; }
     seen += scoped.length;
     for (const card of scoped) entries.push({ ...card, line: record.line, timestamp: string(record.entry.timestamp), body: card.body.map(cardBody) });
   }
-  return { entries, nextOffset: null };
+  if (live && filters.order === "desc") entries.sort((a, b) => b.line - a.line);
+  return { entries, nextOffset };
 }

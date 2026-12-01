@@ -91,8 +91,13 @@ function parseTranscript(content: string, key: string, modified: number, revisio
   const latest = entries.at(-1);
   const tips = byId.size ? entries.filter(record => record === latest ||
     (typeof record.entry.id === "string" && !parents.has(record.entry.id))) : [];
-  return { ...describe(header, entries, key, modified, revision), entries, byId, latest, tips, unreadable };
+  const complete = content.slice(0, content.lastIndexOf("\n") + 1);
+  const fingerprint = cursorHash(complete);
+  return { ...describe(header, entries, key, modified, revision), entries, byId, latest, tips, unreadable, complete, fingerprint };
 }
+
+const cursorHash = (value: string) => createHash("sha256").update(value).digest("base64url");
+export const cursorPattern = /^\d{1,12}\.\d{1,9}\.[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$/;
 
 /** A read-only projection. Only list metadata lives in SQLite; entry bodies come from Pi. */
 export class PiSessionIndex {
@@ -199,7 +204,7 @@ export class PiSessionIndex {
       .sort((a, b) => b.modified - a.modified || a.key.localeCompare(b.key));
   }
 
-  async detail(key: string, tip: number | null, offset: number, filters: TranscriptFilters) {
+  async detail(key: string, tip: number | null, offset: number, filters: TranscriptFilters, after?: string) {
     if (!this.db) await this.list();
     let row = this.lookup(key);
     if (!row) { await this.list(); row = this.lookup(key); }
@@ -216,10 +221,10 @@ export class PiSessionIndex {
     const { summary, name, goal, entries, byId, latest, tips, unreadable } = snapshot;
     // A pinned tip can become an interior node when a live session appends.
     const selected = tip === null ? latest : entries.find(record => record.line === tip);
-    if (tip !== null && (!selected || !byId.size)) throw new PiSessionError(400, "Unknown branch tip.");
+    if (tip !== null && (!selected || (!byId.size && !offset))) throw new PiSessionError(400, "Unknown branch tip.");
     const choices = selected && tips.length && !tips.includes(selected) ? [...tips, selected] : tips;
     // Legacy linear sessions are readable without migrating or rewriting them.
-    let branch = entries;
+    let branch = !byId.size && tip !== null ? entries.filter(record => record.line <= tip) : entries;
     if (byId.size) {
       const visited = new Set<number>();
       branch = [];
@@ -230,13 +235,39 @@ export class PiSessionIndex {
       }
       branch.reverse();
     }
+    const { complete, fingerprint } = snapshot;
+    const scope = cursorHash(JSON.stringify([key, tip, filters.tier, filters.order, filters.errors, filters.usage, goal]));
+    let cursor = `${complete.length}.${selected?.line ?? 0}.${fingerprint}.${scope}`;
+    let delta;
+    let deltaMore = false;
+    if (after) {
+      const [length, line, hash, previousScope] = after.split(".");
+      const end = Number(length), previous = Number(line);
+      // Appends are safe only if the persisted prefix is identical and the
+      // previous tip is still an ancestor (or the same pinned tip).
+      if (scope === previousScope && end <= complete.length &&
+          (end === complete.length ? fingerprint : cursorHash(complete.slice(0, end))) === hash &&
+          (previous === 0 || branch.some(record => record.line === previous))) {
+        const page = transcriptPage(branch, summary.managed, goal, filters, 0, previous);
+        delta = { entries: page.entries, nextOffset: null };
+        deltaMore = page.nextOffset !== null;
+        if (deltaMore) {
+          const last = page.entries.reduce((line, entry) => Math.max(line, entry.line), 0);
+          let boundary = 0;
+          for (let line = 0; line < last; line++) boundary = complete.indexOf("\n", boundary) + 1;
+          cursor = `${boundary}.${last}.${cursorHash(complete.slice(0, boundary))}.${scope}`;
+        }
+      }
+    }
     // The list can use a prompt as a title. Tier 1 must not expose an unselected prompt this way.
     return { summary: filters.tier === 1 ? { ...summary, title: name || "Untitled session" } : summary,
       unreadable: filters.errors || filters.tier >= 3 ? unreadable : 0,
       tip: tips.length ? selected?.line ?? null : null, latest: tips.length ? latest?.line ?? null : null,
+      pageTip: selected?.line ?? null,
       tips: choices.map(({ line, entry }) => ({ line, id: typeof entry.id === "string" ? entry.id : undefined,
-        timestamp: typeof entry.timestamp === "string" ? entry.timestamp : undefined })),
-      ...transcriptPage(branch, summary.managed, goal, filters, offset) };
+        timestamp: typeof entry.timestamp === "string" ? entry.timestamp : undefined })), cursor,
+      ...(after ? { reset: !delta, deltaMore } : {}),
+      ...(delta ?? transcriptPage(branch, summary.managed, goal, filters, offset)) };
   }
 
   async close() {

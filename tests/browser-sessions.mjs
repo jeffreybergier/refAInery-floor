@@ -138,8 +138,18 @@ try {
   assert.deepEqual(external, []);
   assert.equal(await timeline.getByRole('link', { name: 'App link' }).count(), 0);
   assert.equal(await timeline.getByText('Activity arguments', { exact: false }).count(), 0);
+  const existingCard = await mixedGroup.elementHandle();
+  await appendFile(f.managed, jsonl(message('assistant', 'live-reply', 'page-49', 'Saved live reply')));
+  const liveTail = page.getByRole('region', { name: 'Live entries after unloaded history' });
+  await liveTail.getByText('Saved live reply', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'New messages' }).waitFor();
+  assert.equal(await existingCard.evaluate(node => node.isConnected), true);
+  assert.equal(await mixedGroup.getByText('Reasoning (in output)').isVisible(), true);
   await more.click();
-  await page.getByText('Page reply 49', { exact: true }).waitFor();
+  await timeline.getByText('Page reply 49', { exact: true }).waitFor();
+  await timeline.getByText('Saved live reply', { exact: true }).waitFor();
+  assert.equal(await liveTail.isVisible(), false);
+  assert.equal(await timeline.getByText('Saved live reply', { exact: true }).count(), 1);
 
   const filtered = page.waitForResponse(r => new URL(r.url()).searchParams.get('tier') === '1' && r.url().includes('/api/pi-sessions/'));
   await tier.selectOption('1');
@@ -174,9 +184,13 @@ try {
 
   await alwaysUsage.check();
   await order.selectOption('desc');
-  await timeline.locator('article').first().getByText('Page reply 49').waitFor();
+  await timeline.locator('article').first().getByText('Saved live reply').waitFor();
   await page.reload();
-  await timeline.locator('article').first().getByText('Page reply 49').waitFor();
+  await timeline.locator('article').first().getByText('Saved live reply').waitFor();
+  const latestCard = await timeline.locator('article').first().elementHandle();
+  await appendFile(f.managed, jsonl(message('assistant', 'live-newest', 'live-reply', 'Newest saved reply')));
+  await timeline.locator('article').first().getByText('Newest saved reply').waitFor();
+  assert.equal(await latestCard.evaluate(node => node.isConnected), true);
   assert.equal(await tier.inputValue(), '4');
   assert.equal(await order.inputValue(), 'desc');
   assert.equal(await alwaysErrors.isChecked(), false);
@@ -191,9 +205,14 @@ try {
   await tier.selectOption('2');
   await timeline.getByText('Alternative reply', { exact: true }).waitFor();
   assert.equal(await timeline.getByText('Latest reply', { exact: true }).count(), 0);
-  await appendFile(f.managed, jsonl(entry('session_info', 'new-title', 'page-49', { name: 'Live rename' })));
-  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await appendFile(f.managed, jsonl(entry('session_info', 'new-title', 'live-newest', { name: 'Live rename' })));
   await page.getByRole('heading', { name: 'Live rename' }).waitFor();
+  assert.equal(await timeline.getByText('Alternative reply').count(), 1);
+  assert.equal(await timeline.getByText('Newest saved reply').count(), 0);
+  // Manual refresh still follows latest and marks the viewed revision read.
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await timeline.getByText('Newest saved reply').waitFor();
+  await page.locator('#session-header .session-unread').waitFor({ state: 'detached' });
   await page.goBack();
   await page.getByRole('heading', { name: 'Pi sessions', exact: true }).waitFor();
   await page.getByRole('checkbox', { name: 'Managed only' }).uncheck();
@@ -207,9 +226,13 @@ try {
   await row(/Desktop conversation/).locator('.session-unread').waitFor({ state: 'detached' });
   assert.equal(await row(/Desktop conversation/).getByRole('button').count(), 0);
   await page.waitForFunction(() => !document.querySelector('.session-unread'));
+  await page.getByRole('searchbox').fill('');
+  const managedLink = row(/Live rename/).getByRole('link');
+  const originalLink = await managedLink.elementHandle();
+  await managedLink.focus();
   await appendFile(f.desktop, jsonl(message('assistant', 'newer-reply', 'ask', 'A newer desktop reply')));
-  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
   await row(/Desktop conversation/).locator('.session-unread').waitFor();
+  assert.equal(await originalLink.evaluate(node => node === document.activeElement), true);
   await page.getByRole('button', { name: 'Mark all read' }).click();
   await page.waitForFunction(() => !document.querySelector('.session-unread'));
   await page.locator('#mark-all-read').waitFor({ state: 'hidden' });

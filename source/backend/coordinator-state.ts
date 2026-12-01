@@ -107,6 +107,7 @@ export class CoordinatorState {
   private onFailure: () => void;
   private file?: string;
   private lockPath?: string;
+  private listeners = new Set<() => void>();
   degraded = false;
 
   private constructor(db: DatabaseSync, lock?: FileHandle, onFailure = () => {}, file?: string, lockPath?: string) {
@@ -170,12 +171,18 @@ export class CoordinatorState {
     }
   }
 
+  onChange(listener: () => void) {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
   private transaction<T>(operation: () => T): T {
     if (this.degraded) throw new Error("Coordinator state is degraded");
     try {
       this.db.exec("BEGIN IMMEDIATE");
       const result = operation();
       this.db.exec("COMMIT");
+      for (const listener of this.listeners) queueMicrotask(listener);
       return result;
     } catch (error) {
       try { this.db.exec("ROLLBACK"); } catch { /* Already rolled back or BEGIN failed. */ }

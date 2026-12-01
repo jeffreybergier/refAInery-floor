@@ -13,7 +13,7 @@ async function main() {
   const server = createAppServer(dispatcher, configRoot, cacheRoot, piSessionsRoot, stateRoot);
   let control: Awaited<ReturnType<typeof listenForControl>> | undefined;
   const stop = () => {
-    control?.close(); server.close();
+    control?.close(); server.closeLive(); server.close();
     return dispatcher.stop();
   };
   try {

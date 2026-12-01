@@ -132,6 +132,8 @@
 .transcript-image-note { font-style: italic; color: var(--bs-secondary-color); }
 .transcript-image { max-width: 100%; max-height: 30rem; object-fit: contain; justify-self: start; border-radius: .25rem; }
 #session-more { margin: .55rem 0 0 1.35rem; }
+#session-live-entries { margin-top: .65rem; }
+.transcript-new { position: fixed; z-index: 1; inset: auto 1rem 1rem auto; }
 @media (max-width: 575.98px) {
   .transcript-controls { position: static; }
   .transcript-overrides { margin-left: 0; }

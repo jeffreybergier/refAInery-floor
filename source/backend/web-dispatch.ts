@@ -19,6 +19,7 @@ export interface WebDispatch {
   busy(): boolean;
   submit(prompt: string, rootAgent?: string, options?: SubmitOptions): Promise<Acceptance>;
   activeRequests?(): QueueItem[];
+  onQueueChange?(listener: () => void): (() => void) | undefined;
   requestStatus?(id: string): QueueItem | undefined;
   halted?(): boolean;
   cancel?(requestId: string): Promise<void>;
@@ -45,6 +46,7 @@ export class RequestDispatcher implements WebDispatch {
   busy() { return this.active.size > 0; }
   catalog() { return this.runtime && selectableRootCatalog(this.runtime.agents); }
   activeRequests() { return this.runtime?.db.active() ?? []; }
+  onQueueChange(listener: () => void) { return this.runtime?.db.onChange(listener); }
   requestStatus(id: string) { return typeof id === "string" ? this.runtime?.db.get(id) : undefined; }
   halted() { return this.failed; }
   sessionReads() {

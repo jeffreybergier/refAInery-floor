@@ -9,7 +9,8 @@ import { loadAgentConfiguration, selectableRootCatalog } from "./backend/agent-c
 import { configRoot } from "./environment.ts";
 import { AssetResponses, sendBytes } from "./assets.ts";
 import { priorities, type Priority } from "./backend/scheduler.ts";
-import { PiSessionError, PiSessionIndex, type SessionSummary } from "./backend/pi-session-index.ts";
+import { cursorPattern, PiSessionError, PiSessionIndex, type SessionSummary } from "./backend/pi-session-index.ts";
+import { SessionLive } from "./backend/session-live.ts";
 import { SessionReadState, type SessionRead } from "./backend/session-read-state.ts";
 
 const assets = new Map([
@@ -46,6 +47,24 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
   // disposable session index cache. Without a coordinator or a state directory the
   // viewer still works, only forgetting unread state when the process stops.
   const reads = piSessions ? (dispatch?.sessionReads?.() ?? new SessionReadState(readStateDirectory ? { directory: readStateDirectory } : {})) : undefined;
+  const job = (id?: string) => id ? dispatch?.requestStatus?.(id) : undefined;
+  const live = piSessions && reads && piSessionsDirectory ? new SessionLive({
+    directory: piSessionsDirectory,
+    async load() {
+      const sessions = await piSessions.list();
+      const receipts = await reads.all();
+      return sessions.map(session => {
+        const view = withReadState(session, receipts.get(session.key));
+        return { key: session.key, view, revision: JSON.stringify([session.revision, view.readAt, view.unread]),
+          requestId: session.managed?.requestId };
+      });
+    },
+    loadQueue: () => (dispatch?.activeRequests?.() ?? []).map(requestSummary),
+    requestRevision(id) {
+      const item = job(id);
+      return item && JSON.stringify([item.status, item.cancelRequested]);
+    },
+  }) : undefined;
   const machine = hostname().toLowerCase();
   const hostnames = new Set(["localhost", machine, `${machine.split(".")[0]}.local`,
     ...(process.env.REFAINERY_NETWORK_HOSTNAMES ?? "").toLowerCase().split(",").map(name => name.trim()).filter(Boolean)]);
@@ -135,6 +154,7 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           for (const session of sessions) await reads.record(session.key, session.revision);
           sendJSON(200, { marked: sessions.length });
         }
+        live?.invalidate();
       } catch { sendJSON(503, { error: "Read state could not be saved." }); }
       return;
     }
@@ -151,7 +171,14 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
     if (piSessionAPI && piSessions && reads) {
       try {
         const params = new URL(request.url!, "http://localhost").searchParams;
-        if (pathname === "/api/pi-sessions" && !params.size) {
+        if (pathname === "/api/pi-sessions/events" && live) {
+          const key = params.get("key");
+          if (params.size && (params.size !== 1 || !key || !/^[a-f0-9]{64}$/.test(key))) {
+            throw new PiSessionError(400, "Invalid session stream.");
+          }
+          if (request.method === "HEAD") { response.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" }).end(); return; }
+          live.connect(response, key ?? undefined);
+        } else if (pathname === "/api/pi-sessions" && !params.size) {
           const sessions = await piSessions.list();
           const receipts = await reads.all();
           await reads.prune(new Set(sessions.map(session => session.key)));
@@ -161,15 +188,18 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           if (!key) throw new PiSessionError(404, "Session not found.");
           const offset = params.get("offset") ?? "0", tip = params.get("tip");
           const tier = params.get("tier") ?? "2", order = params.get("order") ?? "asc";
-          const errors = params.get("errors") ?? "1", usage = params.get("usage") ?? "0";
-          if ([...params.keys()].some(p => !["offset", "tip", "tier", "order", "errors", "usage"].includes(p) || params.getAll(p).length !== 1) ||
-              !/^\d{1,9}$/.test(offset) || (tip !== null && !/^[1-9]\d{0,8}$/.test(tip)) ||
+          const errors = params.get("errors") ?? "1", usage = params.get("usage") ?? "0", after = params.get("after");
+          if ([...params.keys()].some(p => !["offset", "tip", "tier", "order", "errors", "usage", "after"].includes(p) || params.getAll(p).length !== 1) ||
+              !/^\d{1,9}$/.test(offset) || (after !== null && (params.has("offset") || !cursorPattern.test(after))) ||
+              (tip !== null && !/^[1-9]\d{0,8}$/.test(tip)) ||
               !/^[1-4]$/.test(tier) || (order !== "asc" && order !== "desc") || !/^[01]$/.test(errors) || !/^[01]$/.test(usage)) {
             throw new PiSessionError(400, "Invalid session page.");
           }
           const detail = await piSessions.detail(key, tip === null ? null : Number(tip), Number(offset),
-            { tier: Number(tier) as 1 | 2 | 3 | 4, order, errors: errors === "1", usage: usage === "1" });
-          sendJSON(200, { ...detail, summary: withReadState(detail.summary, await reads.get(key)) });
+            { tier: Number(tier) as 1 | 2 | 3 | 4, order, errors: errors === "1", usage: usage === "1" }, after ?? undefined);
+          const item = job(detail.summary.managed?.requestId);
+          sendJSON(200, { ...detail, summary: withReadState(detail.summary, await reads.get(key)),
+            job: item ? { status: item.status, cancelRequested: item.cancelRequested } : null });
         }
       } catch (error) {
         sendJSON(error instanceof PiSessionError ? error.status : 503,
@@ -210,9 +240,13 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
       response.end(request.method === "HEAD" ? undefined : "Page unavailable\n");
     }
   });
+  let unsubscribe: (() => void) | undefined;
+  server.on("listening", () => { if (live) unsubscribe = dispatch?.onQueueChange?.(() => live.queueChanged()); });
   server.on("close", () => {
+    unsubscribe?.();
+    live?.close();
     void piSessions?.close().catch(() => {});
     void reads?.close().catch(() => {});
   });
-  return server;
+  return Object.assign(server, { closeLive: () => live?.close() });
 }

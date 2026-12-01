@@ -1,5 +1,6 @@
 const title = byId('session-title'), status = byId('session-status'), header = byId('session-header');
 const entries = byId('session-entries'), branch = byId('branch-tip'), more = byId('session-more');
+const liveEntries = byId('session-live-entries'), newMessages = byId('session-new');
 const tier = byId('session-tier'), order = byId('session-order'), errors = byId('session-errors'), usage = byId('session-usage');
 const branchControl = byId('branch-control'), markReadButton = byId('detail-mark-read');
 const key = location.pathname.split('/').pop();
@@ -10,6 +11,7 @@ errors.checked = query.get('errors') !== '0';
 usage.checked = query.get('usage') === '1';
 let chosenTip = /^[1-9]\d{0,8}$/.test(query.get('tip')) ? query.get('tip') : '';
 let request, pageState, markRequest, opened = false;
+let cursor, busy = false, dirty = false, connected = false, branchOptions;
 
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const dollars = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 8 });
@@ -148,7 +150,7 @@ function markThisRead() {
   return markRequest;
 }
 
-function renderHeader({ summary, tips, latest }) {
+function renderHeader({ summary, tips, latest, job }) {
   title.textContent = summary.title;
   document.title = `${summary.title} · refAInery`;
   const metadata = element('div', null, 'transcript-meta');
@@ -157,19 +159,20 @@ function renderHeader({ summary, tips, latest }) {
   receipt.id = 'session-receipt';
   metadata.append(sessionBadge(summary.managed));
   if (summary.managed) metadata.append(element('span', summary.managed.agentId, 'transcript-context'));
+  if (job) metadata.append(element('span', job.cancelRequested && ['starting', 'running'].includes(job.status) ? 'Cancelling' : job.status,
+    'transcript-context text-capitalize'));
   const modified = element('span', 'Modified ');
   modified.append(modifiedTime(summary.modified));
   metadata.append(modified, receipt);
   header.replaceChildren(metadata, element('p', summary.cwd, 'transcript-workspace'));
   markReadButton.hidden = !summary.unread;
-  const follow = element('option', 'Follow latest');
-  follow.value = '';
-  branch.replaceChildren(follow, ...tips.filter(item => item.line !== latest || String(item.line) === chosenTip).map(item => {
-    const option = element('option', [item.line === latest ? 'Pinned' : 'Branch', item.id || `line ${item.line}`,
-      displayDate(item.timestamp)].filter(Boolean).join(' · '));
-    option.value = item.line;
-    return option;
-  }));
+  const options = tips.filter(item => item.line !== latest || String(item.line) === chosenTip).map(item => [item.line,
+    [item.line === latest ? 'Pinned' : 'Branch', item.id || `line ${item.line}`, displayDate(item.timestamp)].filter(Boolean).join(' · ')]);
+  const signature = JSON.stringify(options);
+  if (branchOptions !== signature) {
+    branchOptions = signature;
+    branch.replaceChildren(new Option('Follow latest', ''), ...options.map(([line, label]) => new Option(label, line)));
+  }
   branch.value = chosenTip;
   branchControl.hidden = branch.options.length < 2;
 }
@@ -189,17 +192,40 @@ function rememberView() {
   history.replaceState(history.state, '', `${location.pathname}${params.size ? `?${params}` : ''}`);
 }
 
+function updateStatus(data) {
+  const count = pageState.count;
+  more.hidden = pageState.nextOffset === null;
+  const empty = tier.value === '1' && !data.summary.managed ? 'Goal & reports are only available for managed sessions.' : 'No entries match this view.';
+  status.textContent = [count ? `${count} ${count === 1 ? 'entry' : 'entries'} shown${more.hidden ? '' : ' · more available'}` : empty,
+    data.unreadable ? `${data.unreadable} unreadable JSONL ${data.unreadable === 1 ? 'record' : 'records'} skipped.` : ''].filter(Boolean).join(' · ');
+}
+
+function clearLive() {
+  liveEntries.replaceChildren();
+  liveEntries.hidden = newMessages.hidden = true;
+}
+
+function setFirstPage(data, batch) {
+  entries.replaceChildren(batch);
+  clearLive();
+  cursor = data.cursor;
+  pageState = { tip: data.pageTip, nextOffset: data.nextOffset, count: data.entries.length };
+  updateStatus(data);
+}
+
 async function show(offset = 0, refresh = false) {
   request?.abort();
   const pending = request = new AbortController();
+  busy = true;
   const params = filters();
   const selectedTip = offset ? pageState?.tip : chosenTip;
   if (selectedTip) params.set('tip', selectedTip);
   if (offset) params.set('offset', offset);
-  else {
+  else if (!refresh) {
     entries.replaceChildren();
+    clearLive();
     more.hidden = true;
-    pageState = null;
+    cursor = pageState = null;
   }
   const fromMore = offset && document.activeElement === more;
   more.disabled = true;
@@ -214,28 +240,98 @@ async function show(offset = 0, refresh = false) {
       opened = true;
     }
     const batch = pageView(data.entries);
-    const firstNew = batch.firstElementChild;
-    entries.append(batch);
-    if (fromMore && firstNew && (document.activeElement === more || document.activeElement === document.body)) {
-      firstNew.tabIndex = -1;
-      firstNew.focus();
+    if (!offset) setFirstPage(data, batch);
+    else {
+      const firstNew = batch.firstElementChild;
+      entries.append(batch);
+      if (data.nextOffset === null && liveEntries.hasChildNodes()) {
+        entries.append(...liveEntries.children);
+        liveEntries.hidden = true;
+      }
+      if (fromMore && firstNew && (document.activeElement === more || document.activeElement === document.body)) {
+        firstNew.tabIndex = -1;
+        firstNew.focus();
+      }
+      pageState.nextOffset = data.nextOffset;
+      pageState.count += data.entries.length;
+      updateStatus(data);
     }
-    const count = (pageState?.count ?? 0) + data.entries.length;
-    pageState = { tip: data.tip, nextOffset: data.nextOffset, count };
-    more.hidden = data.nextOffset === null;
-    const empty = tier.value === '1' && !data.summary.managed ? 'Goal & reports are only available for managed sessions.' : 'No entries match this view.';
-    status.textContent = [count ? `${count} ${count === 1 ? 'entry' : 'entries'} shown${more.hidden ? '' : ' · more available'}` : empty,
-      data.unreadable ? `${data.unreadable} unreadable JSONL ${data.unreadable === 1 ? 'record' : 'records'} skipped.` : ''].filter(Boolean).join(' · ');
   } catch (error) {
     if (!pending.signal.aborted) status.textContent = error.message;
   } finally {
     if (!pending.signal.aborted) {
+      busy = false;
       more.disabled = false;
       entries.setAttribute('aria-busy', 'false');
+      if (dirty) void updateLive();
     }
   }
 }
 
+function liveEdge() {
+  return order.value === 'desc' ? entries.firstElementChild : (liveEntries.lastElementChild ?? entries.lastElementChild);
+}
+
+async function updateLive() {
+  dirty = true;
+  if (busy) return;
+  dirty = false;
+  if (!cursor) { void show(); return; }
+  const pending = request = new AbortController();
+  busy = true;
+  const params = filters();
+  if (chosenTip) params.set('tip', chosenTip);
+  params.set('after', cursor);
+  try {
+    const data = await read(`/api/pi-sessions/${key}?${params}`, pending.signal);
+    if (pending.signal.aborted) return;
+    renderHeader(data);
+    if (data.reset) {
+      setFirstPage(data, pageView(data.entries));
+      return;
+    }
+    cursor = data.cursor;
+    if (data.deltaMore) dirty = true;
+    if (data.entries.length) {
+      const desc = order.value === 'desc';
+      const edge = liveEdge();
+      const rect = edge?.getBoundingClientRect();
+      const separated = !desc && pageState.nextOffset !== null;
+      const following = !document.hidden && window.getSelection()?.isCollapsed && (!separated || !liveEntries.hidden) && (!rect ||
+        (desc ? rect.top >= 0 && rect.top < innerHeight : rect.bottom >= 0 && rect.bottom <= innerHeight + 32));
+      const batch = pageView(data.entries);
+      if (desc) {
+        entries.prepend(batch);
+        if (!following && rect && rect.top < 0) window.scrollBy(0, edge.getBoundingClientRect().top - rect.top);
+        if (following && liveEdge().getBoundingClientRect().top < 0) liveEdge().scrollIntoView({ block: 'start' });
+      } else if (separated) {
+        liveEntries.hidden = false;
+        liveEntries.append(batch);
+      } else entries.append(batch);
+      pageState.count += data.entries.length;
+      if (following && !desc) liveEdge()?.scrollIntoView({ block: 'end' });
+      if (!following) newMessages.hidden = false;
+    }
+    updateStatus(data);
+  } catch (error) {
+    if (!pending.signal.aborted) status.textContent = error.message;
+  } finally {
+    if (!pending.signal.aborted) {
+      busy = false;
+      if (dirty) void updateLive();
+    }
+  }
+}
+
+newMessages.addEventListener('click', () => {
+  const edge = liveEdge();
+  if (edge) {
+    edge.tabIndex = -1;
+    edge.focus({ preventScroll: true });
+    edge.scrollIntoView({ block: order.value === 'desc' ? 'start' : 'end' });
+  }
+  newMessages.hidden = true;
+});
 markReadButton.addEventListener('click', () => void markThisRead());
 byId('detail-refresh').addEventListener('click', () => { chosenTip = ''; rememberView(); void show(0, true); });
 for (const control of [tier, order, branch, errors, usage]) control.addEventListener('change', () => {
@@ -243,5 +339,18 @@ for (const control of [tier, order, branch, errors, usage]) control.addEventList
   rememberView();
   void show();
 });
-more.addEventListener('click', () => { if (pageState?.nextOffset) void show(pageState.nextOffset); });
+more.addEventListener('click', () => {
+  if (pageState?.nextOffset) {
+    if (busy) dirty = true;
+    void show(pageState.nextOffset);
+  }
+});
 void show();
+const stream = new EventSource(`/api/pi-sessions/events?key=${key}`);
+stream.addEventListener('session', event => {
+  connected = true;
+  if (JSON.parse(event.data).available) void updateLive();
+  else status.textContent = 'Session not found.';
+});
+stream.onerror = () => { connected = false; };
+setInterval(() => { if (!connected && !document.hidden) void updateLive(); }, 5000);

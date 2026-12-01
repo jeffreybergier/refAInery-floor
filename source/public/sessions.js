@@ -1,15 +1,12 @@
 const list = byId('sessions'), listStatus = byId('list-status'), search = byId('session-search');
 const managed = byId('managed-only'), unreadOnly = byId('unread-only');
 const refresh = byId('session-refresh'), markAll = byId('mark-all-read');
-let sessions = [];
-
-function rowMarkedRead(row) {
-  row.querySelector('.session-unread')?.remove();
-  row.querySelector('.session-actions button')?.remove();
-}
+let sessions = [], liveVersion = 0, connected = false;
+const items = new Map(), rows = new Map();
 
 function sessionRow(item) {
   const row = element('article', null, 'session-row');
+  row.dataset.key = item.key;
   const identity = element('div', null, 'session-identity');
   const heading = element('h2', null, 'h6 mb-1');
   const link = element('a', item.title, 'session-link stretched-link');
@@ -27,10 +24,11 @@ function sessionRow(item) {
     mark.type = 'button';
     mark.setAttribute('aria-label', `Mark ${item.title} as read`);
     mark.addEventListener('click', async () => {
-      rowMarkedRead(row);
+      mark.disabled = true;
       try { await markSessionRead(item.key); }
       catch (error) { listStatus.textContent = error.message; }
-      void updateSessionList();
+      finally { mark.disabled = false; }
+      if (!connected) void updateSessionList().catch(() => {});
     });
     actions.append(mark);
   }
@@ -42,24 +40,63 @@ function sessionRow(item) {
 }
 
 function renderList() {
-  // Replacing rows while the reader is inside the list would steal their focus.
-  if (document.activeElement && list.contains(document.activeElement)) return;
+  const focused = document.activeElement;
+  const focusedRow = list.contains(focused) ? focused.closest('.session-row') : null;
+  const focusKey = focusedRow?.dataset.key;
   const query = search.value.trim().toLowerCase();
   const visible = sessions.filter(item => (!managed.checked || item.managed) && (!unreadOnly.checked || item.unread) &&
     `${item.title} ${item.cwd}`.toLowerCase().includes(query));
   listStatus.textContent = statusText(sessions, visible);
   markAll.hidden = !sessions.some(item => item.unread);
-  list.replaceChildren(...visible.map(sessionRow));
+  const keys = new Set(visible.map(item => item.key));
+  for (const [key, row] of rows) if (!keys.has(key)) {
+    row.node.remove();
+    rows.delete(key);
+  }
+  let next = list.firstElementChild;
+  for (const item of visible) {
+    let row = rows.get(item.key);
+    if (!row || row.item !== item) {
+      const node = sessionRow(item);
+      if (row) {
+        if (row.node === next) next = node;
+        row.node.replaceWith(node);
+      }
+      row = { item, node };
+      rows.set(item.key, row);
+    }
+    if (row.node !== next) list.insertBefore(row.node, next);
+    next = row.node.nextElementSibling;
+  }
+  if (focusKey && document.activeElement !== focused) {
+    const row = rows.get(focusKey)?.node;
+    (row?.querySelector(focused.matches('button') ? 'button' : 'a') ?? row?.querySelector('a') ?? search).focus({ preventScroll: true });
+  }
+}
+
+function applySessions(upserts, removals = []) {
+  let changed = false;
+  for (const key of removals) changed = items.delete(key) || changed;
+  for (const item of upserts) {
+    if (JSON.stringify(items.get(item.key)) === JSON.stringify(item)) continue;
+    items.set(item.key, item);
+    changed = true;
+  }
+  if (changed) sessions = [...items.values()].sort((a, b) => b.modified - a.modified || a.key.localeCompare(b.key));
+  if (changed || !listStatus.dataset.loaded) renderList();
+  listStatus.dataset.loaded = 'true';
+  if (changed) window.dispatchEvent(new Event('refainery-sessions'));
+}
+
+function applySnapshot(next) {
+  const keys = new Set(next.map(item => item.key));
+  applySessions(next, [...items.keys()].filter(key => !keys.has(key)));
 }
 
 async function updateSessionList() {
+  const version = liveVersion;
   const { sessions: next } = await read('/api/pi-sessions');
-  // Background polling must not replace unchanged rows or steal keyboard focus.
-  const changed = JSON.stringify(sessions) !== JSON.stringify(next);
-  sessions = next;
-  if (changed || !listStatus.dataset.loaded) renderList();
-  listStatus.dataset.loaded = 'true';
-  return sessions;
+  if (version === liveVersion) applySnapshot(next);
 }
 
 async function reload() {
@@ -73,8 +110,7 @@ async function markEverythingRead() {
   markAll.disabled = true;
   try {
     await markAllSessionsRead();
-    list.querySelectorAll('.session-row').forEach(rowMarkedRead);
-    await updateSessionList();
+    if (!connected) await updateSessionList();
   } catch (error) { listStatus.textContent = error.message; }
   finally { markAll.disabled = false; }
 }
@@ -84,8 +120,6 @@ managed.addEventListener('change', renderList);
 unreadOnly.addEventListener('change', renderList);
 refresh.addEventListener('click', reload);
 markAll.addEventListener('click', markEverythingRead);
-list.addEventListener('focusout', event => { if (!list.contains(event.relatedTarget)) renderList(); });
-
 const redirectLegacySession = () => {
   const key = location.hash.slice(1);
   if (!sessionKeyPattern.test(key)) return false;
@@ -96,5 +130,26 @@ const redirectLegacySession = () => {
 window.addEventListener('hashchange', redirectLegacySession);
 if (!redirectLegacySession()) {
   void reload();
-  setInterval(() => { if (!document.hidden) void updateSessionList().catch(() => {}); }, 5000);
+  const stream = new EventSource('/api/pi-sessions/events');
+  const queueEvent = requests => window.dispatchEvent(new CustomEvent('refainery-queue', { detail: requests }));
+  stream.addEventListener('snapshot', event => {
+    connected = true;
+    liveVersion++;
+    const { sessions: next, requests } = JSON.parse(event.data);
+    applySnapshot(next);
+    queueEvent(requests);
+  });
+  stream.addEventListener('sessions', event => {
+    liveVersion++;
+    const { upserts, removals } = JSON.parse(event.data);
+    applySessions(upserts, removals);
+  });
+  stream.addEventListener('queue', event => queueEvent(JSON.parse(event.data)));
+  stream.onerror = () => { connected = false; };
+  setInterval(() => {
+    if (!connected && !document.hidden) {
+      void updateSessionList().catch(() => {});
+      window.dispatchEvent(new Event('refainery-queue-fallback'));
+    }
+  }, 5000);
 }
