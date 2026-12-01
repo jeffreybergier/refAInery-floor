@@ -8,6 +8,17 @@ export const message = (role, id, parentId, text) => entry('message', id, parent
 export const marker = entry('custom', 'mark', null, { customType: 'refainery.session',
   data: { v: 1, sessionId: 'managed', runId: 'run-test', agentId: 'agent-001' } });
 
+export const boxTableFixture = [
+  ' ┌────────┬─────────────────┐',
+  ' │ Record │ Status          │',
+  ' ├────────┼─────────────────┤',
+  ' │ Alpha  │ Ready           │',
+  ' │        │ <b>literal</b>  │',
+  ' ├────────┼─────────────────┤',
+  ' │ Beta   │ Pending         │',
+  ' └────────┴─────────────────┘',
+].join('\n');
+
 export const sampleUsage = {
   input: 4220, cacheRead: 18000, cacheWrite: 20, output: 900, totalTokens: 23140, reasoning: 370, imageOutput: 60, cacheWrite1h: 10,
   cost: { input: 0.0042, cacheRead: 0.0018, cacheWrite: 0.0002, output: 0.0025, total: 0.0087, totalFromProvider: true },
@@ -28,7 +39,7 @@ export function transcriptEntries() {
     toolResult('ordinary', 'mixed', 'fixture_tool', 'call-ordinary', 'Successful tool output', { nestedCalls: { calls: [
       { name: 'subtask', status: 'error', error: 'Nested failure output', arguments: { private: 'Nested arguments' } },
     ] } }),
-    message('user', 'follow-up', 'ordinary', 'Follow-up with `inline code`.'),
+    message('user', 'follow-up', 'ordinary', `Follow-up with \`inline code\`.\n\n${boxTableFixture}`),
     message('developer', 'developer', 'follow-up', 'System scaffolding'),
     entry('custom_message', 'notice', 'developer', { customType: 'lifecycle-example', content: 'Harness guidance',
       details: { injected: [{ name: 'lifecycle_tool', isError: true }] } }),

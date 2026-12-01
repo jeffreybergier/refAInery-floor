@@ -124,6 +124,7 @@
 .transcript-prose table { border-collapse: collapse; font-size: .83em; }
 .transcript-prose :is(th, td) { border: 1px solid #494546; padding: .18rem .4rem; }
 .transcript-prose th { background: #ffffff0b; }
+.transcript-box-table :is(th, td) { white-space: pre-line; vertical-align: top; }
 .transcript-align-left { text-align: left; }
 .transcript-align-center { text-align: center; }
 .transcript-align-right { text-align: right; }

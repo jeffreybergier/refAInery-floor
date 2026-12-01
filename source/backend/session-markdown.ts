@@ -1,8 +1,10 @@
 import MarkdownIt from "markdown-it";
+import { boxTable } from "./session-box-table.ts";
 
 // Session text is untrusted, including text from locally installed extensions.
 // No raw HTML, embedded remote resources, or relative links into the app.
 const markdown = new MarkdownIt({ html: false, linkify: false });
+markdown.block.ruler.before("paragraph", "session_box_table", boxTable, { alt: ["paragraph", "reference"] });
 const { escapeHtml } = markdown.utils;
 markdown.renderer.rules.link_open = (tokens, index, options, _env, renderer) => {
   const token = tokens[index];

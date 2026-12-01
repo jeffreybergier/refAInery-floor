@@ -47,7 +47,8 @@ separately; the reasoning and image counts in the breakdown are already included
 in output.
 
 The server filters and orders each page before sending it and renders Markdown
-without raw HTML or embedded remote images. The viewer does not consult coordinator
+without raw HTML or embedded remote images. Pasted Unicode terminal tables also
+render as tables; fenced code stays literal. The viewer does not consult coordinator
 state for transcript content or errors that Pi did not save.
 
 **Managed** marks sessions created by refAInery, not their current job status. Old

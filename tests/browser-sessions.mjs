@@ -129,7 +129,12 @@ try {
   await mixedGroup.getByText('2.75 s').waitFor();
   await mixedGroup.getByText('Breakdown', { exact: true }).click();
   await mixedGroup.getByText('Reasoning (in output)').waitFor();
-  await timeline.getByRole('table').waitFor();
+  await mixedGroup.getByRole('table').getByRole('columnheader', { name: 'Result' }).waitFor();
+  const pastedTable = timeline.locator('table.transcript-box-table');
+  await pastedTable.getByRole('columnheader', { name: 'Record' }).waitFor();
+  const wrappedCell = pastedTable.getByRole('cell', { name: /literal/ });
+  assert.equal(await wrappedCell.textContent(), 'Ready\n<b>literal</b>');
+  assert.equal(await wrappedCell.evaluate(cell => getComputedStyle(cell).whiteSpace), 'pre-line');
   assert.deepEqual(external, []);
   assert.equal(await timeline.getByRole('link', { name: 'App link' }).count(), 0);
   assert.equal(await timeline.getByText('Activity arguments', { exact: false }).count(), 0);
