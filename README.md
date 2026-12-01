@@ -40,10 +40,11 @@ and the error and usage overrides are bookmarkable. Tiers are cumulative:
 Model usage appears once at the highest tier of its response: Tier 2 for replies,
 Tier 3 for tool calls, or Tier 4 for thinking-only responses. Other recorded usage,
 such as compaction and cache warming, is Tier 3. **Always show usage** brings usage
-into lower tiers without including hidden content. The counts reflect the whole
-model response, not just the visible cards. Input, cache reads, and cache writes are
-shown separately; the reasoning and image counts in the breakdown are already
-included in output.
+into lower tiers without including hidden content. A separate usage strip is linked
+by a rail to each visible card from the same Pi record. The counts reflect the whole
+model response, not just those cards. Input, cache reads, and cache writes are shown
+separately; the reasoning and image counts in the breakdown are already included
+in output.
 
 The server filters and orders each page before sending it and renders Markdown
 without raw HTML or embedded remote images. The viewer does not consult coordinator

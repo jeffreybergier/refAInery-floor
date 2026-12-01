@@ -116,12 +116,15 @@ try {
   const alwaysUsage = page.getByRole('checkbox', { name: 'Always show usage' });
   const more = page.getByRole('button', { name: 'Load more entries' });
   const mixedGroup = timeline.locator('.transcript-scope').filter({ hasText: 'Formatted reply' });
-  const kinds = group => group.locator('article').evaluateAll(nodes => nodes.map(node => node.dataset.kind));
+  const kinds = group => group.locator(':scope > *').evaluateAll(nodes => nodes.map(node =>
+    node.classList.contains('transcript-scope-messages') ? Array.from(node.children, card => card.dataset.kind) : node.dataset.kind));
   const usageCards = timeline.locator('[data-kind="usage"]');
   await timeline.locator('strong', { hasText: 'Formatted reply' }).waitFor();
   assert.equal(await alwaysUsage.isChecked(), false);
   assert.equal(await usageCards.count(), 1);
-  assert.deepEqual(await kinds(mixedGroup), ['answer', 'usage']);
+  assert.deepEqual(await kinds(mixedGroup), [['answer'], 'usage']);
+  await mixedGroup.getByText('1 linked card', { exact: true }).waitFor();
+  assert.equal(await mixedGroup.locator('article [data-kind="usage"]').count(), 0);
   await mixedGroup.getByText('Reported cost').waitFor();
   await mixedGroup.getByText('2.75 s').waitFor();
   await mixedGroup.getByText('Breakdown', { exact: true }).click();
@@ -157,7 +160,11 @@ try {
   await tier.selectOption('4');
   await timeline.locator('em', { hasText: 'emphasis' }).waitFor();
   assert.equal(await usageCards.count(), 2);
-  assert.deepEqual(await kinds(mixedGroup), ['thinking', 'answer', 'call', 'thinking', 'usage']);
+  assert.deepEqual(await kinds(mixedGroup), [['thinking', 'answer', 'call', 'thinking'], 'usage']);
+  await mixedGroup.getByText('4 linked cards', { exact: true }).waitFor();
+  const linkedSources = await mixedGroup.locator('article .transcript-source').allTextContents();
+  assert.ok(linkedSources.every(source => source === linkedSources[0] && /^#\d+$/.test(source)));
+  assert.ok((await mixedGroup.locator('.transcript-usage .transcript-source').textContent()).endsWith(linkedSources[0]));
   assert.equal(await timeline.locator('script').count(), 0);
 
   await alwaysUsage.check();
@@ -171,7 +178,7 @@ try {
   assert.equal(await alwaysUsage.isChecked(), true);
   await more.click();
   await timeline.getByRole('heading', { name: 'Submitted goal' }).waitFor();
-  assert.deepEqual(await kinds(mixedGroup), ['usage', 'thinking', 'answer', 'call', 'thinking']);
+  assert.deepEqual(await kinds(mixedGroup), ['usage', ['thinking', 'answer', 'call', 'thinking']]);
   const branch = page.getByRole('combobox', { name: 'Branch' });
   await branch.selectOption({ label: await branch.locator('option').filter({ hasText: '· old ·' }).textContent() });
   await page.getByText('Alternative reply', { exact: true }).waitFor();

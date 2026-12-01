@@ -49,19 +49,38 @@ function usageView({ tokens, cost, durationMs, stopReason }) {
   return el;
 }
 
-function entryView({ line, timestamp, kind, title, context, failed, body, usage }) {
+function entrySource(line, timestamp) {
+  const source = element('span', null, 'transcript-source');
+  if (timestamp) {
+    const time = modifiedTime(timestamp);
+    if (time.textContent) source.append(time, ' · ');
+  }
+  source.append(`#${line}`);
+  return source;
+}
+
+function usageStrip({ line, timestamp, title, context, usage }, linkedCount = 0) {
+  const strip = element('div', null, 'transcript-usage');
+  strip.dataset.kind = 'usage';
+  const heading = element('header', null, 'transcript-usage-heading');
+  heading.append(element('h2', title));
+  if (linkedCount) {
+    heading.append(element('span', `${linkedCount} linked ${linkedCount === 1 ? 'card' : 'cards'}`, 'transcript-usage-count'));
+  }
+  if (context) heading.append(element('span', context, 'transcript-context'));
+  heading.append(entrySource(line, timestamp));
+  strip.append(heading, usageView(usage));
+  return strip;
+}
+
+function entryView({ line, timestamp, kind, title, context, failed, body }, scoped = false) {
   const item = element('article', null, `transcript-card${failed ? ' transcript-failed' : ''}`);
   item.dataset.kind = kind;
   const heading = element('header', null, 'transcript-card-header');
   heading.append(element('h2', title));
   if (context) heading.append(element('span', context, 'transcript-context'));
-  const source = element('span', null, 'transcript-source');
-  const time = modifiedTime(timestamp);
-  if (time.textContent) source.append(time, ' · ');
-  source.append(`#${line}`);
-  heading.append(source);
+  heading.append(entrySource(line, scoped ? undefined : timestamp));
   item.append(heading);
-  if (usage) item.append(usageView(usage));
   if (body.length) {
     const content = element('div', null, 'transcript-body');
     for (const block of body) {
@@ -93,13 +112,22 @@ function pageView(cards) {
     let end = start + 1;
     while (cards[end]?.line === line) end++;
     const scoped = cards.slice(start, end);
-    if (scoped.length > 1 && scoped.some(card => card.kind === 'usage')) {
+    const usage = scoped.find(card => card.kind === 'usage');
+    if (!usage) {
+      for (const card of scoped) batch.append(entryView(card));
+    } else if (scoped.length === 1) {
+      batch.append(usageStrip(usage));
+    } else {
       const group = element('div', null, 'transcript-scope');
       group.setAttribute('role', 'group');
       group.setAttribute('aria-label', `Pi entry #${line} and its usage`);
-      for (const card of scoped) group.append(entryView(card));
+      const messages = element('div', null, 'transcript-scope-messages');
+      for (const card of scoped) if (card !== usage) messages.append(entryView(card, true));
+      const strip = usageStrip(usage, scoped.length - 1);
+      if (scoped[0] === usage) group.append(strip, messages);
+      else group.append(messages, strip);
       batch.append(group);
-    } else for (const card of scoped) batch.append(entryView(card));
+    }
     start = end;
   }
   return batch;
