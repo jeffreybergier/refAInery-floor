@@ -70,9 +70,11 @@
       <div id="session-live-entries" class="transcript-timeline" aria-label="Live entries after unloaded history" role="region" hidden></div>
       <form id="session-followup" class="transcript-followup" hidden>
         <label for="followup-prompt" class="form-label">Send a follow-up</label>
-        <textarea id="followup-prompt" class="form-control" rows="3" maxlength="65536" required aria-describedby="followup-hint"></textarea>
-        <p id="followup-hint" class="form-text">Chat only (no tools). Exit terminal Pi before continuing the same session here.</p>
-        <button id="followup-send" class="btn btn-sm btn-primary" type="submit">Send</button>
+        <div class="transcript-followup-input">
+          <textarea id="followup-prompt" class="form-control" rows="3" maxlength="65536" required aria-describedby="followup-hint"></textarea>
+          <button id="followup-send" class="btn btn-submit" type="submit">Submit Reply</button>
+        </div>
+        <p id="followup-hint" class="form-text mb-0">Uses your normal Pi configuration, including tools. Exit terminal Pi before continuing the same session here.</p>
         <span id="followup-status" class="form-text" role="status"></span>
       </form>
       <button id="session-new" class="btn btn-sm btn-primary transcript-new" type="button" hidden>New messages</button>

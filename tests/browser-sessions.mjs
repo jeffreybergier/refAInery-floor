@@ -61,7 +61,13 @@ try {
   await dialog.getByLabel('Goal', { exact: true }).fill('Create a fixture session');
   await dialog.getByLabel('Root agent').selectOption('alternate');
   await dialog.getByLabel('Priority').selectOption('background');
-  await dialog.getByRole('button', { name: 'Submit Goal' }).click();
+  const goalSubmit = dialog.getByRole('button', { name: 'Submit Goal' });
+  const buttonStyle = button => button.evaluate(el => {
+    const css = getComputedStyle(el);
+    return [el.getBoundingClientRect().height, css.getPropertyValue('--bs-btn-bg'), css.paddingInline, css.fontSize, css.borderRadius];
+  });
+  const goalButtonStyle = await buttonStyle(goalSubmit);
+  await goalSubmit.click();
   await dialog.getByText('Fixture: acknowledgment lost.').waitFor();
   await page.reload();
   await open.click();
@@ -272,7 +278,12 @@ try {
     if (++attempts === 1) await route.fulfill({ status: 503, json: { error: 'Fixture failed to start.' } });
     else await route.fulfill({ status: 202, json: { accepted: true } });
   });
-  const send = composer.getByRole('button', { name: 'Send', exact: true });
+  const send = composer.getByRole('button', { name: 'Submit Reply', exact: true });
+  const promptBox = await prompt.boundingBox(), sendBox = await send.boundingBox();
+  assert.ok(promptBox.x + promptBox.width <= sendBox.x);
+  assert.equal(promptBox.y + promptBox.height, sendBox.y + sendBox.height);
+  assert.deepEqual(await buttonStyle(send), goalButtonStyle);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await send.click();
   await composer.getByText('Fixture failed to start.').waitFor();
   assert.equal(await prompt.inputValue(), draft);

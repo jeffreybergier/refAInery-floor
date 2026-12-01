@@ -143,17 +143,24 @@ test('web follow-up resumes one ordinary Pi transcript and guards concurrent sen
   const replying = new Promise(resolve => { release = resolve; });
   const f = await fixture(t, async (call, n) => {
     assert.equal(call.auth, 'Bearer ' + f.fixtureKey);
+    const context = JSON.stringify(call.body.messages);
+    assert.deepEqual(toolNames(call), ['bash', 'edit', 'read', 'write']);
+    assert.match(context, /User profile extension fixture/);
+    assert.match(context, /A skill from the user Pi profile/);
     if (n === 1) return { text: 'Original fixture reply' };
-    assert.equal(n, 2);
-    assert.deepEqual(call.body.tools ?? [], []);
-    assert.match(JSON.stringify(call.body.messages), /Original fixture reply/);
-    assert.doesNotMatch(JSON.stringify(call.body.messages), /User profile extension fixture/);
-    await replying;
+    assert.match(context, /Original fixture reply/);
+    if (n === 2) {
+      await replying;
+      return { name: 'read', args: { path: 'followup.txt' } };
+    }
+    assert.equal(n, 3);
+    assert.match(context, /Read from the original working directory/);
     return { text: 'A fixture follow-up reply' };
   });
   const prompt = '@literal\n--still literal';
-  const seed = exec(pi, ['--print', '--no-approve', '--no-mcp', '--no-extensions', '--no-tools',
-    '--provider', 'loopback', '--model', 'fixture', 'Original fixture question'], { env: f.env, cwd: f.workspace, timeout: 10_000 });
+  await writeFile(join(f.workspace, 'followup.txt'), 'Read from the original working directory');
+  const seed = exec(pi, ['--print', '--provider', 'loopback', '--model', 'fixture', 'Original fixture question'],
+    { env: f.env, cwd: f.workspace, timeout: 10_000 });
   seed.child.stdin.end();
   await seed;
   await f.start();
@@ -185,7 +192,7 @@ test('web follow-up resumes one ordinary Pi transcript and guards concurrent sen
   await rm(f.workspace, { recursive: true });
   assert.equal((await post({ prompt })).status, 503);
   await until(async () => (await detail()).followup === 'failed');
-  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls.length, 3);
 });
 
 test('host process delegates, reacts, saves native sessions, and allows interactive takeover', { timeout: 30_000 }, async t => {

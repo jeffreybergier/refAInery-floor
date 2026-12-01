@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { type HostPi, hostResourceFlags } from "./host-models.ts";
+import type { HostPi } from "./host-models.ts";
 import { SubmissionError } from "./web-dispatch.ts";
 
 export type FollowupTarget = { file: string; cwd: string };
@@ -32,8 +32,8 @@ export class SessionFollowups {
     try {
       const { file, cwd } = await resolve();
       if (this.closed) throw new SubmissionError(503, "Follow-ups are unavailable.");
-      const child = run.child = spawn(pi.executable, [...hostResourceFlags, "--no-extensions", "--no-skills",
-        "--no-tools", "--print", "--session", file], { cwd, env: pi.env, shell: false, stdio: ["pipe", "ignore", "ignore"] });
+      const child = run.child = spawn(pi.executable, ["--print", "--session", file],
+        { cwd, env: pi.env, shell: false, stdio: ["pipe", "ignore", "ignore"] });
       child.stdin!.on("error", () => {}); // Pi may stop before consuming stdin.
       const timeout = setTimeout(() => this.terminate(child), 15 * 60_000).unref();
       run.done = new Promise<void>(done => child.once("close", code => {

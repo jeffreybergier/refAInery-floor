@@ -1,7 +1,9 @@
 .session-detail { max-width: 72rem; padding-block: 1rem 2.5rem; }
 .transcript-followup { margin-block: 1rem; }
-.transcript-followup textarea { resize: vertical; }
-.transcript-followup [role="status"] { margin-inline-start: .5rem; }
+.transcript-followup-input { display: flex; align-items: flex-end; gap: .5rem; }
+.transcript-followup-input textarea.form-control { flex: 1; min-width: 0; min-height: 3.5rem; }
+.transcript-followup-input button { flex: none; white-space: nowrap; }
+.transcript-followup [role="status"]:not(:empty) { display: block; }
 .transcript-back { display: inline-block; font-size: .82rem; margin-bottom: .9rem; }
 .transcript-heading { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: .6rem 1rem; }
 .transcript-kicker, .transcript-field label {
