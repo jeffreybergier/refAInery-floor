@@ -8,6 +8,11 @@ export const message = (role, id, parentId, text) => entry('message', id, parent
 export const marker = entry('custom', 'mark', null, { customType: 'refainery.session',
   data: { v: 1, sessionId: 'managed', runId: 'run-test', agentId: 'agent-001' } });
 
+export const sampleUsage = {
+  input: 4220, cacheRead: 18000, cacheWrite: 20, output: 900, totalTokens: 23140, reasoning: 370, imageOutput: 60, cacheWrite1h: 10,
+  cost: { input: 0.0042, cacheRead: 0.0018, cacheWrite: 0.0002, output: 0.0025, total: 0.0087, totalFromProvider: true },
+};
+
 export function transcriptEntries() {
   const mixed = entry('message', 'mixed', 'new', { message: { role: 'assistant', provider: 'fixture', model: 'test-model', content: [
     { type: 'thinking', thinking: 'Thinking with *emphasis*.', thinkingSignature: 'opaque-signature' },

@@ -47,9 +47,12 @@ capacity, the agent tree, and durable coordination. There is one runtime.
   appear only as coordinator records.
 - Session detail reads the last persisted branch by default and exposes alternate
   branches without rewriting a Pi file. The server projects native records into
-  cumulative goal/report, conversation, activity, and thinking tiers, with an
-  independent override for saved failures. Filtering and order apply before
-  pagination. Only selected parts of mixed records are sent to the browser.
+  cumulative goal/report, conversation, activity, and thinking tiers, with
+  independent overrides for saved failures and usage. Usage appears once at the
+  highest tier of its model response, at the trailing edge of its visible group
+  (leading edge in reverse order). Filtering and order apply before pagination;
+  a source record stays together. Only selected parts of mixed records are sent
+  to the browser.
   A namespaced Pi custom entry matching the session header identifies
   refAInery-created sessions; it does not confer control or signal job status.
   A disposable SQLite index caches list metadata, not transcripts.

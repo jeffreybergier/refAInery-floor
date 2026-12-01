@@ -1,16 +1,55 @@
 const title = byId('session-title'), status = byId('session-status'), header = byId('session-header');
 const entries = byId('session-entries'), branch = byId('branch-tip'), more = byId('session-more');
-const tier = byId('session-tier'), order = byId('session-order'), errors = byId('session-errors');
+const tier = byId('session-tier'), order = byId('session-order'), errors = byId('session-errors'), usage = byId('session-usage');
 const branchControl = byId('branch-control'), markReadButton = byId('detail-mark-read');
 const key = location.pathname.split('/').pop();
 const query = new URLSearchParams(location.search);
 tier.value = /^[1-4]$/.test(query.get('tier')) ? query.get('tier') : '2';
 order.value = query.get('order') === 'desc' ? 'desc' : 'asc';
 errors.checked = query.get('errors') !== '0';
+usage.checked = query.get('usage') === '1';
 let chosenTip = /^[1-9]\d{0,8}$/.test(query.get('tip')) ? query.get('tip') : '';
 let request, pageState, markRequest, opened = false;
 
-function entryView({ line, timestamp, kind, title, context, failed, body }) {
+const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const dollars = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 8 });
+const metric = (label, value, format = value => number.format(value)) => value == null ? [] : [[label, format(value)]];
+
+function metrics(items) {
+  const list = element('dl', null, 'transcript-metrics');
+  for (const [label, value] of items) {
+    const item = element('div');
+    item.append(element('dt', label), element('dd', value));
+    list.append(item);
+  }
+  return list;
+}
+
+function usageView({ tokens, cost, durationMs, stopReason }) {
+  const el = element('div', null, 'transcript-usage-body');
+  const headline = [
+    ...metric('Input', tokens.input), ...metric('Cache read', tokens.cacheRead), ...metric('Cache write', tokens.cacheWrite),
+    ...metric('Output', tokens.output), ...metric('Total tokens', tokens.totalTokens),
+    ...metric(cost?.totalFromProvider ? 'Reported cost' : 'Est. cost', cost?.total, value => dollars.format(value)),
+    ...metric('Elapsed', durationMs, value => value < 1000 ? `${number.format(value)} ms` : `${number.format(value / 1000)} s`),
+  ];
+  if (headline.length) el.append(metrics(headline));
+  const breakdown = [
+    ...metric('Reasoning (in output)', tokens.reasoning), ...metric('Image tokens (in output)', tokens.imageOutput),
+    ...metric('1h cache write (in cache write)', tokens.cacheWrite1h),
+    ...metric('Est. input cost', cost?.input, value => dollars.format(value)), ...metric('Est. output cost', cost?.output, value => dollars.format(value)),
+    ...metric('Est. cache read cost', cost?.cacheRead, value => dollars.format(value)), ...metric('Est. cache write cost', cost?.cacheWrite, value => dollars.format(value)),
+    ...metric('Stop reason', stopReason, value => value),
+  ];
+  if (breakdown.length && headline.length) {
+    const more = element('details', null, 'transcript-usage-breakdown');
+    more.append(element('summary', 'Breakdown'), metrics(breakdown));
+    el.append(more);
+  } else if (breakdown.length) el.append(metrics(breakdown));
+  return el;
+}
+
+function entryView({ line, timestamp, kind, title, context, failed, body, usage }) {
   const item = element('article', null, `transcript-card${failed ? ' transcript-failed' : ''}`);
   item.dataset.kind = kind;
   const heading = element('header', null, 'transcript-card-header');
@@ -22,6 +61,7 @@ function entryView({ line, timestamp, kind, title, context, failed, body }) {
   source.append(`#${line}`);
   heading.append(source);
   item.append(heading);
+  if (usage) item.append(usageView(usage));
   if (body.length) {
     const content = element('div', null, 'transcript-body');
     for (const block of body) {
@@ -44,6 +84,25 @@ function entryView({ line, timestamp, kind, title, context, failed, body }) {
     item.append(content);
   }
   return item;
+}
+
+function pageView(cards) {
+  const batch = document.createDocumentFragment();
+  for (let start = 0; start < cards.length;) {
+    const { line } = cards[start];
+    let end = start + 1;
+    while (cards[end]?.line === line) end++;
+    const scoped = cards.slice(start, end);
+    if (scoped.length > 1 && scoped.some(card => card.kind === 'usage')) {
+      const group = element('div', null, 'transcript-scope');
+      group.setAttribute('role', 'group');
+      group.setAttribute('aria-label', `Pi entry #${line} and its usage`);
+      for (const card of scoped) group.append(entryView(card));
+      batch.append(group);
+    } else for (const card of scoped) batch.append(entryView(card));
+    start = end;
+  }
+  return batch;
 }
 
 function markThisRead() {
@@ -88,7 +147,9 @@ function renderHeader({ summary, tips, latest }) {
 }
 
 function filters() {
-  return new URLSearchParams({ tier: tier.value, order: order.value, errors: errors.checked ? '1' : '0' });
+  const params = new URLSearchParams({ tier: tier.value, order: order.value, errors: errors.checked ? '1' : '0' });
+  if (usage.checked) params.set('usage', '1');
+  return params;
 }
 
 function rememberView() {
@@ -124,17 +185,16 @@ async function show(offset = 0, refresh = false) {
       if ((!opened || refresh) && data.summary.unread) void markThisRead();
       opened = true;
     }
-    const batch = document.createDocumentFragment();
-    for (const card of data.entries) batch.append(entryView(card));
+    const batch = pageView(data.entries);
     const firstNew = batch.firstElementChild;
     entries.append(batch);
     if (fromMore && firstNew && (document.activeElement === more || document.activeElement === document.body)) {
       firstNew.tabIndex = -1;
       firstNew.focus();
     }
-    pageState = { tip: data.tip, nextOffset: data.nextOffset };
+    const count = (pageState?.count ?? 0) + data.entries.length;
+    pageState = { tip: data.tip, nextOffset: data.nextOffset, count };
     more.hidden = data.nextOffset === null;
-    const count = entries.childElementCount;
     const empty = tier.value === '1' && !data.summary.managed ? 'Goal & reports are only available for managed sessions.' : 'No entries match this view.';
     status.textContent = [count ? `${count} ${count === 1 ? 'entry' : 'entries'} shown${more.hidden ? '' : ' · more available'}` : empty,
       data.unreadable ? `${data.unreadable} unreadable JSONL ${data.unreadable === 1 ? 'record' : 'records'} skipped.` : ''].filter(Boolean).join(' · ');
@@ -150,7 +210,7 @@ async function show(offset = 0, refresh = false) {
 
 markReadButton.addEventListener('click', () => void markThisRead());
 byId('detail-refresh').addEventListener('click', () => { chosenTip = ''; rememberView(); void show(0, true); });
-for (const control of [tier, order, branch, errors]) control.addEventListener('change', () => {
+for (const control of [tier, order, branch, errors, usage]) control.addEventListener('change', () => {
   if (control === branch) chosenTip = branch.value;
   rememberView();
   void show();

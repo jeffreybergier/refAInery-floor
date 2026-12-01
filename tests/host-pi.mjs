@@ -211,6 +211,13 @@ test('host process delegates, reacts, saves native sessions, and allows interact
     assert.deepEqual(entries.map(card => card.kind), ['goal', 'report']);
     const [goal, report] = entries;
     assert.equal(report.context, 'complete');
+    const responseCards = await fetch(`${f.networkUrl}/api/pi-sessions/${key}?tier=1&errors=0&usage=1`)
+      .then(response => response.json()).then(({ entries }) => entries.filter(card => card.kind === 'usage'));
+    assert.equal(responseCards.length, managed.agentId === 'agent-001' ? 4 : 2);
+    for (const { usage } of responseCards) {
+      const { input, output, totalTokens } = usage.tokens;
+      assert.deepEqual({ input, output, totalTokens }, { input: 100, output: 20, totalTokens: 120 });
+    }
     if (managed.agentId === 'agent-001') {
       assert.match(goal.body[0].html, /Evaluate the host fixture/);
       assert.match(report.body[0].html, /Root finished/);

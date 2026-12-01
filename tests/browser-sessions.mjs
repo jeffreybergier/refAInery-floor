@@ -7,15 +7,19 @@ import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { createAppServer } from '../source/server.ts';
 import { SubmissionError } from '../source/backend/web-dispatch.ts';
-import { entry, header, jsonl, marker, message, piSessionsFixture, transcriptEntries } from './helpers/pi-sessions.mjs';
+import { entry, header, jsonl, marker, message, piSessionsFixture, sampleUsage, transcriptEntries } from './helpers/pi-sessions.mjs';
 
 const root = await mkdtemp(join(tmpdir(), 'refainery-browser-sessions-'));
 process.env.REFAINERY_BIND = '0.0.0.0';
 let browser, server;
 try {
   const f = await piSessionsFixture(root);
-  await appendFile(f.managed, jsonl(...transcriptEntries(), ...Array.from({ length: 50 }, (_, i) =>
-    message('assistant', `page-${i}`, i ? `page-${i - 1}` : 'saved', `Page reply ${i}`))));
+  const [mixed, ...events] = transcriptEntries();
+  Object.assign(mixed.message, { usage: sampleUsage, durationMs: 2750 });
+  const thinking = entry('message', 'thinking-only', 'saved', { message: { role: 'assistant', provider: 'fixture', model: 'thinker',
+    content: [{ type: 'thinking', thinking: 'Only thinking' }], usage: { input: 77, output: 10 } } });
+  await appendFile(f.managed, jsonl(mixed, ...events, thinking, ...Array.from({ length: 50 }, (_, i) =>
+    message('assistant', `page-${i}`, i ? `page-${i - 1}` : 'thinking-only', `Page reply ${i}`))));
   const submissions = [];
   const queued = { request: { id: 'request-queued', prompt: 'Queued fixture goal', rootAgent: 'root', priority: 'background' }, status: 'queued' };
   let active = [queued];
@@ -109,8 +113,19 @@ try {
   const tier = page.getByRole('combobox', { name: 'Detail tier' });
   const order = page.getByRole('combobox', { name: 'Order' });
   const alwaysErrors = page.getByRole('checkbox', { name: 'Always show errors' });
+  const alwaysUsage = page.getByRole('checkbox', { name: 'Always show usage' });
   const more = page.getByRole('button', { name: 'Load more entries' });
+  const mixedGroup = timeline.locator('.transcript-scope').filter({ hasText: 'Formatted reply' });
+  const kinds = group => group.locator('article').evaluateAll(nodes => nodes.map(node => node.dataset.kind));
+  const usageCards = timeline.locator('[data-kind="usage"]');
   await timeline.locator('strong', { hasText: 'Formatted reply' }).waitFor();
+  assert.equal(await alwaysUsage.isChecked(), false);
+  assert.equal(await usageCards.count(), 1);
+  assert.deepEqual(await kinds(mixedGroup), ['answer', 'usage']);
+  await mixedGroup.getByText('Reported cost').waitFor();
+  await mixedGroup.getByText('2.75 s').waitFor();
+  await mixedGroup.getByText('Breakdown', { exact: true }).click();
+  await mixedGroup.getByText('Reasoning (in output)').waitFor();
   await timeline.getByRole('table').waitFor();
   assert.deepEqual(external, []);
   assert.equal(await timeline.getByRole('link', { name: 'App link' }).count(), 0);
@@ -127,13 +142,25 @@ try {
   await page.getByRole('status').getByText('2 entries shown').waitFor();
   assert.equal(await timeline.getByText('Report was rejected').count(), 0);
   assert.equal(await more.isVisible(), false);
+  await alwaysUsage.check();
+  await page.getByRole('status').getByText('4 entries shown').waitFor();
+  assert.equal(await usageCards.count(), 2);
+  assert.equal(await timeline.locator('.transcript-scope').count(), 0);
+  assert.equal(await timeline.getByText('Only thinking').count(), 0);
+  assert.equal(await timeline.getByText('Report was rejected').count(), 0);
+  await alwaysUsage.uncheck();
+  await page.getByRole('status').getByText('2 entries shown').waitFor();
   await tier.selectOption('3');
   await timeline.getByText(/Keep me verbatim/).waitFor();
   assert.equal(await timeline.locator('[data-kind="thinking"]').count(), 0);
+  assert.equal(await usageCards.count(), 1);
   await tier.selectOption('4');
   await timeline.locator('em', { hasText: 'emphasis' }).waitFor();
+  assert.equal(await usageCards.count(), 2);
+  assert.deepEqual(await kinds(mixedGroup), ['thinking', 'answer', 'call', 'thinking', 'usage']);
   assert.equal(await timeline.locator('script').count(), 0);
 
+  await alwaysUsage.check();
   await order.selectOption('desc');
   await timeline.locator('article').first().getByText('Page reply 49').waitFor();
   await page.reload();
@@ -141,8 +168,10 @@ try {
   assert.equal(await tier.inputValue(), '4');
   assert.equal(await order.inputValue(), 'desc');
   assert.equal(await alwaysErrors.isChecked(), false);
+  assert.equal(await alwaysUsage.isChecked(), true);
   await more.click();
   await timeline.getByRole('heading', { name: 'Submitted goal' }).waitFor();
+  assert.deepEqual(await kinds(mixedGroup), ['usage', 'thinking', 'answer', 'call', 'thinking']);
   const branch = page.getByRole('combobox', { name: 'Branch' });
   await branch.selectOption({ label: await branch.locator('option').filter({ hasText: '· old ·' }).textContent() });
   await page.getByText('Alternative reply', { exact: true }).waitFor();

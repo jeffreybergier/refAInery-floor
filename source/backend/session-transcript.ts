@@ -8,6 +8,7 @@ export interface TranscriptFilters {
   tier: 1 | 2 | 3 | 4;
   order: "asc" | "desc";
   errors: boolean;
+  usage: boolean;
 }
 
 const string = (value: unknown) => typeof value === "string" ? value : undefined;
@@ -16,15 +17,30 @@ const failedStatus = (value: unknown) => value === "failed" || value === "blocke
 const imageKind = /^image\/(?:png|jpeg|gif|webp)$/;
 const pageSize = 50;
 const modelLabel = (provider: unknown, model: unknown) => [string(provider), string(model)].filter(Boolean).join(" / ");
+const textBlock = (block: Entry | null): block is Entry & { text: string } =>
+  block?.type === "text" && typeof block.text === "string" && !!block.text.trim();
+const imageBlock = (block: Entry | null): block is Entry & { mimeType: string; data: string } =>
+  block?.type === "image" && typeof block.mimeType === "string" && imageKind.test(block.mimeType) && typeof block.data === "string";
 
 type Piece = { format: "markdown" | "plain"; text: string } | { format: "image"; mimeType: string; data: string }
   | { format: "json"; value: unknown };
-type Kind = "goal" | "report" | "prompt" | "answer" | "thinking" | "call" | "result" | "activity" | "error";
+const tokenKeys = ["input", "cacheRead", "cacheWrite", "output", "totalTokens", "reasoning", "imageOutput", "cacheWrite1h"] as const;
+const costKeys = ["input", "cacheRead", "cacheWrite", "output", "total"] as const;
+type Numbers<Key extends string> = Partial<Record<Key, number>>;
+interface UsageView {
+  tokens: Numbers<typeof tokenKeys[number]>;
+  cost?: Numbers<typeof costKeys[number]> & { totalFromProvider: boolean };
+  durationMs?: number;
+  stopReason?: string;
+}
+
+type Kind = "goal" | "report" | "prompt" | "answer" | "thinking" | "call" | "result" | "activity" | "error" | "usage";
 interface Card {
   kind: Kind;
   title: string;
   context?: string;
   failed?: boolean;
+  usage?: UsageView;
   body: Piece[];
 }
 
@@ -33,8 +49,8 @@ const md = (text: string): Piece => ({ format: "markdown", text });
 const json = (value: unknown): Piece[] => value === undefined ? [] : [{ format: "json", value }];
 
 function visibleBlock(block: Entry | null, markdown: boolean): Piece[] {
-  if (block?.type === "text" && typeof block.text === "string" && block.text.trim()) return [(markdown ? md : plain)(block.text)];
-  if (block?.type === "image" && typeof block.mimeType === "string" && imageKind.test(block.mimeType) && typeof block.data === "string") {
+  if (textBlock(block)) return [(markdown ? md : plain)(block.text)];
+  if (imageBlock(block)) {
     return [{ format: "image", mimeType: block.mimeType, data: block.data }];
   }
   return [];
@@ -43,6 +59,52 @@ function visibleBlock(block: Entry | null, markdown: boolean): Piece[] {
 function visibleContent(value: unknown, markdown: boolean): Piece[] {
   return typeof value === "string" ? (value.trim() ? [(markdown ? md : plain)(value)] : [])
     : array(value).flatMap(block => visibleBlock(object(block), markdown));
+}
+
+const nonnegative = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+function pickNumbers<Key extends string>(record: Entry, keys: readonly Key[]): Numbers<Key> {
+  const values: Numbers<Key> = {};
+  for (const key of keys) {
+    const value = nonnegative(record[key]);
+    if (value !== undefined) values[key] = value;
+  }
+  return values;
+}
+
+function responseTier(content: unknown): TranscriptFilters["tier"] {
+  if (typeof content === "string" && content.trim()) return 2;
+  let tier: TranscriptFilters["tier"] | undefined;
+  for (const value of array(content)) {
+    const block = object(value);
+    if (textBlock(block) || imageBlock(block)) return 2;
+    if (block?.type === "toolCall") tier = 3;
+    else if (block?.type === "thinking" && (block.redacted || string(block.thinking)?.trim())) tier ??= 4;
+  }
+  // Empty, failed, or deferred responses can still carry usage; treat them as activity.
+  return tier ?? 3;
+}
+
+function usageCard({ entry }: SessionRecord, { tier, usage: alwaysShow }: TranscriptFilters): Card | undefined {
+  if (tier === 1 && !alwaysShow) return;
+  const source = entry.type === "message" ? object(entry.message) : entry;
+  const raw = object(source?.usage);
+  if (!source || !raw) return;
+  const isAssistant = source.role === "assistant" && entry.type === "message";
+  const isTool = source.role === "toolResult" && entry.type === "message";
+  const background = entry.type === "usage";
+  if (!isAssistant && !isTool && !background && entry.type !== "compaction" && entry.type !== "branch_summary") return;
+  if (!alwaysShow && tier < 4 && tier < (isAssistant ? responseTier(source.content) : 3)) return;
+  const tokens = pickNumbers(raw, tokenKeys), rawCost = object(raw.cost);
+  const costs = rawCost ? pickNumbers(rawCost, costKeys) : undefined;
+  const cost = costs && Object.keys(costs).length ? { ...costs, totalFromProvider: rawCost?.totalFromProvider === true } : undefined;
+  if (!cost && !Object.keys(tokens).length) return;
+  const operation = background ? string(entry.kind) : undefined;
+  const title = isAssistant ? "Model usage" : isTool ? "Tool usage" : entry.type === "compaction" ? "Compaction usage"
+    : entry.type === "branch_summary" ? "Branch summary usage" : operation === "cache_warm" ? "Cache warming usage" : "Background usage";
+  const model = modelLabel(source.provider, string(source.responseModel) || source.model);
+  const context = isTool ? string(source.toolName) : [model, operation === "cache_warm" ? undefined : operation].filter(Boolean).join(" · ");
+  return { kind: "usage", title, context, body: [], usage: { tokens, cost, durationMs: nonnegative(source.durationMs),
+    stopReason: isAssistant ? string(source.stopReason) : undefined } };
 }
 
 // A report is a saved receipt, not prose or an attempted, rejected or off-branch tool call.
@@ -191,8 +253,8 @@ function* cards(record: SessionRecord, filters: TranscriptFilters, goal: number 
   } else if (entry.type === "session_info") {
     yield { kind: "activity", title: typeof entry.name === "string" ? "Session named" : "Session name cleared",
       body: visibleContent(entry.name, false) };
-  } else if (entry.type === "custom" && entry.customType === managedEntryType) {
-    // Provenance is already represented by the session header.
+  } else if (entry.type === "usage" || (entry.type === "custom" && entry.customType === managedEntryType)) {
+    // Standalone usage is projected once by usageCard; provenance lives in the header.
   } else {
     yield { kind: "activity", title: string(entry.type) ?? "Pi activity", context: string(entry.customType), body: json(entry) };
   }
@@ -212,11 +274,18 @@ export function transcriptPage(branch: SessionRecord[], managed: ManagedSession 
   for (let step = 0; step < branch.length; step++) {
     const index = filters.order === "asc" ? step : branch.length - 1 - step;
     const record = branch[index];
-    for (const card of cards(record, filters, goal, reports.get(record.line))) {
-      if (seen++ < offset) continue;
-      if (entries.length === pageSize) return { entries, nextOffset: offset + entries.length };
-      entries.push({ ...card, line: record.line, timestamp: string(record.entry.timestamp), body: card.body.map(cardBody) });
+    const scoped = [...cards(record, filters, goal, reports.get(record.line))];
+    const usage = usageCard(record, filters);
+    if (usage) {
+      if (filters.order === "asc") scoped.push(usage);
+      else scoped.unshift(usage);
     }
+    if (!scoped.length) continue;
+    if (seen < offset) { seen += scoped.length; continue; }
+    // Keep source records (including their usage) together across page boundaries.
+    if (entries.length && entries.length + scoped.length > pageSize) return { entries, nextOffset: seen };
+    seen += scoped.length;
+    for (const card of scoped) entries.push({ ...card, line: record.line, timestamp: string(record.entry.timestamp), body: card.body.map(cardBody) });
   }
   return { entries, nextOffset: null };
 }

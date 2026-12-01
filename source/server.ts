@@ -160,14 +160,15 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           const key = /^\/api\/pi-sessions\/([a-f0-9]{64})$/.exec(pathname)?.[1];
           if (!key) throw new PiSessionError(404, "Session not found.");
           const offset = params.get("offset") ?? "0", tip = params.get("tip");
-          const tier = params.get("tier") ?? "2", order = params.get("order") ?? "asc", errors = params.get("errors") ?? "1";
-          if ([...params.keys()].some(p => !["offset", "tip", "tier", "order", "errors"].includes(p) || params.getAll(p).length !== 1) ||
+          const tier = params.get("tier") ?? "2", order = params.get("order") ?? "asc";
+          const errors = params.get("errors") ?? "1", usage = params.get("usage") ?? "0";
+          if ([...params.keys()].some(p => !["offset", "tip", "tier", "order", "errors", "usage"].includes(p) || params.getAll(p).length !== 1) ||
               !/^\d{1,9}$/.test(offset) || (tip !== null && !/^[1-9]\d{0,8}$/.test(tip)) ||
-              !/^[1-4]$/.test(tier) || (order !== "asc" && order !== "desc") || (errors !== "0" && errors !== "1")) {
+              !/^[1-4]$/.test(tier) || (order !== "asc" && order !== "desc") || !/^[01]$/.test(errors) || !/^[01]$/.test(usage)) {
             throw new PiSessionError(400, "Invalid session page.");
           }
           const detail = await piSessions.detail(key, tip === null ? null : Number(tip), Number(offset),
-            { tier: Number(tier) as 1 | 2 | 3 | 4, order, errors: errors === "1" });
+            { tier: Number(tier) as 1 | 2 | 3 | 4, order, errors: errors === "1", usage: usage === "1" });
           sendJSON(200, { ...detail, summary: withReadState(detail.summary, await reads.get(key)) });
         }
       } catch (error) {

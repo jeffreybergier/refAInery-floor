@@ -29,7 +29,7 @@ that you have caught up. **Mark all read** and an **Unread only** filter help yo
 clear the list.
 
 The session page follows the latest saved branch by default. Branch, tier, order,
-and the error override are bookmarkable. Tiers are cumulative:
+and the error and usage overrides are bookmarkable. Tiers are cumulative:
 
 1. **Goal & reports** — the submitted goal and saved `update_goal` reports in managed sessions.
 2. **Conversation** (default) — Pi's user prompts and agent replies.
@@ -37,6 +37,14 @@ and the error override are bookmarkable. Tiers are cumulative:
 4. **Thinking** — readable agent thinking, not opaque provider signatures.
 
 **Always show errors** includes failures recorded in Pi even at tiers 1 and 2.
+Model usage appears once at the highest tier of its response: Tier 2 for replies,
+Tier 3 for tool calls, or Tier 4 for thinking-only responses. Other recorded usage,
+such as compaction and cache warming, is Tier 3. **Always show usage** brings usage
+into lower tiers without including hidden content. The counts reflect the whole
+model response, not just the visible cards. Input, cache reads, and cache writes are
+shown separately; the reasoning and image counts in the breakdown are already
+included in output.
+
 The server filters and orders each page before sending it and renders Markdown
 without raw HTML or embedded remote images. The viewer does not consult coordinator
 state for transcript content or errors that Pi did not save.

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { PiSessionIndex } from '../source/backend/pi-session-index.ts';
 import { createAppServer } from '../source/server.ts';
-import { entry, header, jsonl, message, piSessionsFixture, transcriptEntries } from './helpers/pi-sessions.mjs';
+import { entry, header, jsonl, message, piSessionsFixture, sampleUsage, transcriptEntries } from './helpers/pi-sessions.mjs';
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-sessions-'));
@@ -16,7 +16,7 @@ async function fixture(t) {
 }
 
 const byId = (sessions, id) => sessions.find(item => item.sessionId === id);
-const activity = { tier: 3, errors: true, order: 'asc' };
+const activity = { tier: 3, errors: true, usage: false, order: 'asc' };
 
 test('indexes native sessions, pins branch snapshots, and projects unknown records as activity', async t => {
   const f = await fixture(t), index = new PiSessionIndex(f.sessions, f.cache);
@@ -166,6 +166,81 @@ test('HTTP projects cumulative tiers without leaking other parts of mixed Pi rec
   assert.equal((await view('tier=2', desktop)).entries[0].kind, 'prompt');
 });
 
+test('usage belongs to the highest tier of its saved record and the override does not reveal other content', async t => {
+  const f = await fixture(t);
+  const [mixed] = transcriptEntries();
+  Object.assign(mixed.message, { usage: { ...sampleUsage, unrecognized: 'not displayed' }, durationMs: 2750, stopReason: 'toolUse' });
+  const thinking = { type: 'thinking', thinking: 'Private thinking' };
+  const tool = { type: 'toolCall', name: 'second_tool', arguments: { input: 'Private tool input' } };
+  const assistant = (id, parentId, content, input, other) => entry('message', id, parentId,
+    { message: { role: 'assistant', content, usage: { input, output: 0 }, ...other } });
+  await appendFile(f.managed, jsonl(
+    assistant('other-branch', 'old', [], 99999), mixed,
+    entry('message', 'result', 'mixed', { message: { role: 'toolResult', toolName: 'fixture_tool', content: 'Private tool output', usage: { input: 31 } } }),
+    assistant('tools', 'result', [thinking, tool], 32), assistant('thoughts', 'tools', [thinking], 33),
+    assistant('no-content', 'thoughts', [], 34, { stopReason: 'error', errorMessage: 'Provider failed' }),
+    entry('usage', 'warm', 'no-content', { kind: 'cache_warm', usage: { input: -1, cacheRead: 1000, output: 0, stray: 'not displayed' } }),
+    entry('compaction', 'compacted', 'warm', { summary: 'Private compaction summary', usage: { input: 35 } }),
+    entry('branch_summary', 'summarized', 'compacted', { summary: 'Private branch summary', usage: { input: 36 } }),
+  ));
+  const { origin } = await listen(t, createAppServer(undefined, undefined, f.cache, f.sessions));
+  const { sessions } = await fetch(`${origin}/api/pi-sessions`).then(r => r.json());
+  const url = `${origin}/api/pi-sessions/${byId(sessions, 'managed').key}`;
+  const view = async (tier, query = '') => {
+    const response = await fetch(`${url}?tier=${tier}&errors=0${query}`);
+    assert.equal(response.status, 200);
+    return (await response.json()).entries;
+  };
+  const usage = cards => cards.filter(card => card.kind === 'usage');
+  const input = cards => usage(cards).map(card => card.usage.tokens.input);
+  assert.deepEqual(input(await view(1)), []);
+  const tier2 = await view(2);
+  assert.deepEqual(input(tier2), [4220]);
+  const [summary] = usage(tier2);
+  const { cost, ...tokens } = sampleUsage;
+  assert.deepEqual(summary.usage, { tokens, cost, durationMs: 2750, stopReason: 'toolUse' });
+  assert.deepEqual(tier2.filter(card => card.line === summary.line).map(card => card.kind), ['answer', 'usage']);
+  assert.deepEqual(input(await view(3)), [4220, 31, 32, 34, undefined, 35, 36]);
+  const tier4 = await view(4, '&order=desc');
+  assert.deepEqual(input(tier4), [36, 35, undefined, 34, 33, 32, 31, 4220]);
+  assert.deepEqual(tier4.filter(card => card.line === summary.line).map(card => card.kind), ['usage', 'thinking', 'answer', 'call', 'thinking']);
+  for (const [value, kinds] of [[33, ['usage', 'thinking']], [31, ['usage', 'result']], [35, ['usage', 'activity']]]) {
+    const { line } = usage(tier4).find(card => card.usage.tokens.input === value);
+    assert.deepEqual(tier4.filter(card => card.line === line).map(card => card.kind), kinds);
+  }
+  assert.deepEqual(usage(tier4).find(card => card.title === 'Cache warming usage').usage.tokens, { cacheRead: 1000, output: 0 });
+  const forced = await view(1, '&usage=1');
+  assert.deepEqual(input(forced), [4220, 31, 32, 33, 34, undefined, 35, 36]);
+  assert.ok(forced.slice(1).every(card => card.kind === 'usage' && card.body.length === 0));
+  assert.doesNotMatch(JSON.stringify(forced), /Formatted reply|Private |Provider failed|not displayed|99999/);
+});
+
+test('pagination keeps usage with its record in both directions', async t => {
+  const f = await fixture(t), index = new PiSessionIndex(f.sessions);
+  t.after(() => index.close());
+  const before = Array.from({ length: 47 }, (_, i) => message('assistant', `before-${i}`, i ? `before-${i - 1}` : 'new', 'Before'));
+  const metered = message('assistant', 'metered', 'before-46', 'Metered reply');
+  metered.message.usage = sampleUsage;
+  const after = Array.from({ length: 49 }, (_, i) => message('assistant', `after-${i}`, i ? `after-${i - 1}` : 'metered', 'After'));
+  await appendFile(f.managed, jsonl(...before, metered, ...after));
+  const key = byId(await index.list(), 'managed').key;
+  for (const order of ['asc', 'desc']) {
+    const filters = { tier: 2, order, errors: false, usage: false };
+    const first = await index.detail(key, null, 0, filters);
+    assert.equal(first.entries.length, 49);
+    assert.equal(first.nextOffset, 49);
+    assert.ok(first.entries.every(card => card.kind !== 'usage'));
+    const second = await index.detail(key, first.tip, first.nextOffset, filters);
+    const sides = second.entries.slice(0, 2);
+    assert.deepEqual(sides.map(card => card.kind), order === 'asc' ? ['answer', 'usage'] : ['usage', 'answer']);
+    assert.equal(sides[0].line, sides[1].line);
+    const last = await index.detail(key, first.tip, second.nextOffset, filters);
+    assert.equal(last.entries.length, 1);
+    assert.equal(last.nextOffset, null);
+    assert.equal(new Set([...first.entries, ...second.entries, ...last.entries].map(card => card.line)).size, 99);
+  }
+});
+
 test('pagination applies filters and order first and pins a live branch in both orders', async t => {
   const f = await fixture(t), index = new PiSessionIndex(f.sessions, f.cache);
   t.after(() => index.close());
@@ -175,7 +250,7 @@ test('pagination applies filters and order first and pins a live branch in both 
   ]).flat();
   await appendFile(f.managed, jsonl(...records));
   const key = byId(await index.list(), 'managed').key;
-  const asc = { tier: 2, order: 'asc', errors: false }, desc = { ...asc, order: 'desc' };
+  const asc = { tier: 2, order: 'asc', errors: false, usage: false }, desc = { ...asc, order: 'desc' };
   const oldest = await index.detail(key, null, 0, asc);
   const newest = await index.detail(key, null, 0, desc);
   assert.equal(oldest.entries[0].kind, 'goal');
@@ -216,7 +291,8 @@ test('the same page and session data are available on both binds regardless of c
   const detail = await fetch(local.origin + url);
   assert.equal(detail.status, 200);
   assert.deepEqual((await detail.json()).summary, managed);
-  for (const query of ['offset=1&offset=2', 'tier=0', 'tier=5', 'tier=1&tier=2', 'order=newest', 'errors=true', 'unknown=1']) {
+  for (const query of ['offset=1&offset=2', 'tier=0', 'tier=5', 'tier=1&tier=2', 'order=newest', 'errors=true',
+    'usage=true', 'usage=0&usage=1', 'unknown=1']) {
     assert.equal(await status(local.port, `${url}?${query}`, {}), 400, query);
   }
   for (const headers of [{ host: 'rebind.invalid' }, { origin: 'https://unrelated.invalid' },
