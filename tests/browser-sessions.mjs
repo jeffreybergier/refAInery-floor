@@ -281,7 +281,8 @@ try {
   const send = composer.getByRole('button', { name: 'Submit Reply', exact: true });
   const promptBox = await prompt.boundingBox(), sendBox = await send.boundingBox();
   assert.ok(promptBox.x + promptBox.width <= sendBox.x);
-  assert.equal(promptBox.y + promptBox.height, sendBox.y + sendBox.height);
+  assert.equal(promptBox.y, sendBox.y);
+  assert.equal(promptBox.height, sendBox.height);
   assert.deepEqual(await buttonStyle(send), goalButtonStyle);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await send.click();
