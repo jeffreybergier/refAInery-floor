@@ -28,16 +28,23 @@ export class SessionReadState {
   private legacy?: string;
   /** `file` is the database to use (the coordinator's), `directory` its state directory
    * so receipts from the one-file-per-feature layout can be adopted, `:memory:` the default. */
+  // @relation(RF-SW-FLOOR-027, scope=range_start, role=Implementation)
   constructor(options: { file?: string; directory?: string } = {}) {
     this.file = options.file ?? (options.directory ? join(options.directory, coordinatorFile) : ":memory:");
     this.legacy = options.directory ? join(options.directory, legacyReadStateFile) : undefined;
     if (this.legacy === this.file) this.legacy = undefined;
   }
 
+  // @relation(RF-SW-FLOOR-027, scope=range_end)
+
+  // @relation(RF-SW-FLOOR-080, scope=range_start, role=Implementation)
   private static async hasLegacyFile(directory: string) {
     return await access(join(directory, legacyReadStateFile)).then(() => true, () => false);
   }
 
+  // @relation(RF-SW-FLOOR-080, scope=range_end)
+
+  // @relation(RF-SW-FLOOR-027, scope=range_start, role=Implementation)
   private async initialize() {
     if (this.db) return this.db;
     if (this.file !== ":memory:") {
@@ -48,6 +55,7 @@ export class SessionReadState {
     try {
       db.exec("PRAGMA busy_timeout = 5000");
       db.exec("CREATE TABLE IF NOT EXISTS session_reads (key TEXT PRIMARY KEY, revision TEXT NOT NULL, read_at INTEGER NOT NULL)");
+      // @relation(RF-SW-FLOOR-080, scope=range_start, role=Implementation)
       if (this.legacy && await SessionReadState.hasLegacyFile(dirname(this.legacy))) {
         db.exec("BEGIN IMMEDIATE");
         try {
@@ -62,6 +70,7 @@ export class SessionReadState {
         for (const sidecar of ["-wal", "-shm", "-journal"]) await rm(this.legacy + sidecar, { force: true });
         this.legacy = undefined;
       }
+      // @relation(RF-SW-FLOOR-080, scope=range_end)
       return this.db = db;
     } catch (error) { db.close(); throw error; }
   }
@@ -85,7 +94,10 @@ export class SessionReadState {
     return { readAt, revision };
   }
 
+  // @relation(RF-SW-FLOOR-027, scope=range_end)
+
   /** Receipts are only worth keeping for sessions that still exist. */
+  // @relation(RF-SW-FLOOR-080, scope=range_start, role=Implementation)
   async prune(keys: Set<string>) {
     const db = await this.initialize();
     const remove = db.prepare("DELETE FROM session_reads WHERE key = ?");
@@ -99,6 +111,8 @@ export class SessionReadState {
     } catch (error) { db.exec("ROLLBACK"); throw error; }
     return removed;
   }
+
+  // @relation(RF-SW-FLOOR-080, scope=range_end)
 
   async close() {
     this.db?.close();

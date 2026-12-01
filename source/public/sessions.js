@@ -4,6 +4,7 @@ const refresh = byId('session-refresh'), markAll = byId('mark-all-read');
 let sessions = [], liveVersion = 0, connected = () => false;
 const items = new Map(), rows = new Map();
 
+// @relation(RF-SW-FLOOR-061, scope=range_start, role=Implementation)
 function sessionRow(item) {
   const row = element('article', null, 'session-row');
   row.dataset.key = item.key;
@@ -15,10 +16,12 @@ function sessionRow(item) {
   identity.append(heading, element('small', item.cwd, 'text-body-secondary'));
 
   const metadata = element('div', null, 'session-metadata');
+  // @relation(RF-SW-FLOOR-063, scope=line, role=Implementation)
   if (item.unread) metadata.append(unreadBadge());
   metadata.append(sessionBadge(item.managed), modifiedTime(item.modified));
 
   const actions = element('div', null, 'session-actions');
+  // @relation(RF-SW-FLOOR-063, scope=range_start, role=Implementation)
   if (item.unread) {
     const mark = element('button', 'Mark read', 'btn btn-sm btn-outline-secondary');
     mark.type = 'button';
@@ -33,6 +36,7 @@ function sessionRow(item) {
     actions.append(mark);
   }
 
+  // @relation(RF-SW-FLOOR-063, scope=range_end)
   const arrow = element('span', '›', 'session-arrow');
   arrow.setAttribute('aria-hidden', 'true');
   row.append(identity, metadata, actions, arrow);
@@ -47,6 +51,7 @@ function renderList() {
   const visible = sessions.filter(item => (!managed.checked || item.managed) && (!unreadOnly.checked || item.unread) &&
     `${item.title} ${item.cwd}`.toLowerCase().includes(query));
   listStatus.textContent = statusText(sessions, visible);
+  // @relation(RF-SW-FLOOR-063, scope=line, role=Implementation)
   markAll.hidden = !sessions.some(item => item.unread);
   const keys = new Set(visible.map(item => item.key));
   for (const [key, row] of rows) if (!keys.has(key)) {
@@ -74,6 +79,9 @@ function renderList() {
   }
 }
 
+// @relation(RF-SW-FLOOR-061, scope=range_end)
+
+// @relation(RF-SW-FLOOR-062, scope=range_start, role=Implementation)
 function applySessions(upserts, removals = []) {
   let changed = false;
   for (const key of removals) changed = items.delete(key) || changed;
@@ -99,6 +107,8 @@ async function updateSessionList() {
   if (version === liveVersion) applySnapshot(next);
 }
 
+// @relation(RF-SW-FLOOR-062, scope=range_end)
+
 async function reload() {
   refresh.disabled = true;
   try { await updateSessionList(); }
@@ -106,6 +116,7 @@ async function reload() {
   finally { refresh.disabled = false; }
 }
 
+// @relation(RF-SW-FLOOR-063, scope=range_start, role=Implementation)
 async function markEverythingRead() {
   markAll.disabled = true;
   try {
@@ -115,10 +126,14 @@ async function markEverythingRead() {
   finally { markAll.disabled = false; }
 }
 
+// @relation(RF-SW-FLOOR-063, scope=range_end)
+// @relation(RF-SW-FLOOR-061, scope=range_start, role=Implementation)
 search.addEventListener('input', renderList);
 managed.addEventListener('change', renderList);
 unreadOnly.addEventListener('change', renderList);
+// @relation(RF-SW-FLOOR-061, scope=range_end)
 refresh.addEventListener('click', reload);
+// @relation(RF-SW-FLOOR-063, scope=line, role=Implementation)
 markAll.addEventListener('click', markEverythingRead);
 const redirectLegacySession = () => {
   const key = location.hash.slice(1);
@@ -131,6 +146,7 @@ window.addEventListener('hashchange', redirectLegacySession);
 if (!redirectLegacySession()) {
   void reload();
   const queueEvent = requests => window.dispatchEvent(new CustomEvent('refainery-queue', { detail: requests }));
+  // @relation(RF-SW-FLOOR-062, scope=range_start, role=Implementation)
   connected = visibleSessionStream('/api/pi-sessions/events', 'snapshot', {
     snapshot({ sessions: next, requests }) {
       liveVersion++;
@@ -146,4 +162,5 @@ if (!redirectLegacySession()) {
     void updateSessionList().catch(() => {});
     window.dispatchEvent(new Event('refainery-queue-fallback'));
   });
+  // @relation(RF-SW-FLOOR-062, scope=range_end)
 }

@@ -38,11 +38,13 @@ export class HostAdapter {
     this.pi = pi; this.workflow = workflow; this.workspace = workspace; this.execution = execution; this.models = models;
   }
   async create(agent: AgentDefinition, name: string, binding: AgentSessionBinding) {
+    // @relation(RF-SW-FLOOR-073, scope=range_start, role=Implementation)
     const chosen = modelBinding(agent.model, this.pi.defaultModel);
     const model = this.models.find(m => m.provider === chosen.provider && m.modelId === chosen.model)!;
     const slot = binding.instanceId === "agent-001"
       ? this.execution.initialSlot : this.execution.scheduler.session({ requestId: this.workflow.state.requestId,
         agentId: binding.instanceId, provider: model.provider, model: model.modelId, priority: this.execution.priority });
+    // @relation(RF-SW-FLOOR-082, scope=line, role=Implementation)
     const tmp = await mkdtemp(join(tmpdir(), "refainery-pi-"));
     const sessionId = `${this.workflow.state.runId}-${name}`;
     const socket = join(tmp, "worker.sock");
@@ -51,6 +53,7 @@ export class HostAdapter {
     let server: Awaited<ReturnType<typeof listenForWorker>> | undefined;
     let rpc: PiRpc | undefined;
     try {
+      // @relation(RF-SW-FLOOR-082, scope=range_start, role=Implementation)
       const file = join(tmp, "worker.json"), instructions = join(tmp, "instructions.md");
       const options: HostWorkerOptions = { socket, agent,
         provenance: { v: 1, sessionId, runId: this.workflow.state.runId,
@@ -58,6 +61,7 @@ export class HostAdapter {
         guidance: this.workflow.configuration.guidance };
       await writeFile(file, JSON.stringify(options), { mode: 0o600 });
       await writeFile(instructions, agent.instructions, { mode: 0o600 });
+      // @relation(RF-SW-FLOOR-082, scope=range_end)
       const expected = JSON.stringify([...agent.availableTools].sort());
       server = await listenForWorker(socket, async request => {
         if (request.type === "ready" && !ready) {
@@ -65,6 +69,7 @@ export class HostAdapter {
               JSON.stringify([...request.activeTools].sort()) !== expected) throw new Error("Unexpected host Pi worker loadout");
           ready = true; return;
         }
+        // @relation(RF-SW-FLOOR-082, scope=range_start, role=Implementation)
         if (!ready || !worker) throw new Error("Pi worker is not initialized");
         if (request.type === "phase") return worker.startPhase();
         if (request.type === "tool" && typeof request.callId === "string" && typeof request.name === "string" &&
@@ -77,6 +82,7 @@ export class HostAdapter {
           }
         }
         throw new Error("Unknown worker request");
+        // @relation(RF-SW-FLOOR-082, scope=range_end)
       });
       rpc = new PiRpc(this.pi.executable, [...hostResourceFlags,
         "--provider", model.provider, "--model", model.modelId, "--session-id", sessionId,
@@ -92,11 +98,14 @@ export class HostAdapter {
       await rpc.command("set_auto_retry", { enabled: false });
       worker = new HostConversation(this.workflow, this.workspace, state.sessionFile, sessionId, binding, rpc, server, tmp, slot);
       return worker;
+      // @relation(RF-SW-FLOOR-073, scope=range_end)
     } catch (error) {
+      // @relation(RF-SW-FLOOR-072, scope=range_start, role=Implementation)
       slot.close();
       await rpc?.close(true);
       await server?.close();
       await rm(tmp, { recursive: true, force: true });
+      // @relation(RF-SW-FLOOR-072, scope=range_end)
       throw error;
     }
   }
@@ -126,8 +135,10 @@ export class HostConversation {
   }
   get lastMessage() { return this.last; }
   assertActive() {
+    // @relation(RF-SW-FLOOR-082, scope=line, role=Implementation)
     if (!this.active || this.controller.signal.aborted || this.flow.requiresRecovery) throw new Error("Pi worker is not active");
   }
+  // @relation(RF-SW-FLOOR-074, scope=range_start, role=Implementation)
   async startPhase() {
     this.assertActive();
     if (!this.phase) throw new Error("No pending Pi workflow phase");
@@ -168,6 +179,8 @@ export class HostConversation {
       content: text.join("\n\n"), display: true,
       details: { source: "harness-event", event: phase.event, ...(phase.data === undefined ? {} : { result: phase.data }), injected } } : null;
   }
+  // @relation(RF-SW-FLOOR-074, scope=range_end)
+
   private async readLastMessage() {
     // @relation(RF-SW-FLOOR-033, scope=line, role=Implementation)
     this.last = await readPersistedMessage(this.sessionFile, this.sessionId, this.workspace, this.binding.yielded());
@@ -187,6 +200,7 @@ export class HostConversation {
         const message = phase.message.text.trim() ? phase.message.text
           : phase.event === "spawnFinished" ? "The delegated assignment returned. Continue the current goal."
             : "Continue the current goal using the configured lifecycle context.";
+        // @relation(RF-SW-FLOOR-075, scope=range_start, role=Implementation)
         const result = await this.rpc.prompt(message);
         this.assertActive();
         if (result.aborted || this.phase) throw new Error("Host Pi did not settle successfully");
@@ -201,6 +215,7 @@ export class HostConversation {
       while (!this.binding.yielded() && hasMessage(reminder) && this.last?.role === "assistant" && this.last.stopReason === "stop") {
         await send({ event: "finalAnswer", message: reminder });
       }
+      // @relation(RF-SW-FLOOR-075, scope=range_end)
     } finally {
       // @relation(RF-SW-FLOOR-012, scope=line, role=Implementation)
       clearTimeout(timer); this.active = false; this.phase = undefined;
@@ -208,6 +223,7 @@ export class HostConversation {
       this.slot.release();
     }
   }
+  // @relation(RF-SW-FLOOR-072, scope=range_start, role=Implementation)
   abort() {
     this.controller.abort();
     return this.aborting ??= (async () => {
@@ -220,4 +236,5 @@ export class HostConversation {
     try { await this.rpc.close(); }
     finally { await this.server.close(); await rm(this.tmp, { recursive: true, force: true }); }
   }
+  // @relation(RF-SW-FLOOR-072, scope=range_end)
 }

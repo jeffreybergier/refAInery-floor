@@ -2,7 +2,9 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 
 type PiRecord = Record<string, any> & { type: string };
+// @relation(RF-SW-FLOOR-068, scope=line, role=Implementation)
 const recordLimit = 64 * 1024 * 1024;
+// @relation(RF-SW-FLOOR-069, scope=line, role=Implementation)
 const rpcTimeout = 20_000;
 
 /** Only LF separates Pi records (U+2028 and U+2029 are valid in JSON strings). */
@@ -16,6 +18,7 @@ export class PiRpc {
   private closing?: Promise<void>;
   private exited: Promise<void>;
 
+  // @relation(RF-SW-FLOOR-068, scope=range_start, role=Implementation)
   constructor(executable: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
     this.child = spawn(executable, ["--mode", "rpc", ...args], { cwd, env, detached: true, stdio: "pipe" });
     const decoder = new StringDecoder("utf8");
@@ -48,8 +51,12 @@ export class PiRpc {
     this.pending.clear();
     this.rejectPrompt?.(this.failure);
   }
+  // @relation(RF-SW-FLOOR-068, scope=range_end)
+
   private receive(record: PiRecord) {
+    // @relation(RF-SW-FLOOR-068, scope=line, role=Implementation)
     if (typeof record?.type !== "string") throw new Error("Unframed Pi output");
+    // @relation(RF-SW-FLOOR-069, scope=range_start, role=Implementation)
     if (record.type === "response") {
       const pending = this.pending.get(record.id);
       if (!pending) return;
@@ -58,12 +65,17 @@ export class PiRpc {
       else pending.reject(new Error(`Pi rejected ${record.command}`));
       return;
     }
+    // @relation(RF-SW-FLOOR-069, scope=range_end)
+    // @relation(RF-SW-FLOOR-071, scope=range_start, role=Implementation)
     if (record.type === "extension_ui_request" && ["select", "confirm", "input", "editor"].includes(record.method)) {
       this.child.stdin.write(JSON.stringify({ type: "extension_ui_response", id: record.id, cancelled: true }) + "\n");
       return;
     }
+    // @relation(RF-SW-FLOOR-071, scope=range_end)
+    // @relation(RF-SW-FLOOR-070, scope=line, role=Implementation)
     if (record.type === "agent_settled") this.settled?.({ aborted: record.aborted === true });
   }
+  // @relation(RF-SW-FLOOR-069, scope=range_start, role=Implementation)
   async command<T = any>(type: string, data: Record<string, unknown> = {}, timeout = rpcTimeout): Promise<T> {
     if (this.failure) throw this.failure;
     const id = String(++this.serial);
@@ -77,6 +89,9 @@ export class PiRpc {
       });
     } finally { clearTimeout(timer); this.pending.delete(id); }
   }
+  // @relation(RF-SW-FLOOR-069, scope=range_end)
+
+  // @relation(RF-SW-FLOOR-070, scope=range_start, role=Implementation)
   async prompt(message: string) {
     if (this.settled) throw new Error("Concurrent prompts on one Pi worker");
     const result = new Promise<{ aborted: boolean }>((resolve, reject) => {
@@ -89,6 +104,9 @@ export class PiRpc {
       return await result;
     } finally { this.settled = undefined; this.rejectPrompt = undefined; }
   }
+  // @relation(RF-SW-FLOOR-070, scope=range_end)
+
+  // @relation(RF-SW-FLOOR-072, scope=range_start, role=Implementation)
   private signalGroup(signal: NodeJS.Signals) {
     const pid = this.child.pid;
     if (!pid || this.child.exitCode !== null || this.child.signalCode !== null) return;
@@ -112,4 +130,5 @@ export class PiRpc {
     })();
     return this.closing;
   }
+  // @relation(RF-SW-FLOOR-072, scope=range_end)
 }

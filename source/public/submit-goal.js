@@ -2,6 +2,7 @@
   const form = byId('goal-form'), dialog = byId('goal-dialog'), prompt = byId('goal-prompt');
   const agent = byId('root-agent'), priority = byId('goal-priority'), send = byId('send-goal'), close = byId('close-goal');
   const feedback = byId('goal-status'), notice = byId('goal-notice');
+  // @relation(RF-SW-FLOOR-066, scope=range_start, role=Implementation)
   const storageKey = 'refainery.pendingSubmission';
   let pending = false, ready = false, retry, watching;
   try { retry = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null'); } catch { /* Storage may be unavailable. */ }
@@ -21,6 +22,8 @@
     close.disabled = prompt.readOnly = pending;
     send.textContent = pending ? 'Queuing…' : retry ? 'Retry Submission' : 'Submit Goal';
   }
+
+  // @relation(RF-SW-FLOOR-066, scope=range_end)
 
   byId('open-goal').addEventListener('click', async () => {
     dialog.showModal();
@@ -48,7 +51,9 @@
   const cancelPending = new Set();
   let refreshing = false, requests = [], queueVersion = 0, rendered;
   const queueUnavailable = 'Active goals are unavailable. Retrying…';
+  // @relation(RF-SW-FLOOR-064, scope=line, role=Implementation)
   const rootSession = id => sessions.find(session => session.managed?.requestId === id && session.managed.agentId === 'agent-001');
+  // @relation(RF-SW-FLOOR-065, scope=range_start, role=Implementation)
   async function cancelGoal(id, button) {
     button.disabled = true;
     cancelPending.add(id);
@@ -63,6 +68,9 @@
     finally { cancelPending.delete(id); void refreshGoals(); }
   }
 
+  // @relation(RF-SW-FLOOR-065, scope=range_end)
+
+  // @relation(RF-SW-FLOOR-064, scope=range_start, role=Implementation)
   function renderGoals() {
     if (queueStatus.textContent === queueUnavailable) queueStatus.textContent = '';
     queue.hidden = !requests.length && !queueStatus.textContent;
@@ -84,10 +92,12 @@
         link.dataset.requestId = item.id;
         text.append(link);
       }
+      // @relation(RF-SW-FLOOR-065, scope=range_start, role=Implementation)
       const cancel = element('button', 'Cancel', 'btn btn-sm btn-outline-danger');
       cancel.dataset.requestId = item.id;
       cancel.disabled = item.cancelRequested || cancelPending.has(item.id);
       cancel.addEventListener('click', () => void cancelGoal(item.id, cancel));
+      // @relation(RF-SW-FLOOR-065, scope=range_end)
       row.append(text, cancel);
       return row;
     }));
@@ -111,6 +121,9 @@
     } finally { refreshing = false; renderCancelState(); }
   }
 
+  // @relation(RF-SW-FLOOR-064, scope=range_end)
+
+  // @relation(RF-SW-FLOOR-065, scope=range_start, role=Implementation)
   function renderCancelState() {
     for (const button of queueList.querySelectorAll('button[data-request-id]')) {
       const id = button.dataset.requestId;
@@ -118,6 +131,9 @@
     }
   }
 
+  // @relation(RF-SW-FLOOR-065, scope=range_end)
+
+  // @relation(RF-SW-FLOOR-067, scope=range_start, role=Implementation)
   async function checkSubmission() {
     const watch = watching;
     if (!watch) return;
@@ -140,6 +156,9 @@
     }
   }
 
+  // @relation(RF-SW-FLOOR-067, scope=range_end)
+
+  // @relation(RF-SW-FLOOR-064, scope=range_start, role=Implementation)
   refresh.addEventListener('click', refreshGoals);
   window.addEventListener('refainery-queue-fallback', refreshGoals);
   window.addEventListener('refainery-sessions', () => { renderGoals(); void checkSubmission(); });
@@ -151,6 +170,9 @@
   });
   void refreshGoals();
 
+  // @relation(RF-SW-FLOOR-064, scope=range_end)
+
+  // @relation(RF-SW-FLOOR-066, scope=range_start, role=Implementation)
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (pending || !ready) return;
@@ -172,6 +194,7 @@
       const data = await response.json();
       if (!response.ok) { feedback.textContent = data.error || 'Submission was not confirmed.'; return; }
       storeRetry(null);
+      // @relation(RF-SW-FLOOR-067, scope=range_start, role=Implementation)
       prompt.value = '';
       dialog.close();
       watching = { id: data.requestId };
@@ -179,7 +202,9 @@
       notice.textContent = 'Goal accepted. The session will appear once Pi starts and saves it.';
       void checkSubmission();
       if (!connected) void refreshGoals();
+      // @relation(RF-SW-FLOOR-067, scope=range_end)
     } catch { feedback.textContent = 'Could not confirm submission. Retry unchanged to avoid duplicating the goal.'; }
     finally { pending = false; controls(); }
   });
+  // @relation(RF-SW-FLOOR-066, scope=range_end)
 }

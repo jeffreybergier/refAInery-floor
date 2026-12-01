@@ -35,6 +35,7 @@
         </div>
       </div>
       <div id="session-header"></div>
+      <!-- @relation(RF-SW-FLOOR-056, scope=range_start, role=Implementation) -->
       <section class="transcript-controls" aria-label="Transcript filters">
         <div class="transcript-filter-row">
           <div class="transcript-field">
@@ -64,10 +65,14 @@
         </div>
         <p id="tier-guide">Each tier includes the ones above it. Goal &amp; reports are for managed sessions only.</p>
       </section>
+      <!-- @relation(RF-SW-FLOOR-056, scope=range_end) -->
       <p id="session-status" class="transcript-status" role="status">Loading session…</p>
       <div id="session-entries" class="transcript-timeline" aria-label="Transcript" role="region" aria-busy="true"></div>
+      <!-- @relation(RF-SW-FLOOR-057, scope=line, role=Implementation) -->
       <button id="session-more" class="btn btn-sm btn-outline-secondary" type="button" hidden>Load more entries</button>
+      <!-- @relation(RF-SW-FLOOR-058, scope=line, role=Implementation) -->
       <div id="session-live-entries" class="transcript-timeline" aria-label="Live entries after unloaded history" role="region" hidden></div>
+      <!-- @relation(RF-SW-FLOOR-052, scope=range_start, role=Implementation) -->
       <form id="session-followup" class="transcript-followup" hidden>
         <label for="followup-prompt" class="visually-hidden">Send a follow-up</label>
         <div class="transcript-followup-input">
@@ -76,6 +81,8 @@
         </div>
         <span id="followup-status" class="form-text" role="status"></span>
       </form>
+      <!-- @relation(RF-SW-FLOOR-052, scope=range_end) -->
+      <!-- @relation(RF-SW-FLOOR-059, scope=line, role=Implementation) -->
       <button id="session-new" class="btn btn-sm btn-primary transcript-new" type="button" hidden>New messages</button>
       <noscript><p>Enable JavaScript to browse Pi sessions.</p></noscript>
     </main>

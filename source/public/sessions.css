@@ -1,5 +1,6 @@
 #goal-dialog { width: min(36rem, calc(100% - 2rem)); }
 #goal-dialog::backdrop { background: #0009; }
+/* @relation(RF-SW-FLOOR-078, scope=range_start, role=Implementation) */
 .session-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.25rem; background: #171819; }
 .session-toolbar input[type="search"] { flex: 1 1 18rem; width: auto; min-width: 0; }
 .session-list { display: grid; gap: .65rem; }
@@ -7,12 +8,15 @@
   position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .45rem 1.25rem;
   padding: 1rem 1.25rem; border: 1px solid var(--bs-border-color); border-radius: .65rem; background: #18191b;
 }
+/* @relation(RF-SW-FLOOR-078, scope=range_end) */
 .session-row:hover, .session-row:has(.session-link:focus-visible) { background: #24201e; border-color: var(--furnace); }
 .session-row:has(.session-unread) { box-shadow: inset 3px 0 0 var(--furnace); }
+/* @relation(RF-SW-FLOOR-078, scope=range_start, role=Implementation) */
 .session-identity { flex: 1 1 20rem; min-width: 0; overflow-wrap: anywhere; }
 .session-link { color: var(--bs-body-color); text-decoration: none; overflow-wrap: anywhere; }
 .session-link:hover, .session-link:focus-visible { color: var(--bs-body-color); }
 .session-metadata { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem .75rem; }
+/* @relation(RF-SW-FLOOR-078, scope=range_end) */
 .session-actions { position: relative; z-index: 1; display: flex; gap: .5rem; }
 .session-arrow { color: var(--furnace); font-size: 1.5rem; line-height: 1; }
 .session-kind { background: var(--bs-tertiary-bg); color: var(--bs-secondary-color); border: 1px solid var(--bs-border-color); }

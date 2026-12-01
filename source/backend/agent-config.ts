@@ -42,6 +42,7 @@ export function selectableRootCatalog(configuration: AgentConfiguration) {
 
 export class AgentConfigurationError extends Error {}
 
+// @relation(RF-SW-FLOOR-083, scope=range_start, role=Implementation)
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 
 /** Compose only authored fields, never recursively expand inserted parent text. */
@@ -111,6 +112,8 @@ function inheritedResolver(root: string, validate: ReturnType<Ajv2020["compile"]
   return resolve;
 }
 
+// @relation(RF-SW-FLOOR-083, scope=range_end)
+
 export async function loadAgentConfiguration(root: string): Promise<AgentConfiguration> {
   try { return await load(root); }
   catch (error) {
@@ -129,6 +132,7 @@ async function load(root: string): Promise<AgentConfiguration> {
   const resolve = inheritedResolver(root, validateAgent);
   const guidance = await loadAgentGuidance(root);
   const agents: AgentDefinition[] = [];
+  // @relation(RF-SW-FLOOR-084, scope=range_start, role=Implementation)
   const delegationErrors: string[] = [];
   for (const id of manifest.agents) {
     const agent = await resolve(`config:${id}`);
@@ -165,6 +169,8 @@ async function load(root: string): Promise<AgentConfiguration> {
       }
     }
   }
+  // @relation(RF-SW-FLOOR-084, scope=range_end)
+  // @relation(RF-SW-FLOOR-049, scope=range_start, role=Implementation)
   let runtime = { schemaVersion: 1 as const, promptTimeoutMs: 0 };
   let hasRuntime = true;
   try { await lstat(join(root, "runtime.json")); }
@@ -173,10 +179,10 @@ async function load(root: string): Promise<AgentConfiguration> {
     const value = JSON.parse(await safeRead(root, "runtime.json"));
     const schema = JSON.parse(await readFile(new URL("../../schemas/config/runtime.schema.json", import.meta.url), "utf8"));
     const validateRuntime = ajv.compile<AgentConfiguration["runtime"]>(schema);
-    // @relation(RF-SW-FLOOR-049, scope=line, role=Implementation)
     if (!validateRuntime(value)) throw new Error("Invalid runtime configuration");
     runtime = { ...value, promptTimeoutMs: value.promptTimeoutMs ?? 0 };
   }
+  // @relation(RF-SW-FLOOR-049, scope=range_end)
   return { schemaVersion: 3, rootAgent: manifest.rootAgent,
     ...(manifest.rootAgents ? { rootAgents: manifest.rootAgents } : {}), agents, runtime, guidance, toolCatalogVersion };
 }

@@ -1,8 +1,10 @@
 .session-detail { max-width: 72rem; padding-block: 1rem 2.5rem; }
 .transcript-followup { margin-block: 1rem; }
+/* @relation(RF-SW-FLOOR-078, scope=range_start, role=Implementation) */
 .transcript-followup-input { display: flex; align-items: flex-end; gap: .5rem; }
 .transcript-followup-input textarea.form-control { flex: 1; min-width: 0; min-height: 0; }
 .transcript-followup-input button { flex: none; white-space: nowrap; }
+/* @relation(RF-SW-FLOOR-078, scope=range_end) */
 .transcript-followup [role="status"]:not(:empty) { display: block; }
 .transcript-back { display: inline-block; font-size: .82rem; margin-bottom: .9rem; }
 .transcript-heading { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: .6rem 1rem; }
@@ -23,11 +25,13 @@
   position: sticky; top: .4rem; z-index: 2; padding: .53rem .7rem .43rem;
   background: #1a1b1d; border: 1px solid #45413e; border-radius: .55rem; box-shadow: 0 .25rem .85rem #0005;
 }
+/* @relation(RF-SW-FLOOR-078, scope=range_start, role=Implementation) */
 .transcript-filter-row { display: flex; flex-wrap: wrap; gap: .35rem .75rem; align-items: end; }
 .transcript-field { display: grid; min-width: 0; gap: .17rem; }
 .transcript-field select { min-width: 0; background-color: #141517; font-size: .81rem; }
 .transcript-branch { flex: 1 1 11rem; }
 .transcript-overrides { display: flex; flex-wrap: wrap; gap: 0 .8rem; margin-left: auto; }
+/* @relation(RF-SW-FLOOR-078, scope=range_end) */
 .transcript-overrides label { display: flex; gap: .42rem; align-items: center; min-height: 1.8rem; font-size: .81rem; cursor: pointer; }
 .transcript-overrides input { accent-color: var(--furnace); }
 #tier-guide, .transcript-status { margin: .38rem 0 0; color: var(--bs-secondary-color); font-size: .76rem; }
@@ -110,6 +114,7 @@
 }
 .transcript-source { margin-left: auto; font-variant-numeric: tabular-nums; }
 .transcript-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: .38rem; margin-top: .39rem; }
+/* @relation(RF-SW-FLOOR-078, scope=line, role=Implementation) */
 .transcript-prose { font-size: .88rem; line-height: 1.48; min-width: 0; overflow-x: auto; }
 .transcript-prose :is(p, pre, ul, ol, blockquote, table) { margin: 0 0 .48rem; }
 .transcript-prose > :last-child { margin-bottom: 0; }

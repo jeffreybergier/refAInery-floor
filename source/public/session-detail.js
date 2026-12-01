@@ -6,16 +6,19 @@ const branchControl = byId('branch-control'), markReadButton = byId('detail-mark
 const followupForm = byId('session-followup'), followupPrompt = byId('followup-prompt');
 const followupSend = byId('followup-send'), followupStatus = byId('followup-status');
 const key = location.pathname.split('/').pop();
+// @relation(RF-SW-FLOOR-056, scope=range_start, role=Implementation)
 const query = new URLSearchParams(location.search);
 tier.value = /^[1-4]$/.test(query.get('tier')) ? query.get('tier') : '2';
 order.value = query.get('order') === 'desc' ? 'desc' : 'asc';
 errors.checked = query.get('errors') !== '0';
 usage.checked = query.get('usage') === '1';
 let chosenTip = /^[1-9]\d{0,8}$/.test(query.get('tip')) ? query.get('tip') : '';
+// @relation(RF-SW-FLOOR-056, scope=range_end)
 let request, pageState, markRequest, opened = false;
 let cursor, busy = false, dirty = false, branchOptions;
 let followup = null, sending = false, sendError = '';
 
+// @relation(RF-SW-FLOOR-052, scope=range_start, role=Implementation)
 function positionFollowup() {
   const next = order.value === 'desc' ? entries : newMessages;
   if (followupForm.nextElementSibling !== next) next.before(followupForm);
@@ -52,6 +55,9 @@ followupForm.addEventListener('submit', async event => {
   }
 });
 
+// @relation(RF-SW-FLOOR-052, scope=range_end)
+
+// @relation(RF-SW-FLOOR-053, scope=range_start, role=Implementation)
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const dollars = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 8 });
 const metric = (label, value, format = value => number.format(value)) => value == null ? [] : [[label, format(value)]];
@@ -90,6 +96,9 @@ function usageView({ tokens, cost, durationMs, stopReason }) {
   return el;
 }
 
+// @relation(RF-SW-FLOOR-053, scope=range_end)
+
+// @relation(RF-SW-FLOOR-054, scope=range_start, role=Implementation)
 function entrySource(line, timestamp) {
   const source = element('span', null, 'transcript-source');
   if (timestamp) {
@@ -100,6 +109,9 @@ function entrySource(line, timestamp) {
   return source;
 }
 
+// @relation(RF-SW-FLOOR-054, scope=range_end)
+
+// @relation(RF-SW-FLOOR-053, scope=range_start, role=Implementation)
 function usageStrip({ line, timestamp, title, context, usage }, linkedCount = 0) {
   const strip = element('div', null, 'transcript-usage');
   strip.dataset.kind = 'usage';
@@ -114,6 +126,9 @@ function usageStrip({ line, timestamp, title, context, usage }, linkedCount = 0)
   return strip;
 }
 
+// @relation(RF-SW-FLOOR-053, scope=range_end)
+
+// @relation(RF-SW-FLOOR-054, scope=range_start, role=Implementation)
 function entryView({ line, timestamp, kind, title, context, failed, body }, scoped = false) {
   const item = element('article', null, `transcript-card${failed ? ' transcript-failed' : ''}`);
   item.dataset.kind = kind;
@@ -146,6 +161,9 @@ function entryView({ line, timestamp, kind, title, context, failed, body }, scop
   return item;
 }
 
+// @relation(RF-SW-FLOOR-054, scope=range_end)
+
+// @relation(RF-SW-FLOOR-053, scope=range_start, role=Implementation)
 function pageView(cards) {
   const batch = document.createDocumentFragment();
   for (let start = 0; start < cards.length;) {
@@ -174,6 +192,9 @@ function pageView(cards) {
   return batch;
 }
 
+// @relation(RF-SW-FLOOR-053, scope=range_end)
+
+// @relation(RF-SW-FLOOR-055, scope=range_start, role=Implementation)
 function markThisRead() {
   if (markRequest) return markRequest;
   markReadButton.disabled = true;
@@ -189,15 +210,19 @@ function markThisRead() {
   return markRequest;
 }
 
+// @relation(RF-SW-FLOOR-055, scope=range_end)
+
 function renderHeader({ summary, tips, latest, job, followup: nextFollowup }) {
   followup = nextFollowup;
   renderFollowup();
   title.textContent = summary.title;
   document.title = `${summary.title} · refAInery`;
   const metadata = element('div', null, 'transcript-meta');
+  // @relation(RF-SW-FLOOR-055, scope=range_start, role=Implementation)
   if (summary.unread) metadata.append(unreadBadge());
   const receipt = element('span', summary.readAt ? `Last read ${displayDate(summary.readAt)}` : 'Never read');
   receipt.id = 'session-receipt';
+  // @relation(RF-SW-FLOOR-055, scope=range_end)
   metadata.append(sessionBadge(summary.managed));
   if (summary.managed) metadata.append(element('span', summary.managed.agentId, 'transcript-context'));
   if (job) metadata.append(element('span', job.cancelRequested && ['starting', 'running'].includes(job.status) ? 'Cancelling' : job.status,
@@ -206,7 +231,9 @@ function renderHeader({ summary, tips, latest, job, followup: nextFollowup }) {
   modified.append(modifiedTime(summary.modified));
   metadata.append(modified, receipt);
   header.replaceChildren(metadata, element('p', summary.cwd, 'transcript-workspace'));
+  // @relation(RF-SW-FLOOR-055, scope=line, role=Implementation)
   markReadButton.hidden = !summary.unread;
+  // @relation(RF-SW-FLOOR-056, scope=range_start, role=Implementation)
   const options = tips.filter(item => item.line !== latest || String(item.line) === chosenTip).map(item => [item.line,
     [item.line === latest ? 'Pinned' : 'Branch', item.id || `line ${item.line}`, displayDate(item.timestamp)].filter(Boolean).join(' · ')]);
   const signature = JSON.stringify(options);
@@ -233,6 +260,9 @@ function rememberView() {
   history.replaceState(history.state, '', `${location.pathname}${params.size ? `?${params}` : ''}`);
 }
 
+// @relation(RF-SW-FLOOR-056, scope=range_end)
+
+// @relation(RF-SW-FLOOR-057, scope=range_start, role=Implementation)
 function updateStatus(data) {
   const count = pageState.count;
   more.hidden = pageState.nextOffset === null;
@@ -241,6 +271,9 @@ function updateStatus(data) {
     data.unreadable ? `${data.unreadable} unreadable JSONL ${data.unreadable === 1 ? 'record' : 'records'} skipped.` : ''].filter(Boolean).join(' · ');
 }
 
+// @relation(RF-SW-FLOOR-057, scope=range_end)
+
+// @relation(RF-SW-FLOOR-058, scope=range_start, role=Implementation)
 function clearLive() {
   liveEntries.replaceChildren();
   liveEntries.hidden = newMessages.hidden = true;
@@ -254,6 +287,9 @@ function setFirstPage(data, batch) {
   updateStatus(data);
 }
 
+// @relation(RF-SW-FLOOR-058, scope=range_end)
+
+// @relation(RF-SW-FLOOR-057, scope=range_start, role=Implementation)
 async function show(offset = 0, refresh = false) {
   request?.abort();
   const pending = request = new AbortController();
@@ -277,6 +313,7 @@ async function show(offset = 0, refresh = false) {
     if (pending.signal.aborted) return;
     if (!offset) {
       renderHeader(data);
+      // @relation(RF-SW-FLOOR-055, scope=line, role=Implementation)
       if ((!opened || refresh) && data.summary.unread) void markThisRead();
       opened = true;
     }
@@ -285,10 +322,12 @@ async function show(offset = 0, refresh = false) {
     else {
       const firstNew = batch.firstElementChild;
       entries.append(batch);
+      // @relation(RF-SW-FLOOR-058, scope=range_start, role=Implementation)
       if (data.nextOffset === null && liveEntries.hasChildNodes()) {
         entries.append(...liveEntries.children);
         liveEntries.hidden = true;
       }
+      // @relation(RF-SW-FLOOR-058, scope=range_end)
       if (fromMore && firstNew && (document.activeElement === more || document.activeElement === document.body)) {
         firstNew.tabIndex = -1;
         firstNew.focus();
@@ -309,10 +348,16 @@ async function show(offset = 0, refresh = false) {
   }
 }
 
+// @relation(RF-SW-FLOOR-057, scope=range_end)
+
+// @relation(RF-SW-FLOOR-059, scope=range_start, role=Implementation)
 function liveEdge() {
   return order.value === 'desc' ? entries.firstElementChild : (liveEntries.lastElementChild ?? entries.lastElementChild);
 }
 
+// @relation(RF-SW-FLOOR-059, scope=range_end)
+
+// @relation(RF-SW-FLOOR-058, scope=range_start, role=Implementation)
 async function updateLive() {
   dirty = true;
   if (busy || document.hidden) return;
@@ -338,20 +383,26 @@ async function updateLive() {
       const edge = liveEdge();
       const rect = edge?.getBoundingClientRect();
       const separated = !desc && pageState.nextOffset !== null;
+      // @relation(RF-SW-FLOOR-059, scope=range_start, role=Implementation)
       const following = !document.hidden && window.getSelection()?.isCollapsed && (!separated || !liveEntries.hidden) && (!rect ||
         (desc ? rect.top >= 0 && rect.top < innerHeight : rect.bottom >= 0 && rect.bottom <= innerHeight + 32));
+      // @relation(RF-SW-FLOOR-059, scope=range_end)
       const batch = pageView(data.entries);
       if (desc) {
         entries.prepend(batch);
+        // @relation(RF-SW-FLOOR-059, scope=range_start, role=Implementation)
         if (!following && rect && rect.top < 0) window.scrollBy(0, edge.getBoundingClientRect().top - rect.top);
         if (following && liveEdge().getBoundingClientRect().top < 0) liveEdge().scrollIntoView({ block: 'start' });
+        // @relation(RF-SW-FLOOR-059, scope=range_end)
       } else if (separated) {
         liveEntries.hidden = false;
         liveEntries.append(batch);
       } else entries.append(batch);
       pageState.count += data.entries.length;
+      // @relation(RF-SW-FLOOR-059, scope=range_start, role=Implementation)
       if (following && !desc) liveEdge()?.scrollIntoView({ block: 'end' });
       if (!following) newMessages.hidden = false;
+      // @relation(RF-SW-FLOOR-059, scope=range_end)
     }
     updateStatus(data);
   } catch (error) {
@@ -364,6 +415,9 @@ async function updateLive() {
   }
 }
 
+// @relation(RF-SW-FLOOR-058, scope=range_end)
+
+// @relation(RF-SW-FLOOR-059, scope=range_start, role=Implementation)
 newMessages.addEventListener('click', () => {
   const edge = liveEdge();
   if (edge) {
@@ -373,7 +427,10 @@ newMessages.addEventListener('click', () => {
   }
   newMessages.hidden = true;
 });
+// @relation(RF-SW-FLOOR-059, scope=range_end)
+// @relation(RF-SW-FLOOR-055, scope=line, role=Implementation)
 markReadButton.addEventListener('click', () => void markThisRead());
+// @relation(RF-SW-FLOOR-056, scope=range_start, role=Implementation)
 byId('detail-refresh').addEventListener('click', () => { chosenTip = ''; rememberView(); void show(0, true); });
 for (const control of [tier, order, branch, errors, usage]) control.addEventListener('change', () => {
   if (control === branch) chosenTip = branch.value;
@@ -382,17 +439,22 @@ for (const control of [tier, order, branch, errors, usage]) control.addEventList
   rememberView();
   void show();
 });
+// @relation(RF-SW-FLOOR-056, scope=range_end)
+// @relation(RF-SW-FLOOR-057, scope=range_start, role=Implementation)
 more.addEventListener('click', () => {
   if (pageState?.nextOffset) {
     if (busy) dirty = true;
     void show(pageState.nextOffset);
   }
 });
+// @relation(RF-SW-FLOOR-057, scope=range_end)
 positionFollowup();
 void show();
+// @relation(RF-SW-FLOOR-058, scope=range_start, role=Implementation)
 visibleSessionStream(`/api/pi-sessions/events?key=${key}`, 'session', {
   session({ available }) {
     if (available) void updateLive();
     else { followup = null; renderFollowup(); status.textContent = 'Session not found.'; }
   },
 }, () => void updateLive());
+// @relation(RF-SW-FLOOR-058, scope=range_end)

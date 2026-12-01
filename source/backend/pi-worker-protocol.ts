@@ -2,6 +2,7 @@ import { createConnection, createServer, type Socket } from "node:net";
 import { once } from "node:events";
 
 export interface WorkerRequest { type: string; [key: string]: unknown }
+// @relation(RF-SW-FLOOR-081, scope=range_start, role=Implementation)
 const frameLimit = 2 * 1024 * 1024;
 
 function line(socket: Socket, consume: (result: unknown) => void, reject: () => void) {
@@ -39,8 +40,10 @@ export async function listenForWorker(path: string, handle: (request: WorkerRequ
       void task.finally(() => pending.delete(task)).catch(() => socket.destroy());
     }, () => socket.destroy());
   });
+  // @relation(RF-SW-FLOOR-081, scope=range_end)
   server.listen(path);
   await once(server, "listening");
+  // @relation(RF-SW-FLOOR-072, scope=range_start, role=Implementation)
   return { async drain() { await Promise.allSettled([...pending]); }, async close() {
     for (const socket of connections) socket.destroy();
     await new Promise<void>(resolve => server.close(() => resolve()));
@@ -48,6 +51,9 @@ export async function listenForWorker(path: string, handle: (request: WorkerRequ
   } };
 }
 
+// @relation(RF-SW-FLOOR-072, scope=range_end)
+
+// @relation(RF-SW-FLOOR-081, scope=range_start, role=Implementation)
 export async function workerRequest<T>(path: string, request: WorkerRequest): Promise<T> {
   return new Promise((resolve, reject) => {
     const socket = createConnection(path);
@@ -63,3 +69,4 @@ export async function workerRequest<T>(path: string, request: WorkerRequest): Pr
     }, failure);
   });
 }
+// @relation(RF-SW-FLOOR-081, scope=range_end)

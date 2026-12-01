@@ -14,6 +14,7 @@ export class AssetResponses {
   private cache = new Map<string, Asset>();
   private routes: Map<string, string[]>;
   constructor(routes: Map<string, string[]>) { this.routes = routes; }
+  // @relation(RF-SW-FLOOR-077, scope=range_start, role=Implementation)
   private async load(path: string): Promise<Asset> {
     const route = this.routes.get(path);
     if (!route) throw new Error("Unknown asset");
@@ -44,6 +45,7 @@ export class AssetResponses {
     if (request.headers["if-none-match"]?.split(/\s*,\s*/).includes(etag)) {
       response.writeHead(304); response.end(); return;
     }
+    // @relation(RF-SW-FLOOR-077, scope=range_end)
     const encoding = acceptedEncoding(request);
     let bytes = asset.bytes;
     if (encoding) {
@@ -56,6 +58,7 @@ export class AssetResponses {
       response.setHeader("Content-Encoding", encoding);
     }
     response.writeHead(200, { "Content-Type": this.routes.get(path)![1], "Content-Length": bytes.length });
+    // @relation(RF-SW-FLOOR-079, scope=line, role=Implementation)
     response.end(request.method === "HEAD" ? undefined : bytes);
   }
 }
@@ -77,6 +80,7 @@ export async function sendBytes(request: IncomingMessage, response: ServerRespon
       response.setHeader("Content-Encoding", encoding);
     }
     response.writeHead(status, { "Content-Type": type, "Content-Length": content.length });
+    // @relation(RF-SW-FLOOR-079, scope=line, role=Implementation)
     response.end(request.method === "HEAD" ? undefined : content);
   } catch {
     if (!response.headersSent) response.writeHead(500);

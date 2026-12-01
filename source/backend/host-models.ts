@@ -12,12 +12,14 @@ import type { AgentDefinition } from "./agent-config.ts";
 const exec = promisify(execFile);
 const providerId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 // Use the user's Pi skills and extensions, but do not approve workspace resources.
+// @relation(RF-SW-FLOOR-073, scope=line, role=Implementation)
 export const hostResourceFlags = ["--no-approve", "--no-mcp", "--no-prompt-templates", "--no-themes"];
 
 interface PiModel { provider: string; id: string; contextWindow: number; maxTokens: number; reasoning: boolean; input: ("text" | "image")[] }
 interface HostPolicy { defaultModel?: ModelBinding; capacity: Record<string, number> }
 
 /** Only refAInery policy lives here. Pi resolves all transports and credentials. */
+// @relation(RF-SW-FLOOR-076, scope=range_start, role=Implementation)
 async function hostPolicy(config: string): Promise<HostPolicy> {
   let value: any;
   try { value = JSON.parse(await safeRead(config, "host.json")); }
@@ -36,12 +38,15 @@ async function hostPolicy(config: string): Promise<HostPolicy> {
   return { defaultModel: binding, capacity: value.capacity ?? {} };
 }
 
+// @relation(RF-SW-FLOOR-076, scope=range_end)
+
 export interface HostPi {
   executable: string; env: NodeJS.ProcessEnv; version: string;
   defaultModel: ModelBinding; capacity: Record<string, number>;
   resolve(agents: AgentDefinition[]): { agents: AgentDefinition[]; models: FrozenModel[] };
 }
 
+// @relation(RF-SW-FLOOR-076, scope=range_start, role=Implementation)
 export async function discoverHostPi(config: string): Promise<HostPi> {
   const policy = await hostPolicy(config);
   const env = { ...process.env };
@@ -84,3 +89,4 @@ export async function discoverHostPi(config: string): Promise<HostPi> {
     },
   };
 }
+// @relation(RF-SW-FLOOR-076, scope=range_end)

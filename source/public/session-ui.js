@@ -31,6 +31,7 @@ async function read(url, signal) {
   return data;
 }
 
+// @relation(RF-SW-FLOOR-027, scope=range_start, role=Implementation)
 async function markRead(url) {
   const response = await fetch(url, { method: 'POST' });
   const data = await response.json().catch(() => ({}));
@@ -40,8 +41,10 @@ async function markRead(url) {
 
 const markSessionRead = key => markRead(`/api/pi-sessions/${key}/read`);
 const markAllSessionsRead = () => markRead('/api/pi-sessions/read');
+// @relation(RF-SW-FLOOR-027, scope=range_end)
 
 // A fresh stream sends a baseline, so there is no need to buffer events while hidden.
+// @relation(RF-SW-FLOOR-060, scope=range_start, role=Implementation)
 function visibleSessionStream(url, baseline, handlers, fallback) {
   let stream, timer, ready = false, away = false, frozen = false;
   const visible = () => !document.hidden && !away && !frozen;
@@ -71,6 +74,8 @@ function visibleSessionStream(url, baseline, handlers, fallback) {
   sync();
   return () => ready;
 }
+
+// @relation(RF-SW-FLOOR-060, scope=range_end)
 
 function unreadBadge() {
   return element('span', 'Unread', 'badge session-unread');

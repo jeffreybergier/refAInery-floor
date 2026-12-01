@@ -14,6 +14,7 @@ import { SessionLive } from "./backend/session-live.ts";
 import { SessionReadState, type SessionRead } from "./backend/session-read-state.ts";
 import { SessionFollowups } from "./backend/session-followup.ts";
 
+// @relation(RF-SW-FLOOR-079, scope=range_start, role=Implementation)
 const assets = new Map([
   ["/", ["./public/sessions.html", "text/html; charset=utf-8"]],
   ["/assets/submit-goal.js", ["./public/submit-goal.js", "text/javascript; charset=utf-8"]],
@@ -25,6 +26,7 @@ const assets = new Map([
   ["/assets/refainery.css", ["./public/refainery.css", "text/css; charset=utf-8"]],
   ["/assets/bootstrap.min.css", ["../node_modules/bootstrap/dist/css/bootstrap.min.css", "text/css; charset=utf-8"]],
 ]);
+// @relation(RF-SW-FLOOR-079, scope=range_end)
 
 /** The transcript revision stays server-side; readers only get the derived state. */
 type SessionView = Omit<SessionSummary, "revision"> & { readAt: number | null; unread: boolean };
@@ -85,6 +87,7 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
       "frame-ancestors 'none'; form-action 'self'");
     // @relation(RF-SW-FLOOR-044, scope=range_end)
     response.setHeader("Referrer-Policy", "no-referrer");
+    // @relation(RF-SW-FLOOR-077, scope=line, role=Implementation)
     response.setHeader("Cache-Control", "no-store");
     const pathname = (request.url ?? "/").split("?")[0];
     const sendJSON = (status: number, data: unknown) => {
@@ -195,10 +198,12 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
       } catch { sendJSON(503, { error: "Read state could not be saved." }); }
       return;
     }
+    // @relation(RF-SW-FLOOR-079, scope=range_start, role=Implementation)
     if (request.method !== "GET" && request.method !== "HEAD") {
       response.writeHead(405, { Allow: "GET, HEAD", "Content-Type": "text/plain; charset=utf-8" });
       response.end("Method not allowed\n"); return;
     }
+    // @relation(RF-SW-FLOOR-079, scope=range_end)
     if (piSessionAPI || requestAPI) {
       response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
       if (!acceptedHost || (fetchSite && fetchSite !== "none" && fetchSite !== "same-origin") || (origin && origin !== `http://${host}`)) {
@@ -219,6 +224,7 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
         } else if (pathname === "/api/pi-sessions" && !params.size) {
           const sessions = await piSessions.list();
           const receipts = await reads.all();
+          // @relation(RF-SW-FLOOR-080, scope=line, role=Implementation)
           await reads.prune(new Set(sessions.map(session => session.key)));
           sendJSON(200, { sessions: sessions.map(session => withReadState(session, receipts.get(session.key))) });
         // @relation(RF-SW-FLOOR-021, scope=range_end)
@@ -267,6 +273,7 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
       catch { sendJSON(503, { error: "Agent configuration is unavailable or invalid. Submission is unavailable." }); }
       return;
     }
+    // @relation(RF-SW-FLOOR-079, scope=range_start, role=Implementation)
     const asset = /^\/sessions\/[a-f0-9]{64}$/.test(pathname)
       ? ["./public/session-detail.html", "text/html; charset=utf-8"] : assets.get(pathname);
     if (!asset) {
@@ -280,6 +287,7 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
       response.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
       response.end(request.method === "HEAD" ? undefined : "Page unavailable\n");
     }
+    // @relation(RF-SW-FLOOR-079, scope=range_end)
   });
   let unsubscribe: (() => void) | undefined;
   server.on("listening", () => { if (live) unsubscribe = dispatch?.onQueueChange?.(() => live.queueChanged()); });
