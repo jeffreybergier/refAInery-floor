@@ -61,6 +61,7 @@ test('the owner claim is a PID file, not a database, and a lock left by a dead P
   } finally { reclaimed.close(); }
 });
 
+// @relation(RF-SWT-FLOOR-004, scope=line, role=Test)
 test('recovery preserves queued goals and never reclaims starting or running work', async t => {
   const root = await directory(t);
   const module = new URL('../source/backend/coordinator-state.ts', import.meta.url).href;

@@ -110,12 +110,13 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
       }
       if (request.headers["content-type"] !== "application/json") { sendJSON(415, { error: "JSON required." }); return; }
       // @relation(RF-SW-FLOOR-039, scope=range_end)
-      // @relation(RF-SW-FLOOR-001, scope=range_start, role=Implementation)
+      // @relation(RF-SW-FLOOR-001, RF-SW-FLOOR-036, scope=range_start, role=Implementation)
       if (!dispatch?.enabled()) { sendJSON(503, { error: "Submission is unavailable. Check the server status." }); return; }
-      // @relation(RF-SW-FLOOR-001, scope=range_end)
+      // @relation(RF-SW-FLOOR-001, RF-SW-FLOOR-036, scope=range_end)
       try {
         if (cancellation) {
           if (!dispatch.cancel) throw new SubmissionError(503, "Cancellation is unavailable.");
+          // @relation(RF-SW-FLOOR-031, scope=line, role=Implementation)
           await dispatch.cancel(cancellation[1]); sendJSON(200, { cancelled: true }); return;
         }
         const chunks: Buffer[] = [];
@@ -169,6 +170,7 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
         // @relation(RF-SW-FLOOR-002, scope=line, role=Implementation)
         sendJSON(202, await dispatch.submit(prompt, rootAgent, { priority, sourceRequestId }));
       } catch (error) {
+        // @relation(RF-SW-FLOOR-006, RF-SW-FLOOR-031, RF-SW-FLOOR-036, scope=line, role=Implementation)
         if (error instanceof SubmissionError || error instanceof PiSessionError) sendJSON(error.status, { error: error.message });
         else sendJSON(503, { error: promptRoute ? "The follow-up could not be confirmed. Check the transcript before retrying."
           : "Submission could not be confirmed. Retry unchanged to avoid duplication." });
@@ -264,8 +266,10 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
       return;
     }
     if (pathname === "/api/status") {
+      // @relation(RF-SW-FLOOR-036, scope=range_start, role=Implementation)
       sendJSON(200, { access: network ? "network" : "local", enabled: !!dispatch?.enabled(),
         busy: dispatch?.busy() ?? false, halted: dispatch?.halted?.() ?? false }); return;
+      // @relation(RF-SW-FLOOR-036, scope=range_end)
     }
     if (pathname === "/api/agents") {
       // @relation(RF-SW-FLOOR-005, scope=line, role=Implementation)

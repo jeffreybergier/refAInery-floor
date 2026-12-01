@@ -43,12 +43,14 @@ export class RequestDispatcher implements WebDispatch {
   private reads?: SessionReadState;
   private shutdown?: Promise<void>;
 
+  // @relation(RF-SW-FLOOR-036, scope=line, role=Implementation)
   enabled() { return !!this.runtime && !this.stopping && !this.failed; }
   busy() { return this.active.size > 0; }
   catalog() { return this.runtime && selectableRootCatalog(this.runtime.agents); }
   activeRequests() { return this.runtime?.db.active() ?? []; }
   onQueueChange(listener: () => void) { return this.runtime?.db.onChange(listener); }
   requestStatus(id: string) { return typeof id === "string" ? this.runtime?.db.get(id) : undefined; }
+  // @relation(RF-SW-FLOOR-036, scope=line, role=Implementation)
   halted() { return this.failed; }
   followupPi() { return this.enabled() ? this.runtime?.pi : undefined; }
   sessionReads() {
@@ -62,19 +64,22 @@ export class RequestDispatcher implements WebDispatch {
     const agents = await loadAgentConfiguration(configRoot);
     const pi = await discoverHostPi(configRoot);
     const { agents: definitions, models } = pi.resolve(agents.agents);
+    // @relation(RF-SW-FLOOR-036, scope=line, role=Implementation)
     const db = await CoordinatorState.open(stateRoot, () => this.halt());
     try {
+      // @relation(RF-SW-FLOOR-031, RF-SW-FLOOR-032, scope=line, role=Implementation)
       db.recoverInterrupted();
       const scheduler = new ProviderScheduler(pi.capacity);
       this.runtime = { pi, db, scheduler, agents: { ...agents, agents: definitions }, models };
     } catch (error) { db.close(); throw error; }
   }
   resumeQueue() {
-    // @relation(RF-SW-FLOOR-032, scope=line, role=Implementation)
+    // @relation(RF-SW-FLOOR-032, scope=range_start, role=Implementation)
     for (const item of this.activeRequests().filter(i => i.status === "queued").sort((a, b) =>
       priorityRank(a.request.priority!) - priorityRank(b.request.priority!) || a.request.receivedAt.localeCompare(b.request.receivedAt))) {
       this.launch(item);
     }
+    // @relation(RF-SW-FLOOR-032, scope=range_end)
   }
   // @relation(RF-SW-FLOOR-036, scope=range_start, role=Implementation)
   private halt() {
@@ -84,6 +89,7 @@ export class RequestDispatcher implements WebDispatch {
   }
   // @relation(RF-SW-FLOOR-036, scope=range_end)
   async submit(prompt: string, rootAgent?: string, options: SubmitOptions = {}): Promise<Acceptance> {
+    // @relation(RF-SW-FLOOR-036, scope=line, role=Implementation)
     if (!this.enabled()) throw new SubmissionError(503, "The coordinator is not ready to accept submissions.");
     const catalog = this.catalog()!;
     // @relation(RF-SW-FLOOR-005, scope=range_start, role=Implementation)
@@ -94,20 +100,23 @@ export class RequestDispatcher implements WebDispatch {
     // @relation(RF-SW-FLOOR-005, scope=range_end)
     const { db } = this.runtime!;
     try {
-      // @relation(RF-SW-FLOOR-004, scope=line, role=Implementation)
+      // @relation(RF-SW-FLOOR-004, RF-SW-FLOOR-030, scope=range_start, role=Implementation)
       const item = db.submit({ prompt, rootAgent, source: options.source ?? "web",
         priority: options.priority, sourceRequestId: options.sourceRequestId });
+      // @relation(RF-SW-FLOOR-004, RF-SW-FLOOR-030, scope=range_end)
       if (item.status === "queued") this.launch(item);
       // @relation(RF-SW-FLOOR-030, scope=line, role=Implementation)
       return { requestId: item.request.id, runId: item.runId, status: item.status };
     } catch (error) {
       // @relation(RF-SW-FLOOR-006, scope=line, role=Implementation)
       if (error instanceof IntakeConflict) throw new SubmissionError(409, error.message);
+      // @relation(RF-SW-FLOOR-036, scope=line, role=Implementation)
       if (db.degraded) throw new SubmissionError(503, "Coordinator state write failed. Execution halted; inspect state before retrying.");
       throw new SubmissionError(400, "Invalid request, priority, or source request ID.");
     }
   }
   private launch(item: QueueItem) {
+    // @relation(RF-SW-FLOOR-036, scope=line, role=Implementation)
     if (!this.enabled() || this.active.has(item.request.id)) return;
     const controller = new AbortController();
     const task = { controller, done: Promise.resolve() };
@@ -127,6 +136,7 @@ export class RequestDispatcher implements WebDispatch {
         model: binding.model, priority: request.priority! });
       // Queued jobs do not construct Pi sessions or workspaces until admitted.
       await slot.acquire(signal);
+      // @relation(RF-SW-FLOOR-036, RF-SW-FLOOR-032, scope=line, role=Implementation)
       if (!this.enabled() || signal.aborted || !db.claim(request.id)) return;
       const options: RunOptions = { db, workspaceRoot, request, pi, models, signal,
         configuration: agents, execution: { scheduler, priority: request.priority, initialSlot: slot } };

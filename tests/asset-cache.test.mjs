@@ -1,12 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { once } from 'node:events';
+import { createHash } from 'node:crypto';
 import { createAppServer } from '../source/server.ts';
 
+// @relation(RF-SWT-FLOOR-015, RF-SYST-005, scope=line, role=Test)
 test('HTML pins local assets by content hash; only matching versions get immutable caching', async t => {
   const server = createAppServer(); server.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
   const origin = `http://127.0.0.1:${server.address().port}`;
+  const api = await fetch(origin + '/api/status');
+  assert.equal(api.status, 200);
+  assert.equal(api.headers.get('cache-control'), 'no-store');
+  await api.json();
   const paths = new Set();
   for (const route of ['/', `/sessions/${'a'.repeat(64)}`]) {
     const response = await fetch(origin + route);
@@ -27,7 +33,9 @@ test('HTML pins local assets by content hash; only matching versions get immutab
     assert.equal(asset.headers.get('vary'), 'Accept-Encoding');
     const etag = asset.headers.get('etag');
     assert.equal(etag, `W/"${new URL(origin + path).searchParams.get('v')}"`);
-    const body = await asset.text(); assert(body.length > 0);
+    const bytes = Buffer.from(await asset.arrayBuffer());
+    assert(bytes.length > 0);
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), new URL(origin + path).searchParams.get('v'));
     const unchanged = await fetch(origin + path, { headers: { 'If-None-Match': etag } });
     assert.equal(unchanged.status, 304); assert.equal(await unchanged.text(), '');
     const head = await fetch(origin + path, { method: 'HEAD', headers: { 'Accept-Encoding': 'br' } });

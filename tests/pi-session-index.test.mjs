@@ -102,6 +102,7 @@ function status(port, path, headers, localAddress) {
   });
 }
 
+// @relation(RF-SWT-FLOOR-006, RF-SWT-FLOOR-009, RF-SWT-FLOOR-014, scope=line, role=Test)
 test('HTTP projects cumulative tiers without leaking other parts of mixed Pi records', async t => {
   const f = await fixture(t);
   const [mixed, ...rest] = transcriptEntries();
@@ -166,6 +167,7 @@ test('HTTP projects cumulative tiers without leaking other parts of mixed Pi rec
   assert.equal((await view('tier=2', desktop)).entries[0].kind, 'prompt');
 });
 
+// @relation(RF-SWT-FLOOR-007, RF-SWT-FLOOR-009, scope=line, role=Test)
 test('usage belongs to the highest tier of its saved record and the override does not reveal other content', async t => {
   const f = await fixture(t);
   const [mixed] = transcriptEntries();
@@ -215,6 +217,7 @@ test('usage belongs to the highest tier of its saved record and the override doe
   assert.doesNotMatch(JSON.stringify(forced), /Formatted reply|Private |Provider failed|not displayed|99999/);
 });
 
+// @relation(RF-SWT-FLOOR-008, scope=line, role=Test)
 test('pagination keeps usage with its record in both directions', async t => {
   const f = await fixture(t), index = new PiSessionIndex(f.sessions);
   t.after(() => index.close());
@@ -241,6 +244,7 @@ test('pagination keeps usage with its record in both directions', async t => {
   }
 });
 
+// @relation(RF-SWT-FLOOR-008, scope=line, role=Test)
 test('pagination applies filters and order first and pins a live branch in both orders', async t => {
   const f = await fixture(t), index = new PiSessionIndex(f.sessions, f.cache);
   t.after(() => index.close());

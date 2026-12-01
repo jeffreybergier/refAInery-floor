@@ -149,6 +149,7 @@ export class CoordinatorState {
     try {
       const file = await filename("coordinator.sqlite");
       db = new DatabaseSync(file);
+      // @relation(RF-SW-FLOOR-030, scope=line, role=Implementation)
       db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;");
       const version = db.prepare("PRAGMA user_version").get()?.user_version;
       if (version === 0) db.exec(`BEGIN; ${schema} COMMIT;`);
@@ -183,10 +184,11 @@ export class CoordinatorState {
   private transaction<T>(operation: () => T): T {
     if (this.degraded) throw new Error("Coordinator state is degraded");
     try {
+      // @relation(RF-SW-FLOOR-030, RF-SW-FLOOR-031, scope=range_start, role=Implementation)
       this.db.exec("BEGIN IMMEDIATE");
       const result = operation();
-      // @relation(RF-SW-FLOOR-030, scope=line, role=Implementation)
       this.db.exec("COMMIT");
+      // @relation(RF-SW-FLOOR-030, RF-SW-FLOOR-031, scope=range_end)
       for (const listener of this.listeners) queueMicrotask(listener);
       return result;
     } catch (error) {
@@ -197,7 +199,7 @@ export class CoordinatorState {
     }
   }
 
-  // @relation(RF-SW-FLOOR-032, scope=range_start, role=Implementation)
+  // @relation(RF-SW-FLOOR-031, RF-SW-FLOOR-032, scope=range_start, role=Implementation)
   recoverInterrupted() {
     this.transaction(() => {
       this.db.exec("UPDATE runs SET status = 'interrupted' WHERE status = 'running'");
@@ -207,7 +209,7 @@ export class CoordinatorState {
     });
   }
 
-  // @relation(RF-SW-FLOOR-032, scope=range_end)
+  // @relation(RF-SW-FLOOR-031, RF-SW-FLOOR-032, scope=range_end)
 
   get(id: string) { return item(this.db.prepare("SELECT * FROM requests WHERE id = ?").get(id) as unknown as RequestRow | undefined); }
   active(): QueueItem[] {
@@ -235,11 +237,11 @@ export class CoordinatorState {
     }
     // @relation(RF-SW-FLOOR-006, scope=range_end)
     const at = now(), id = requestIdentity();
-    // @relation(RF-SW-FLOOR-004, scope=range_start, role=Implementation)
+    // @relation(RF-SW-FLOOR-004, RF-SW-FLOOR-030, scope=range_start, role=Implementation)
     this.transaction(() => this.db.prepare(`INSERT INTO requests
       (id, prompt, received_at, source, root_agent, priority, source_key, status, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)`).run(id, prompt, at, input.source, input.rootAgent, priority, input.sourceRequestId ?? null, at));
-    // @relation(RF-SW-FLOOR-004, scope=range_end)
+    // @relation(RF-SW-FLOOR-004, RF-SW-FLOOR-030, scope=range_end)
     // @relation(RF-SW-FLOOR-030, scope=line, role=Implementation)
     return this.get(id)!;
   }
@@ -249,14 +251,14 @@ export class CoordinatorState {
       .run(now(), id).changes === 1);
   }
 
-  // @relation(RF-SW-FLOOR-008, scope=range_start, role=Implementation)
+  // @relation(RF-SW-FLOOR-008, RF-SW-FLOOR-031, scope=range_start, role=Implementation)
   cancel(id: string) {
     return this.transaction(() => this.db.prepare(`UPDATE requests
       SET status = CASE status WHEN 'queued' THEN 'cancelled' ELSE status END, cancel_requested = 1, updated_at = ?
       WHERE id = ? AND status IN ('queued', 'starting', 'running')`).run(now(), id).changes === 1);
   }
 
-  // @relation(RF-SW-FLOOR-008, scope=range_end)
+  // @relation(RF-SW-FLOOR-008, RF-SW-FLOOR-031, scope=range_end)
 
   failToStart(id: string, interrupted: boolean) {
     this.transaction(() => this.db.prepare(`UPDATE requests SET

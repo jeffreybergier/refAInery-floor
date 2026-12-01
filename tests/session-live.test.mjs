@@ -177,6 +177,7 @@ test('one SSE feed sends index changes, scoped invalidations, and committed queu
   await reconnected.close();
 });
 
+// @relation(RF-SWT-FLOOR-013, scope=line, role=Test)
 test('detail cursors catch up in ordered batches and reset on branch switch or rewrite', async t => {
   const f = await fixture(t);
   const { sessions } = await read(f.url);

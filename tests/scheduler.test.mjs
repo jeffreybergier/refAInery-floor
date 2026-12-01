@@ -25,6 +25,7 @@ test('capacity is per provider and a whole prompted phase is never preempted', a
   for (const s of [active, interactive, ...others]) s.close();
 });
 
+// @relation(RF-SWT-FLOOR-003, scope=line, role=Test)
 test('admission uses priority then FIFO, including a resumed parent', async () => {
   const { slot } = fixture();
   const parent = slot('parent', 'user-interactive'), child = slot('parent', 'user-interactive', 'limited', 'agent-002');

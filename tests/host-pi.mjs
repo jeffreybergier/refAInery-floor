@@ -7,6 +7,7 @@ import { access, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:f
 import { once } from 'node:events';
 import { join, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { stringify } from 'yaml';
 import { writeGuidance } from './helpers/guidance.mjs';
@@ -23,13 +24,13 @@ async function until(fn, timeout = 12_000) {
   throw new Error('Timed out waiting for host fixture');
 }
 
-async function fixture(t, respond) {
+async function fixture(t, respond, { direct = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-host-test-'));
   let clean = async () => {};
   t.after(async () => { try { await clean(); } finally { await rm(root, { recursive: true, force: true }); } });
   const config = join(root, 'config'), storage = join(root, 'offline-archive'), workspace = join(root, 'workspace');
-  const profile = join(root, 'profile'), runtime = join(root, 'runtime');
-  for (const dir of [join(config, 'agents'), storage, workspace, profile, runtime]) await mkdir(dir, { recursive: true });
+  const profile = join(root, 'profile'), runtime = join(root, 'runtime'), temp = join(root, 'tmp');
+  for (const dir of [join(config, 'agents'), storage, workspace, profile, runtime, temp]) await mkdir(dir, { recursive: true });
   const calls = [], fixtureErrors = [];
   const model = createServer(async (req, res) => {
     try {
@@ -89,13 +90,14 @@ async function fixture(t, respond) {
   const url = `http://127.0.0.1:${port}`;
   const networkUrl = `http://127.0.0.2:${port}`; // Alternate IPv4 destination, still offline.
   const socket = join(runtime, 'refainery-native', 'control.sock');
+  const database = join(root, 'state', 'refainery', 'coordinator.sqlite');
   const env = { HOME: root, PATH: '/usr/bin:/bin', PI_CODING_AGENT_DIR: profile, PI_OFFLINE: '1',
-    XDG_RUNTIME_DIR: runtime, XDG_CACHE_HOME: join(root, 'cache'),
+    XDG_RUNTIME_DIR: runtime, XDG_CACHE_HOME: join(root, 'cache'), TMPDIR: temp,
     REFAINERY_PORT: String(port),
     REFAINERY_CONFIG_DIR: config, REFAINERY_STORAGE_DIR: storage, XDG_STATE_HOME: join(root, 'state'), REFAINERY_WORKSPACE_DIR: workspace,
     REFAINERY_PI_BIN: pi };
   const control = message => controlRequest(message, socket);
-  let child, diagnostics = '', sequence = 0, unit;
+  let child, diagnostics = '', sequence = 0, unit, orphanGroup;
   const stop = async () => {
     if (!child) return;
     if (child.exitCode === null && child.signalCode === null) {
@@ -106,10 +108,49 @@ async function fixture(t, respond) {
     }
     child = undefined;
   };
-  clean = async () => { await stop(); model.closeAllConnections(); await new Promise(r => model.close(r)); };
+  const cleanOrphan = () => {
+    if (!orphanGroup) return;
+    try { process.kill(-orphanGroup, 'SIGKILL'); }
+    catch (error) { if (error.code !== 'ESRCH') throw error; }
+    finally { orphanGroup = undefined; }
+  };
+  clean = async () => {
+    try {
+      if (child?.signalCode === 'SIGKILL') cleanOrphan();
+      await stop();
+    } finally {
+      model.closeAllConnections();
+      await new Promise(r => model.close(r));
+    }
+  };
+  const crashEnv = async () => {
+    assert(direct, 'crash observation requires a directly started fixture');
+    const wrapper = join(root, 'record-crash-worker');
+    await writeFile(wrapper, `#!/bin/sh
+for arg do
+  if [ "$arg" = --session-id ]; then printf '%s\\n' "$$" > .fixture-crash-worker-pid; break; fi
+done
+exec "$REFAINERY_WRAPPED_PI" "$@"
+`, { mode: 0o700 });
+    return { REFAINERY_PI_BIN: wrapper, REFAINERY_WRAPPED_PI: pi };
+  };
+  const trackWorker = async id => {
+    const pid = Number(await readFile(join(workspace, id, '.fixture-crash-worker-pid'), 'utf8'));
+    assert(Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid && pid !== child.pid);
+    orphanGroup = pid;
+  };
+  const expectCrash = async ({ kill = false } = {}) => {
+    assert(direct && child, 'only the directly started test coordinator may be killed');
+    const ended = child.signalCode || child.exitCode !== null ? Promise.resolve([child.exitCode, child.signalCode]) : once(child, 'exit');
+    if (kill) assert(child.kill('SIGKILL'));
+    const [, signal] = await ended;
+    assert.equal(signal, 'SIGKILL', diagnostics);
+    cleanOrphan();
+    child = undefined;
+  };
   const start = async (extraEnv = {}) => {
     const cwd = resolve('.'), settings = { ...env, ...extraEnv }, stdio = ['ignore', 'pipe', 'pipe'];
-    if (systemd) {
+    if (systemd && !direct) {
       unit = `refainery-test-${root.split('-').at(-1)}-${++sequence}.service`;
       child = spawn('/usr/bin/systemd-run', ['--user', '--wait', '--pipe', '--quiet', '--collect', `--unit=${unit}`,
         `--working-directory=${cwd}`, '--property=KillMode=mixed', '--property=TimeoutStopSec=15s', '/usr/bin/env', '-i',
@@ -133,7 +174,7 @@ async function fixture(t, respond) {
   const post = (path, data, destination = url, origin = destination) => fetch(destination + path, { method: 'POST', headers: { origin,
     'content-type': 'application/json', 'x-refainery-request': 'submit' }, body: JSON.stringify(data) });
   return { root, profile, workspace, storage, config, env, calls, fixtureErrors, url, networkUrl, control, start, stop, submit, item, settled, post,
-    fixtureKey, fixtureURL };
+    fixtureKey, fixtureURL, database, crashEnv, trackWorker, expectCrash };
 }
 
 function toolNames(call) { return call.body.tools.map(tool => tool.function.name).sort(); }
@@ -329,6 +370,7 @@ test('host cancellation frees capacity and restart does not replay interrupted w
   assert.equal(f.calls.length, 2);
 });
 
+// @relation(RF-SWT-FLOOR-004, scope=line, role=Test)
 test('native startup takes queued work without replaying an interrupted request', { timeout: 30_000 }, async t => {
   let release;
   const held = new Promise(resolve => { release = resolve; });
@@ -350,6 +392,7 @@ test('native startup takes queued work without replaying an interrupted request'
   assert.deepEqual(f.fixtureErrors, []);
 });
 
+// @relation(RF-SWT-FLOOR-005, RF-SYST-004, scope=line, role=Test)
 test('a killed Pi worker leaves the native transcript and does not halt other jobs', { timeout: 30_000 }, async t => {
   let release;
   const held = new Promise(resolve => { release = resolve; });
@@ -383,4 +426,191 @@ exec "$REFAINERY_WRAPPED_PI" "$@"
   const next = await f.submit('Run after the other process died.');
   assert.equal((await f.settled(next.requestId)).status, 'completed');
   assert.equal(f.calls.length, 3);
+});
+
+function withState(f, read, options = { readOnly: true }) {
+  const db = new DatabaseSync(f.database, options);
+  try { return read(db); } finally { db.close(); }
+}
+
+// @relation(RF-SWT-FLOOR-010, RF-SYST-001, scope=line, role=Test)
+test('both intake acknowledgments survive immediate coordinator SIGKILL', { timeout: 45_000 }, async t => {
+  for (const source of ['web', 'cli']) await t.test(source, async t => {
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    const f = await fixture(t, async (call, n) => {
+      if (n === 1) await held;
+      else assert.match(JSON.stringify(call.body.messages), /Queued goal survives/);
+      return complete(`response-${n}`);
+    }, { direct: true });
+    t.after(release);
+    await f.start(await f.crashEnv());
+    const first = await f.submit('Occupy the only provider seat.');
+    await until(() => f.calls.length === 1);
+    await f.trackWorker(first.requestId);
+    const prompt = '  Queued goal survives 雪\nexact text  \n', key = `crash-${source}`;
+    let accepted;
+    if (source === 'web') {
+      const response = await f.post('/api/requests', { prompt, rootAgent: 'parent', priority: 'background', sourceRequestId: key });
+      assert.equal(response.status, 202);
+      accepted = await response.json();
+    } else {
+      const command = exec(process.execPath, ['source/submit.ts', '--prompt-stdin', '--root-agent', 'parent', '--priority', 'background',
+        '--request-key', key], { env: f.env, timeout: 5_000 });
+      command.child.stdin.end(prompt);
+      accepted = JSON.parse((await command).stdout.trimEnd().split('\n').at(-1));
+    }
+    await f.expectCrash({ kill: true });
+    await until(() => f.calls[0].closed);
+    assert.match(accepted.requestId, /^request-/);
+    assert.equal(accepted.runId, null);
+    await f.start();
+    const item = await f.settled(accepted.requestId);
+    assert.equal(item.status, 'completed');
+    const { receivedAt, ...request } = item.request;
+    assert.ok(Number.isFinite(Date.parse(receivedAt)));
+    assert.deepEqual(request, { id: accepted.requestId, rootAgent: 'parent', prompt, source, priority: 'background', sourceRequestId: key });
+    assert.equal((await f.item(first.requestId)).status, 'interrupted');
+    assert.equal(f.calls.length, 2);
+    assert.deepEqual(f.fixtureErrors, []);
+  });
+});
+
+// @relation(RF-SWT-FLOOR-011, RF-SYST-002, scope=line, role=Test)
+test('cancellation is committed when abort begins and survives a crash at that boundary', { timeout: 30_000 }, async t => {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const f = await fixture(t, async (_call, n) => {
+    if (n === 1) await held;
+    return complete(`response-${n}`);
+  }, { direct: true });
+  t.after(release);
+  const record = join(f.root, 'abort-observation.json');
+  await f.start({ ...await f.crashEnv(), NODE_OPTIONS: `--import=${new URL('./fixtures/cancel-at-abort.mjs', import.meta.url).href}`,
+    REFAINERY_TEST_DATABASE: f.database, REFAINERY_TEST_ABORT_RECORD: record });
+  const first = await f.submit('This cancelled request must not replay.');
+  await until(() => f.calls.length === 1);
+  await f.trackWorker(first.requestId);
+  await assert.rejects(f.post(`/api/requests/${first.requestId}/cancel`, {}));
+  await f.expectCrash();
+  assert.deepEqual(JSON.parse(await readFile(record, 'utf8')), { requestId: first.requestId, status: 'running', cancel_requested: 1 });
+  await until(() => f.calls[0].closed);
+  await f.start();
+  const cancelled = await f.item(first.requestId);
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(cancelled.cancelRequested, true);
+  const next = await f.submit('Prove restarted intake still works.');
+  assert.equal((await f.settled(next.requestId)).status, 'completed');
+  assert.equal(f.calls.length, 2);
+  assert.deepEqual(f.fixtureErrors, []);
+});
+
+// @relation(RF-SWT-FLOOR-012, RF-SYST-003, scope=line, role=Test)
+test('queue and workflow transaction failures halt the coordinator without acknowledging the write', { timeout: 45_000 }, async t => {
+  for (const target of ['queue', 'cancel', 'workflow']) await t.test(target, async t => {
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    const callCount = target === 'workflow' ? 2 : 1;
+    const f = await fixture(t, async (_call, n) => {
+      if (target === 'workflow' && n === 1) return { name: 'get_goal', args: {} };
+      if (n <= callCount) {
+        await held;
+        return complete('Workflow report that must not be acknowledged.');
+      }
+      // Pi may begin another turn in the same phase while RPC abort is in flight.
+      // If it does, leave that connection open for the coordinator to abort.
+      await new Promise(resolve => t.signal.addEventListener('abort', resolve, { once: true }));
+      return { text: 'late fixture turn' };
+    });
+    t.after(release);
+    await f.start();
+    const running = await f.submit('Hold execution during injected database failure.');
+    await until(() => f.calls.length >= callCount);
+    const waiting = await f.submit('Stay queued after the fault.', 'background');
+    assert.equal((await f.item(waiting.requestId)).status, 'queued');
+    const readCheckpoint = () => withState(f, db => db.prepare('SELECT status, checkpoint FROM runs WHERE request_id = ?').get(running.requestId));
+    const before = readCheckpoint();
+    const rejected = 'Trigger queue write fault.';
+    withState(f, db => db.exec(target === 'queue'
+      ? `CREATE TRIGGER reject_queue_fixture BEFORE INSERT ON requests WHEN NEW.prompt = '${rejected}'
+         BEGIN SELECT RAISE(ABORT, 'fixture queue write failed'); END`
+      : target === 'cancel' ? `CREATE TRIGGER reject_cancel_fixture BEFORE UPDATE OF cancel_requested ON requests
+         BEGIN SELECT RAISE(ABORT, 'fixture cancellation write failed'); END`
+      : `CREATE TRIGGER reject_workflow_fixture BEFORE UPDATE OF checkpoint ON runs
+         BEGIN SELECT RAISE(ABORT, 'fixture workflow write failed'); END`), { timeout: 5_000 });
+    if (target === 'queue') {
+      const response = await f.post('/api/requests', { prompt: rejected });
+      assert.equal(response.status, 503);
+      assert.match((await response.json()).error, /state write failed/i);
+    // @relation(RF-SWT-FLOOR-011, scope=range_start, role=Test)
+    } else if (target === 'cancel') {
+      const response = await f.post(`/api/requests/${running.requestId}/cancel`, {});
+      assert.equal(response.status, 503);
+      assert.match((await response.json()).error, /could not durably record cancellation/i);
+      assert.equal((await f.item(running.requestId)).cancelRequested, false);
+    // @relation(RF-SWT-FLOOR-011, scope=range_end)
+    } else release();
+    await until(async () => (await fetch(f.url + '/api/status').then(r => r.json())).halted);
+    await until(async () => !(await fetch(f.url + '/api/status').then(r => r.json())).busy);
+    await until(() => f.calls.every(call => call.closed));
+    assert.equal((await fetch(f.url + '/api/status').then(r => r.json())).enabled, false);
+    assert.equal((await f.post('/api/requests', { prompt: 'Reject intake after halt.' })).status, 503);
+    assert.deepEqual(readCheckpoint(), before, 'the rejected transaction did not change the committed checkpoint');
+    assert.equal(withState(f, db => db.prepare('SELECT count(*) AS n FROM requests WHERE prompt = ?').get(rejected).n), 0);
+    assert.equal((await f.item(waiting.requestId)).status, 'queued');
+    await f.stop();
+    if (target !== 'workflow') assert.equal(f.calls.length, callCount);
+    assert.ok(f.calls.every(call => !JSON.stringify(call.body.messages).includes('Stay queued after the fault.')),
+      'no queued goal may reach the provider');
+    if (target === 'workflow') {
+      const native = join(f.profile, 'sessions');
+      const paths = (await readdir(native, { recursive: true })).filter(path => path.endsWith('.jsonl'));
+      assert.equal(paths.length, 1);
+      const entries = (await readFile(join(native, paths[0]), 'utf8')).trimEnd().split('\n').map(line => JSON.parse(line));
+      assert.ok(entries.some(({ message }) => message?.role === 'assistant' &&
+        message.content.some(block => block.type === 'toolCall' && block.name === 'update_goal')));
+      assert.ok(!entries.some(({ message }) => message?.role === 'toolResult' && message.toolName === 'update_goal' &&
+        message.isError !== true && message.details?.saved === true), 'Pi must not receive a successful saved receipt');
+    }
+    assert.deepEqual(f.fixtureErrors, []);
+  });
+});
+
+// @relation(RF-SWT-FLOOR-002, RF-SYST-006, scope=line, role=Test)
+test('shared intake scopes retry keys and sends HTTP 409 for changed payloads', { timeout: 30_000 }, async t => {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const f = await fixture(t, async () => { await held; return complete('release fixture'); });
+  t.after(release);
+  await writeFile(join(f.config, 'agents.json'), JSON.stringify({ schemaVersion: 3, rootAgent: 'parent',
+    rootAgents: ['parent', 'child'], agents: ['parent', 'child'] }));
+  await f.start();
+  const heldRequest = await f.submit('Hold capacity during retries.');
+  await until(() => f.calls.length === 1);
+  const payload = { prompt: '  Idempotent goal 雪\n', rootAgent: 'parent', priority: 'background', sourceRequestId: 'same-key' };
+  const web = await f.post('/api/requests', payload);
+  assert.equal(web.status, 202);
+  const first = await web.json();
+  const retry = await f.post('/api/requests', payload);
+  assert.equal(retry.status, 202);
+  assert.deepEqual(await retry.json(), first);
+  await f.stop();
+  await f.start();
+  await until(() => f.calls.length === 2);
+  assert.match(JSON.stringify(f.calls[1].body.messages), /Idempotent goal/);
+  assert.equal((await f.item(heldRequest.requestId)).status, 'interrupted');
+  const reopened = await f.post('/api/requests', payload);
+  assert.equal(reopened.status, 202);
+  assert.equal((await reopened.json()).requestId, first.requestId);
+  for (const change of [{ prompt: 'changed text' }, { rootAgent: 'child' }, { priority: 'user-interactive' }]) {
+    const conflict = await f.post('/api/requests', { ...payload, ...change });
+    assert.equal(conflict.status, 409);
+  }
+  const cli = JSON.parse(await f.control({ type: 'submit', ...payload }));
+  assert.match(cli.requestId, /^request-/);
+  assert.notEqual(cli.requestId, first.requestId);
+  const rows = withState(f, db => db.prepare('SELECT source, id FROM requests WHERE source_key = ? ORDER BY source').all(payload.sourceRequestId));
+  assert.deepEqual(rows.map(row => [row.source, row.id]), [['cli', cli.requestId], ['web', first.requestId]]);
+  assert.equal(f.calls.length, 2);
+  assert.deepEqual(f.fixtureErrors, []);
 });
