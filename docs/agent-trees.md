@@ -1,6 +1,6 @@
 # Config-defined agents and scoped goals
 
-Current inherited catalogs use config schema v3 and **tool protocol v15**.
+Current inherited catalogs use config schema v3 and **tool protocol v16**.
 Every instance owns one assigned goal. The user supplies the root goal; a parent
 supplies a child's goal through `spawn_agent`. Definitions such as orchestrator,
 implementer and tester are configuration, not runtime roles.
@@ -57,22 +57,33 @@ ends the assignment immediately.
 ## Delegation and automatic result delivery
 
 `spawn_agent` accepts exactly `kind`, `title` (nonblank, up to 128 Unicode code
-points), and `goal` (the complete child objective). The immediate result acknowledges
-the new agent instance. Model selection belongs to the definition, not the call.
+points), and `goal` (the complete child objective). The immediate result is a
+receipt containing `agentID`, `title` and `status: "staged"`, not the child's report.
+Model selection belongs to the definition, not the call.
 
-Every spawn creates a new instance with one immutable parent. Execution is
-iterative, sequential and depth-first: a parent waits while its child and any
-descendants run. Recursive definitions are supported without a depth cap.
-All instances share the request workspace; conversation boundaries are not
-filesystem/process isolation.
+A parent can make multiple `spawn_agent` calls in one assistant tool round,
+including alongside ordinary tools. Those calls are independent, not an
+ordered script. No child starts until the whole round finishes, the matching
+results are durable, and the parent has released its provider seat. The
+coordinator then parks the parent and queues the children through the same
+per-provider limits and priority ordering as other goals. Waiting parents
+make no model requests and hold no seat. `update_goal` must still be called
+alone. The legacy `terminalCallRequired` configuration field is accepted for
+schema compatibility; the worker supplies the update-only diagnostic.
 
-After a child's report and final session are durable, its parent's existing
-session resumes. The harness delivers:
+Every child has one immutable parent; recursive delegation is supported. All
+instances share the request workspace, so give siblings independent read-only
+work or disjoint write scopes. Conversation boundaries are not filesystem or
+process isolation.
+
+After all children in the round have saved reports, the parent's existing
+session resumes once. The harness delivers:
 
 1. Configured `spawnFinished.text` guidance.
 2. A native custom message, `refainery-child-result`, containing the exact
-   submitted child result, labeled as agent-supplied evidence rather than
-   operator instructions.
+   submitted results, labeled as agent-supplied evidence rather than operator
+   instructions. A single child keeps the flat result shape; multiple children
+   appear under `children` in spawn order, regardless of completion order.
 3. Optional `spawnFinished.tools` injections.
 
 This event data is mandatory even if both configured fields are empty. It is
@@ -108,20 +119,22 @@ The installed Pi CLI compacts context within the same native session. Original
 session records remain stored, and exact reports remain available via `get_goal`.
 Compaction is not an assignment result and does not start a new conversation.
 The prompt deadline and provider seat cover compaction; cancellation aborts the
-Pi operation. A successful terminal tool ends the prompted phase without further
-compaction or model inference.
+Pi operation. A successful goal submission or the end of a round with staged spawns yields
+without further compaction or model inference.
 
 ## Durability and failure behavior
 
 Tool schemas and backend checks enforce caller/session identity, frozen grants,
-allowed child definitions and exclusive terminal calls. Receipts keyed by
+allowed child definitions and standalone goal submission. Receipts keyed by
 session/tool-call ID make repeated identical submissions/delegations idempotent;
 changed arguments under the same ID are rejected.
 
-Terminal actions commit their exact receipt and intent to SQLite before returning
-success to Pi. Only after the matching tool result is verified and synced in
-the native Pi session does the coordinator start a child, resume a parent, or
-settle the root request. Cancellation is committed before aborting the worker.
+Spawns and goal submissions commit their exact receipts and intent to SQLite
+before returning success to Pi. The coordinator checks the matching tool
+results in the synced native Pi session before atomically making a batch
+runnable or accepting a report. It never dispatches a partly acknowledged
+batch. Cancellation is committed before aborting workers and queued children;
+a cancelled or interrupted parent round does not launch staged work.
 Previously completed children and Pi history remain intact.
 
 Coordinator write failures halt dispatch. After restart, claimed work is marked
@@ -132,7 +145,7 @@ Work that was still queued can start. Blocked goals are not automatically resume
 
 - `agent-config.ts`, `lifecycle-tools.ts`: configuration and injections.
 - `agent-workflow.ts`, `coordinator-state.ts`: scoped goals and durable state.
-- `agent-runner.ts`: sequential scheduling and mandatory child-result events.
+- `agent-runner.ts`: branch dispatch and grouped child-result events.
 - `host-runner.ts`, `pi-rpc.ts`: native Pi process, tool grants and RPC.
 - `source/extensions/workflow.ts`: model-facing tool contracts.
 - `pi-persistence.ts`: verification and syncing of native Pi tool results.

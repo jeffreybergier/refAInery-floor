@@ -74,17 +74,18 @@ test('backend enforces frozen permissions, active identity, root authority and i
   }
   action.title = ' ' + '😀'.repeat(126) + ' ';
   const result = await flow.action('agent-001', 'session-root', 'spawn', 'spawn_agent', action);
-  assert.deepEqual(result, { agentID: 'agent-002', title: action.title });
+  assert.deepEqual(result, { agentID: 'agent-002', title: action.title, status: 'staged' });
   assert.deepEqual(flow.state.receipts['session-root:spawn'].result, result);
   assert.deepEqual(await flow.action('agent-001', 'session-root', 'spawn', 'spawn_agent', action), result);
   assert.equal(flow.state.agents.length, 2);
   await assert.rejects(flow.action('agent-001', 'session-root', 'spawn', 'spawn_agent', { ...action, title: 'Other' }), /identity reused/i);
-  await assert.rejects(flow.action('agent-001', 'session-root', 'later', 'get_goal', {}), /authorized/);
+  assert.equal((await flow.action('agent-001', 'session-root', 'later', 'get_goal', {})).instanceId, 'agent-001');
+  await assert.rejects(flow.action('agent-001', 'session-root', 'mixed-finish', 'update_goal', { status: 'complete', report: 'Not yet' }), /authorized/);
   assert.throws(() => flow.startSession('agent-002', 'session-child'), /cannot start/);
   const message = { role: 'toolResult', toolCallId: 'spawn', toolName: 'spawn_agent', details: result };
-  assert.throws(() => flow.settle('agent-001', { ...message, toolCallId: 'wrong' }), /durable Pi tool result/);
+  assert.throws(() => flow.settle('agent-001', [{ ...message, toolCallId: 'wrong' }]), /durable Pi tool result/);
   assert.throws(() => flow.startSession('agent-002', 'session-child'), /cannot start/);
-  flow.settle('agent-001', message);
+  flow.settle('agent-001', [message]);
   flow.startSession('agent-002', 'session-child');
   await assert.rejects(flow.action('agent-002', 'session-child', 'finish', 'update_goal', { status: 'complete' }), /Invalid goal submission/);
   await assert.rejects(flow.action('agent-002', 'session-child', 'spawn', 'spawn_agent', { ...action, kind: 'coordinator' }), /allowlist/);

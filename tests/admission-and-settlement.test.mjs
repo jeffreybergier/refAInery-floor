@@ -231,9 +231,9 @@ test('update_goal rejects any outcome outside complete/failed/blocked or a blank
     await assert.rejects(flow.action('agent-001', 'session-root', `bad-${index}`, 'update_goal', args),
       /Invalid goal submission|Invalid text/, JSON.stringify(args));
   }
-  assert.equal(flow.state.pending, null, 'a rejected submission records no terminal intent');
+  assert.deepEqual(flow.state.pending, {}, 'a rejected submission records no terminal intent');
   assert.deepEqual(flow.state.receipts, {}, 'a rejected submission records no receipt');
-  assert.equal(checkpoint(request.id).pending, null, 'nothing rejected was persisted as intent');
+  assert.deepEqual(checkpoint(request.id).pending, {}, 'nothing rejected was persisted as intent');
 });
 
 // @relation(RF-SWT-FLOOR-030, scope=line, role=Test)
@@ -247,11 +247,11 @@ test('a valid root report is preserved verbatim and settlement maps complete, fa
     const result = await flow.action('agent-001', `session-root-${index}`, 'fin', 'update_goal', { status: outcome, report });
     assert.equal(result.report, report, 'the accepted result keeps the report verbatim');
     const pending = checkpoint(request.id);
-    assert.equal(pending.pending.kind, 'finish');
-    assert.equal(pending.pending.report, report, 'the report is durably preserved verbatim before settlement');
+    assert.equal(pending.pending['agent-001'].kind, 'finish');
+    assert.equal(pending.pending['agent-001'].report, report, 'the report is durably preserved verbatim before settlement');
     assert.equal(pending.receipts[`session-root-${index}:fin`].action, 'update_goal');
     assert.deepEqual(pending.receipts[`session-root-${index}:fin`].result, result);
-    assert.equal(flow.settle('agent-001', { role: 'toolResult', toolCallId: 'fin', toolName: 'update_goal', details: result }), 'finish');
+    assert.deepEqual(flow.settle('agent-001', [{ role: 'toolResult', toolCallId: 'fin', toolName: 'update_goal', details: result }]), []);
     assert.equal(checkpoint(request.id).status, status, `outcome ${outcome} settles as ${status}`);
     assert.equal(db.get(request.id).status, status, 'the coordinator request row carries the mapped status');
   }
@@ -264,13 +264,15 @@ test('settling a child result reactivates its parent without finalizing the requ
   flow.startSession('agent-001', 'session-root');
   const spawned = await flow.action('agent-001', 'session-root', 'spawn', 'spawn_agent',
     { kind: 'implementer', title: 'Child task', goal: 'Do the child work' });
-  flow.settle('agent-001', { role: 'toolResult', toolCallId: 'spawn', toolName: 'spawn_agent', details: spawned });
+  flow.settle('agent-001', [{ role: 'toolResult', toolCallId: 'spawn', toolName: 'spawn_agent', details: spawned }]);
+  assert.throws(() => flow.resume('agent-001'), /has not submitted/);
   flow.startSession('agent-002', 'session-child');
   const report = ' Child verbatim 雪 ';
   const finished = await flow.action('agent-002', 'session-child', 'child-fin', 'update_goal', { status: 'complete', report });
-  assert.equal(flow.settle('agent-002', { role: 'toolResult', toolCallId: 'child-fin', toolName: 'update_goal', details: finished }), 'finish');
+  assert.deepEqual(flow.settle('agent-002', [{ role: 'toolResult', toolCallId: 'child-fin', toolName: 'update_goal', details: finished }]), []);
   assert.equal(flow.instance('agent-002').status, 'completed');
-  assert.equal(flow.state.activeAgentId, 'agent-001', 'settlement reactivates the child parent');
+  assert.equal(flow.instance('agent-001').status, 'waiting');
+  assert.deepEqual(flow.resume('agent-001'), [flow.childResult('agent-002')]);
   assert.equal(flow.instance('agent-001').status, 'running');
   assert.equal(flow.childResult('agent-002').report, report, 'the verbatim child report is returned to the parent');
   assert.equal(flow.state.status, 'running', 'a child result never finalizes the request');
@@ -288,7 +290,8 @@ test('terminal intent and its receipt are durably committed before the tool retu
   const committed = checkpoint(request.id);
   assert.equal(committed.receipts['session-root:spawn'].action, 'spawn_agent');
   assert.deepEqual(committed.receipts['session-root:spawn'].result, result);
-  assert.deepEqual(committed.pending, { kind: 'assign', childId: 'agent-002', callId: 'spawn' });
+  assert.deepEqual(committed.pending['agent-001'], { kind: 'assign', children: [{ childId: 'agent-002', callId: 'spawn' }] });
+  assert.deepEqual(committed.agents.map(agent => agent.status), ['running', 'staged']);
 });
 
 // @relation(RF-SWT-FLOOR-039, scope=line, role=Test)
@@ -304,16 +307,22 @@ test('settlement requires a non-error tool result matching call ID, receipt tool
     { ...valid, toolName: 'bash' }, { ...valid, details: { agentID: 'agent-999', title: 'Delegation' } },
   ];
   for (const message of rejected) {
-    assert.throws(() => flow.settle('agent-001', message), /durable Pi tool result/, JSON.stringify(message));
-    assert.equal(flow.state.activeAgentId, 'agent-001', 'a mismatched result never changes the active agent');
+    assert.throws(() => flow.settle('agent-001', message ? [message] : []), /durable Pi tool result/, JSON.stringify(message));
+    assert.equal(flow.instance('agent-001').status, 'running', 'a mismatched result never parks the parent');
     assert.throws(() => flow.startSession('agent-002', 'session-child'), /cannot start/,
       'a mismatched result never finalizes the assignment');
   }
-  assert.equal(flow.settle('agent-001', valid), 'assign');
-  assert.equal(flow.state.activeAgentId, 'agent-002');
+  const second = await flow.action('agent-001', 'session-root', 'spawn-2', 'spawn_agent',
+    { kind: 'implementer', title: 'Another child', goal: 'Independent assignment' });
+  const validSecond = { ...valid, toolCallId: 'spawn-2', details: second };
+  assert.throws(() => flow.settle('agent-001', [valid]), /durable Pi tool result/);
+  assert.throws(() => flow.settle('agent-001', [valid, valid, validSecond]), /durable Pi tool result/);
+  assert.deepEqual(flow.state.agents.map(agent => agent.status), ['running', 'staged', 'staged']);
+  assert.deepEqual(flow.settle('agent-001', [valid, validSecond]), ['agent-002', 'agent-003']);
   const settled = checkpoint(request.id);
-  assert.equal(settled.pending, null, 'settlement durably clears the pending intent');
-  assert.equal(settled.activeAgentId, 'agent-002');
+  assert.deepEqual(settled.pending, {}, 'settlement durably clears the pending intent');
+  assert.deepEqual(settled.agents.map(agent => agent.status), ['waiting', 'ready', 'ready']);
+  assert.deepEqual(settled.agents[0].waitingFor, ['agent-002', 'agent-003']);
 });
 
 // @relation(RF-SWT-FLOOR-033, scope=line, role=Test)

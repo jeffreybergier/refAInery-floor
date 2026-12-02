@@ -6,23 +6,24 @@ import type { AgentConfiguration } from "./agent-config.ts";
 type Outcome = "complete" | "failed" | "blocked";
 interface AgentInstance {
   id: string; agent: string; parentId: string | null; title: string; assignment: string;
-  status: "pending" | "running" | "waiting" | "completed" | "interrupted";
+  status: "staged" | "ready" | "running" | "waiting" | "completed" | "interrupted";
+  waitingFor?: string[];
   sessionId: string | null; result: { status: Outcome; report: string } | null;
 }
 interface Receipt { action: "spawn_agent" | "update_goal"; argsHash: string; result: unknown }
-type Pending = { kind: "assign"; childId: string; callId: string } |
+type Pending = { kind: "assign"; children: { childId: string; callId: string }[] } |
   { kind: "finish"; status: Outcome; report: string; callId: string };
 interface Checkpoint {
   runId: string; requestId: string; objective: string;
   status: "running" | "completed" | "failed" | "blocked" | "interrupted";
-  activeAgentId: string | null; agents: AgentInstance[]; pending: Pending | null;
+  agents: AgentInstance[]; pending: Record<string, Pending>;
   receipts: Record<string, Receipt>;
 }
 export interface PersistedMessage {
   role?: string; toolName?: string; toolCallId?: string; isError?: boolean; details?: unknown; stopReason?: string;
 }
 
-/** One sequential agent tree. Intent is durable before it is returned to Pi;
+/** Intent is durable before it is returned to Pi;
  * only the matching result in the synced Pi session can advance the workflow. */
 export class AgentWorkflow {
   readonly state: Checkpoint;
@@ -32,9 +33,9 @@ export class AgentWorkflow {
   constructor(db: CoordinatorState, request: RequestRecord, configuration: AgentConfiguration) {
     this.db = db; this.configuration = configuration;
     this.state = { runId: identity("run"), requestId: request.id, objective: request.prompt,
-      status: "running", activeAgentId: "agent-001", pending: null, receipts: {},
+      status: "running", pending: {}, receipts: {},
       agents: [{ id: "agent-001", agent: request.rootAgent, parentId: null, title: "Request",
-        assignment: request.prompt, status: "pending", sessionId: null, result: null }] };
+        assignment: request.prompt, status: "ready", sessionId: null, result: null }] };
     db.checkpoint(this.state, true);
   }
 
@@ -47,40 +48,58 @@ export class AgentWorkflow {
   }
   startSession(id: string, sessionId: string) {
     const agent = this.instance(id);
-    if (this.state.status !== "running" || this.state.activeAgentId !== id || this.state.pending || agent.sessionId ||
+    if (this.state.status !== "running" || agent.status !== "ready" || agent.sessionId ||
         this.state.agents.some(candidate => candidate.sessionId === sessionId)) throw new Error("Agent cannot start a conversation");
     agent.sessionId = sessionId;
     agent.status = "running";
     this.save();
   }
 
-  settle(id: string, message: PersistedMessage | undefined) {
-    const agent = this.instance(id), pending = this.state.pending;
+  settle(id: string, messages: readonly PersistedMessage[]) {
+    const agent = this.instance(id), pending = this.state.pending[id];
     // @relation(RF-SW-FLOOR-017, scope=line, role=Implementation)
-    if (!agent.sessionId || !pending || this.state.activeAgentId !== id || this.state.status !== "running") {
+    if (!agent.sessionId || !pending || agent.status !== "running" || this.state.status !== "running") {
       throw new Error("No pending action for the active agent");
     }
     // @relation(RF-SW-FLOOR-034, scope=range_start, role=Implementation)
-    const receipt = this.state.receipts[`${agent.sessionId}:${pending.callId}`];
-    if (message?.role !== "toolResult" || message.toolCallId !== pending.callId || message.isError ||
-        !receipt || message.toolName !== receipt.action || JSON.stringify(message.details) !== JSON.stringify(receipt.result)) {
-      throw new Error("Workflow action was not acknowledged by its durable Pi tool result");
+    const callIds = pending.kind === "assign" ? pending.children.map(child => child.callId) : [pending.callId];
+    for (const callId of callIds) {
+      const receipt = this.state.receipts[`${agent.sessionId}:${callId}`];
+      const matches = messages.filter(message => message.role === "toolResult" && message.toolCallId === callId);
+      if (matches.length !== 1 || matches[0].isError || !receipt || matches[0].toolName !== receipt.action ||
+          JSON.stringify(matches[0].details) !== JSON.stringify(receipt.result)) {
+        throw new Error("Workflow action was not acknowledged by its durable Pi tool result");
+      }
     }
     // @relation(RF-SW-FLOOR-034, scope=range_end)
-    this.state.pending = null;
+    delete this.state.pending[id];
     if (pending.kind === "assign") {
-      this.state.activeAgentId = pending.childId;
-    } else {
-      // @relation(RF-SW-FLOOR-018, scope=range_start, role=Implementation)
-      agent.result = { status: pending.status, report: pending.report };
-      agent.status = "completed";
-      this.state.activeAgentId = agent.parentId;
-      if (agent.parentId) this.instance(agent.parentId).status = "running";
-      else this.state.status = pending.status === "complete" ? "completed" : pending.status;
-      // @relation(RF-SW-FLOOR-018, scope=range_end)
+      // @relation(RF-SW-FLOOR-013, scope=line, role=Implementation)
+      agent.status = "waiting";
+      agent.waitingFor = pending.children.map(({ childId }) => childId);
+      for (const childId of agent.waitingFor) this.instance(childId).status = "ready";
+      this.save();
+      return agent.waitingFor;
     }
+    // @relation(RF-SW-FLOOR-018, scope=range_start, role=Implementation)
+    agent.result = { status: pending.status, report: pending.report };
+    agent.status = "completed";
+    if (!agent.parentId) this.state.status = pending.status === "complete" ? "completed" : pending.status;
+    // @relation(RF-SW-FLOOR-018, scope=range_end)
     this.save();
-    return pending.kind;
+    return [];
+  }
+
+  resume(id: string) {
+    const parent = this.instance(id);
+    if (this.state.status !== "running" || parent.status !== "waiting" || !parent.waitingFor?.length) {
+      throw new Error("No pending child reports for parent");
+    }
+    const results = parent.waitingFor.map(childId => this.childResult(childId));
+    parent.status = "running";
+    delete parent.waitingFor;
+    this.save();
+    return results;
   }
 
   childResult(id: string) {
@@ -100,7 +119,7 @@ export class AgentWorkflow {
 
   interrupt() {
     if (this.state.status !== "running") return;
-    this.state.status = "interrupted"; this.state.activeAgentId = null;
+    this.state.status = "interrupted"; this.state.pending = {};
     for (const agent of this.state.agents) if (agent.status !== "completed") agent.status = "interrupted";
     this.save();
   }
@@ -120,8 +139,9 @@ export class AgentWorkflow {
       return previous.result;
     }
     // @relation(RF-SW-FLOOR-015, scope=range_start, role=Implementation)
-    if (this.state.status !== "running" || this.state.activeAgentId !== id || agent.status !== "running" || this.state.pending ||
-        (injected ? !["get_goal", "agent_type_list"].includes(name) : !definition.availableTools.includes(name))) {
+    const pending = this.state.pending[id];
+    if (this.state.status !== "running" || agent.status !== "running" || pending?.kind === "finish" ||
+        (pending && name === "update_goal") || (injected ? !["get_goal", "agent_type_list"].includes(name) : !definition.availableTools.includes(name))) {
       throw new Error("Agent tool not authorized");
     }
     // @relation(RF-SW-FLOOR-015, scope=range_end)
@@ -151,11 +171,11 @@ export class AgentWorkflow {
       const title = requireText(args.title), assignment = requireText(args.goal);
       const childId = localIdentity("agent", this.state.agents.length + 1);
       this.state.agents.push({ id: childId, agent: args.kind, parentId: id, title, assignment,
-        status: "pending", sessionId: null, result: null });
-      // @relation(RF-SW-FLOOR-013, scope=line, role=Implementation)
-      agent.status = "waiting";
-      this.state.pending = { kind: "assign", childId, callId };
-      result = { agentID: childId, title };
+        status: "staged", sessionId: null, result: null });
+      const batch = pending ?? { kind: "assign", children: [] };
+      batch.children.push({ childId, callId });
+      this.state.pending[id] = batch;
+      result = { agentID: childId, title, status: "staged" };
     } else if (name === "update_goal") {
       // @relation(RF-SW-FLOOR-018, scope=range_start, role=Implementation)
       const status = args.status;
@@ -163,7 +183,7 @@ export class AgentWorkflow {
         throw new Error("Invalid goal submission");
       }
       const report = requireText(args.report, Number.MAX_SAFE_INTEGER);
-      this.state.pending = { kind: "finish", status, report, callId };
+      this.state.pending[id] = { kind: "finish", status, report, callId };
       // @relation(RF-SW-FLOOR-018, scope=range_end)
       result = { saved: true, instanceId: id, status, report, completionDestination: agent.parentId ? "parent" : "user" };
     } else throw new Error("Unknown workflow tool");

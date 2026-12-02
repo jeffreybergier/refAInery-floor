@@ -24,7 +24,7 @@ async function until(fn, timeout = 12_000) {
   throw new Error('Timed out waiting for host fixture');
 }
 
-async function fixture(t, respond, { direct = false } = {}) {
+async function fixture(t, respond, { direct = false, capacity = 1 } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-host-test-'));
   let clean = async () => {};
   t.after(async () => { try { await clean(); } finally { await rm(root, { recursive: true, force: true }); } });
@@ -38,10 +38,11 @@ async function fixture(t, respond, { direct = false } = {}) {
       const body = JSON.parse(raw);
       const call = { body, auth: req.headers.authorization, closed: false };
       calls.push(call); res.once('close', () => { call.closed = true; });
-      const reply = await respond(call, calls.length);
+      const sequence = calls.length;
+      const reply = await respond(call, sequence);
       if (res.destroyed) return;
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-      const id = `fixture-${calls.length}`;
+      const id = `fixture-${sequence}`;
       const frame = value => res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', model: body.model, ...value })}\n\n`);
       const tools = reply?.text === undefined;
       const delta = tools ? { role: 'assistant', tool_calls: [reply].flat().map((tool, index) => ({
@@ -73,7 +74,7 @@ async function fixture(t, respond, { direct = false } = {}) {
   await mkdir(join(profile, 'skills', 'profile-fixture'), { recursive: true });
   await writeFile(join(profile, 'skills', 'profile-fixture', 'SKILL.md'),
     '---\nname: profile-fixture\ndescription: A skill from the user Pi profile.\n---\nProfile-only fixture.\n');
-  await json(join(config, 'host.json'), { schemaVersion: 1, defaultModel: binding, capacity: { [provider]: 1 } });
+  await json(join(config, 'host.json'), { schemaVersion: 1, defaultModel: binding, capacity: { [provider]: capacity } });
   await json(join(config, 'agents.json'), { schemaVersion: 3, rootAgent: 'parent', rootAgents: ['parent'], agents: ['parent', 'child'] });
   await writeGuidance(config);
   for (const [id, extra] of Object.entries({ parent: {
@@ -250,6 +251,7 @@ test('host process delegates, reacts, saves native sessions, and allows interact
       assert.match(text, /A skill from the user Pi profile/);
       assert.match(text, /Fixture first reply/);
       assert.match(text, /Configured get_goal result/);
+      assert.match(text, /call spawn_agent once per assignment in the same tool round/);
       return [complete('must not count'), { name: 'bash', args: { command: 'touch unsafe-batch-marker' } }];
     }
     if (n === 2) return { name: 'spawn_agent', args: { kind: 'child', title: 'Fixture delegation', goal: 'Child only objective.' } };
@@ -343,6 +345,93 @@ test('host process delegates, reacts, saves native sessions, and allows interact
     assert.match(await readFile(state.sessionFile, 'utf8'), /Local continuation, not a new workflow result/);
     assert.deepEqual(f.fixtureErrors, []);
   } finally { await rpc.close(); }
+});
+
+// @relation(RF-SWT-FLOOR-068, RF-SYST-019, scope=line, role=Test)
+test('mixed spawn rounds wait for all tools and use shared provider seats', { timeout: 60_000 }, async t => {
+  for (const mode of ['idle', 'contended', 'cancelled']) await t.test(mode, async t => {
+    const names = ['First audit', 'Second audit'];
+    const spawnAudit = name => ({ name: 'spawn_agent', args: { kind: 'child', title: name, goal: name } });
+    let releaseRival, releaseFirst, releaseSecond;
+    const rival = new Promise(resolve => { releaseRival = resolve; });
+    const replies = [new Promise(resolve => { releaseFirst = resolve; }), new Promise(resolve => { releaseSecond = resolve; })];
+    let work, parentPrompts = 0, rivalStarted = false;
+    const childStarts = new Set();
+    const f = await fixture(t, async call => {
+      const text = JSON.stringify(call.body.messages);
+      if (text.includes('Competing goal')) {
+        rivalStarted = true;
+        await rival;
+        return complete('Competing goal done');
+      }
+      if (text.includes('Act as the child fixture')) {
+        await access(join(work, 'round-finished'));
+        const index = names.findIndex(name => text.includes(name));
+        assert.ok(index >= 0 && !childStarts.has(index));
+        childStarts.add(index);
+        await replies[index];
+        return complete(`Child report ${index}`);
+      }
+      if (++parentPrompts === 1) return [spawnAudit(names[0]), spawnAudit(names[1]), { name: 'bash', args: {
+        command: 'touch round-started; while [ ! -f release-round ]; do sleep .03; done; touch round-finished',
+      } }];
+      assert.equal(parentPrompts, 2);
+      assert.match(text, /React to the child report/);
+      assert.match(text, /Child report 0.*Child report 1/);
+      assert.match(text, /tool-.*fixture-/); // The original parent conversation is resumed.
+      return complete('Joined both audits');
+    }, { capacity: 2 });
+    const checkpoint = requestId => {
+      const db = new DatabaseSync(f.database, { readOnly: true });
+      try {
+        const row = db.prepare('SELECT checkpoint FROM runs WHERE request_id=?').get(requestId);
+        return row && JSON.parse(row.checkpoint);
+      } finally { db.close(); }
+    };
+    await f.start({ REFAINERY_BIND: '0.0.0.0' });
+    try {
+      let competing;
+      if (mode === 'contended') {
+        competing = await f.submit('Competing goal');
+        await until(() => rivalStarted);
+      }
+      const goal = await f.submit('Run two independent audits');
+      work = join(f.workspace, goal.requestId);
+      await until(() => access(join(work, 'round-started')).then(() => true, () => false));
+      assert.deepEqual(checkpoint(goal.requestId).agents.map(agent => agent.status), ['running', 'staged', 'staged']);
+      assert.equal(childStarts.size, 0);
+      if (mode === 'cancelled') {
+        assert.equal((await f.post(`/api/requests/${goal.requestId}/cancel`, {}, f.networkUrl)).status, 200);
+        assert.equal((await f.settled(goal.requestId)).status, 'cancelled');
+        assert.equal(f.calls.length, 1, 'no child receives a prompt from a cancelled round');
+        assert.deepEqual(f.fixtureErrors, []);
+        return;
+      }
+      await writeFile(join(work, 'release-round'), '');
+      if (competing) {
+        await until(() => childStarts.size >= 1);
+        assert.deepEqual([...childStarts], [0]);
+        const parked = checkpoint(goal.requestId).agents;
+        assert.deepEqual(parked.map(agent => agent.status), ['waiting', 'running', 'ready']);
+        assert.equal(parked[2].sessionId, null, 'a queued child has not started Pi');
+        releaseRival();
+      }
+      await until(() => childStarts.size === 2);
+      assert.equal(parentPrompts, 1);
+      releaseSecond();
+      await until(() => checkpoint(goal.requestId).agents[2].status === 'completed');
+      assert.equal(parentPrompts, 1, 'one report cannot wake the parent early');
+      releaseFirst();
+      const ended = await f.settled(goal.requestId);
+      assert.deepEqual(f.fixtureErrors, []);
+      assert.equal(ended.status, 'completed', JSON.stringify(ended));
+      assert.equal(parentPrompts, 2);
+      if (competing) assert.equal((await f.settled(competing.requestId)).status, 'completed');
+    } finally {
+      if (work) await writeFile(join(work, 'release-round'), '').catch(() => {});
+      releaseRival(); releaseFirst(); releaseSecond();
+    }
+  });
 });
 
 // @relation(RF-SWT-FLOOR-021, scope=line, role=Test)

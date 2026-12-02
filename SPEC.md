@@ -23,12 +23,16 @@ capacity, the agent tree, and durable coordination. There is one runtime.
 ## Agent workflow
 
 - A request owns one workspace and one root. Each delegated instance gets its
-  own Pi session. The parent suspends while its child works; the child uses the
-  same workspace, then returns its saved report to the parent's original session.
-- `spawn_agent({kind, title, goal})` delegates only to an allowed definition.
-  `update_goal({status, report})` ends the caller's assignment with `complete`,
-  `failed`, or `blocked`. Terminal tools must be alone in their batch. Neither
-  prose nor an unacknowledged terminal tool action can settle a run.
+  own Pi session in the same workspace. At a delegation handoff, the parent
+  gives up its provider seat and waits until all children in that round have
+  submitted reports. Children queue through the same provider pools as other
+  goals. The original parent resumes once with the saved reports.
+- `spawn_agent({kind, title, goal})` stages an allowed child and can share a
+  round with other spawns or ordinary tools. Children become runnable only
+  after the entire round settles durably and the parent yields.
+  `update_goal({status, report})` must be called alone; it ends the caller's
+  assignment with `complete`, `failed`, or `blocked`. Neither prose nor an
+  unacknowledged tool action can settle an assignment.
 - Configured tool grants and lifecycle inputs are frozen per run. Skills come
   from the service user's Pi profile; refAInery does not supply skill tools or
   host executable wrappers. Tool grants are not OS isolation. Shell-capable
@@ -37,8 +41,8 @@ capacity, the agent tree, and durable coordination. There is one runtime.
 ## Durable state and inspection
 
 - A single coordinator owns the SQLite queue, workflow checkpoints, and tool
-  receipts. Cancellation is committed before aborting execution. A child starts
-  only after its parent’s matching Pi tool result is synced. Interruption does
+  receipts. Cancellation is committed before aborting execution. No children
+  start until the parent's round and all matching spawn results are synced. Interruption does
   not replay tools or claimed jobs. Work still queued can start at the next
   boot; a stopped Pi conversation can be opened manually without resuming
   refAInery's workflow.

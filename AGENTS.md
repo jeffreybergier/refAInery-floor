@@ -32,10 +32,12 @@
   or remote URLs.
 - `update_goal({status, report})` accepts only `complete`, `failed`, or `blocked`
   and a nonblank report saved verbatim. It must be called alone. A persisted
-  receipt ends the prompted phase without another inference. Dispatch a child
-  only after saving its parent's successful `spawn_agent` tool result. A child
-  reports back via `spawnFinished`; only the root ends the run (`blocked` waits
-  for the user). Plain prose is never a submission. See
+  receipt ends the prompted phase without another inference. Stage spawns until
+  the whole parent tool round has finished and its successful `spawn_agent`
+  results are durable. Release the parent's seat before making the batch
+  runnable. Resume the parent once via `spawnFinished` with all batch reports;
+  only the root ends the run (`blocked` waits for the user). Plain prose is
+  never a submission. See
   `source/backend/agent-workflow.ts` and `source/backend/agent-runner.ts`.
 
 ## Deployment

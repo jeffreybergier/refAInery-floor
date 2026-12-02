@@ -188,7 +188,7 @@ summary calls count as inference, unlike configured tool injections.
 
 ## Goal authority
 
-Tool protocol v15 requires `update_goal({status, report})` to close the caller's
+Tool protocol v16 requires `update_goal({status, report})` to close the caller's
 assignment. Child `complete`, `failed`, and `blocked` outcomes return to the
 parent; root outcomes close the request. Tool grants come from configuration,
 not tree position. A non-submitting stop never fabricates completion.

@@ -32,10 +32,10 @@ export default async function hostPi(pi: PiExtension) {
   createWorkflowExtension(Type, agent.availableTools, async (callId, name, args) => {
     const result = await workerRequest(socket, { type: "tool", callId, name, args });
     // @relation(RF-SW-FLOOR-017, scope=line, role=Implementation)
-    if (name === "spawn_agent" || name === "update_goal") terminal = true;
+    if (name === "update_goal") terminal = true;
     return result;
   }, agent.allowedAgents, guidance.toolDescriptions)(pi);
-  let marked = false;
+  let marked = false, first = true;
   pi.on("session_start", async (_event, ctx) => {
     const sessionId = ctx.sessionManager.getSessionId();
     // @relation(RF-SW-FLOOR-014, scope=line, role=Implementation)
@@ -50,8 +50,16 @@ export default async function hostPi(pi: PiExtension) {
     terminal = false;
     running = false;
     try {
-      const notice = await workerRequest<HostNotice | null>(socket, { type: "phase" });
+      let notice = await workerRequest<HostNotice | null>(socket, { type: "phase" });
       running = true;
+      if (first && agent.availableTools.includes("spawn_agent")) {
+        const hint = "To delegate independent assignments concurrently, call spawn_agent once per assignment in the same tool round. " +
+          "Your session waits after the round and resumes with all child reports. Children share the workspace; avoid conflicting writes. " +
+          "Call update_goal on its own.";
+        if (notice) notice.content += `\n\n${hint}`;
+        else notice = { customType: "refainery-lifecycle", content: hint, display: true };
+      }
+      first = false;
       if (notice && rounds.due) {
         const loop = loopNotice();
         notice.content += `\n\n${loop.content}`;
@@ -75,8 +83,8 @@ export default async function hostPi(pi: PiExtension) {
     if (message?.role === "assistant") {
       // @relation(RF-SW-FLOOR-016, scope=range_start, role=Implementation)
       const calls = message.content.filter(c => c.type === "toolCall");
-      if (calls.length !== 1 && calls.some(c => c.name === "update_goal" || c.name === "spawn_agent")) {
-        return { block: true, reason: guidance.terminalCallRequired };
+      if (calls.length !== 1 && calls.some(c => c.name === "update_goal")) {
+        return { block: true, reason: "Call update_goal separately from all other tools." };
       }
       // @relation(RF-SW-FLOOR-016, scope=range_end)
     }
@@ -84,8 +92,20 @@ export default async function hostPi(pi: PiExtension) {
   });
   pi.on("session_before_compact", () => terminal || failed ? { cancel: true } : undefined);
   pi.on("cache_warming_decision", () => ({ action: "stop" }));
-  // @relation(RF-SW-FLOOR-051, scope=range_start, role=Implementation)
-  pi.on("turn_end", (event, ctx) => {
+  pi.on("turn_end", async (event, ctx) => {
+    if (running && !terminal && !failed && !ctx.signal?.aborted &&
+        event.toolResults.some(result => result.toolName === "spawn_agent" && !result.isError)) {
+      try {
+        const controlledAbort = event.toolResults.length > 1;
+        await workerRequest(socket, { type: "handoff", assistantEntryId: event.messageEntryId, controlledAbort });
+        terminal = true;
+        // Pi ends a tool batch natively only when all results opt into termination.
+        // An intentional abort here is after all tools have finished, not a cancelled run.
+        if (controlledAbort) ctx.abort();
+      } catch { failed = true; ctx.abort(); }
+      return;
+    }
+    // @relation(RF-SW-FLOOR-051, scope=range_start, role=Implementation)
     if (event.message.role === "assistant") rounds.observe(event.message);
     if (rounds.due && !terminal && !failed && !ctx.signal?.aborted) {
       pi.sendMessage(loopNotice(), { deliverAs: "steer" });

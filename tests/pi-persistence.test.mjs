@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { readPersistedMessage } from '../source/backend/pi-persistence.ts';
+import { readPersistedMessage, readPersistedTurn } from '../source/backend/pi-persistence.ts';
 
 const jsonl = (...records) => records.map(record => JSON.stringify(record) + '\n').join('');
 
@@ -26,4 +26,26 @@ test('workflow settlement reads the last matching native message only from a com
   await assert.rejects(readPersistedMessage(link, header.id, root, true), { code: 'ELOOP' });
   await writeFile(session, saved + '{"type":');
   await assert.rejects(readPersistedMessage(session, header.id, root, true), /Incomplete Pi session/);
+});
+
+// @relation(RF-SWT-FLOOR-038, scope=line, role=Test)
+test('a verified handoff includes all results in its round, not results from earlier rounds', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'refainery-native-turn-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const session = join(root, 'session.jsonl');
+  const header = { type: 'session', id: 'session-fixture', cwd: root };
+  const entry = (id, message) => ({ type: 'message', id, message });
+  const assistant = { role: 'assistant', stopReason: 'toolUse' };
+  const first = { role: 'toolResult', toolCallId: 'first', toolName: 'spawn_agent' };
+  const second = { role: 'toolResult', toolCallId: 'second', toolName: 'spawn_agent' };
+  const third = { role: 'toolResult', toolCallId: 'third', toolName: 'bash' };
+  const aborted = { role: 'assistant', stopReason: 'aborted' };
+  const saved = jsonl(header, entry('old-round', assistant), entry('old-result', first), entry('handoff', assistant),
+    entry('spawn-result', second), entry('bash-result', third), entry('aborted-continuation', aborted));
+  await writeFile(session, saved);
+  assert.deepEqual(await readPersistedTurn(session, header.id, root, true, 'handoff'),
+    { last: aborted, results: [second, third] });
+  await assert.rejects(readPersistedTurn(session, header.id, root, true, 'old-round'), /persisted Pi handoff turn/);
+  await writeFile(session, saved + jsonl(entry('new-round', assistant)));
+  await assert.rejects(readPersistedTurn(session, header.id, root, true, 'handoff'), /persisted Pi handoff turn/);
 });

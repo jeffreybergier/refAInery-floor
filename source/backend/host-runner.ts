@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { identity } from "./storage.ts";
-import { readPersistedMessage } from "./pi-persistence.ts";
+import { readPersistedTurn } from "./pi-persistence.ts";
 import { PiRpc } from "./pi-rpc.ts";
 import { listenForWorker } from "./pi-worker-protocol.ts";
 import { hostResourceFlags, type HostPi } from "./host-models.ts";
@@ -37,23 +37,26 @@ export class HostAdapter {
   constructor(pi: HostPi, workflow: AgentWorkflow, workspace: string, execution: ScheduledExecution, models: FrozenModel[]) {
     this.pi = pi; this.workflow = workflow; this.workspace = workspace; this.execution = execution; this.models = models;
   }
-  async create(agent: AgentDefinition, name: string, binding: AgentSessionBinding) {
+  async create(agent: AgentDefinition, name: string, binding: AgentSessionBinding, signal?: AbortSignal) {
     // @relation(RF-SW-FLOOR-073, scope=range_start, role=Implementation)
     const chosen = modelBinding(agent.model, this.pi.defaultModel);
     const model = this.models.find(m => m.provider === chosen.provider && m.modelId === chosen.model)!;
     const slot = binding.instanceId === "agent-001"
       ? this.execution.initialSlot : this.execution.scheduler.session({ requestId: this.workflow.state.requestId,
         agentId: binding.instanceId, provider: model.provider, model: model.modelId, priority: this.execution.priority });
-    // @relation(RF-SW-FLOOR-082, scope=line, role=Implementation)
-    const tmp = await mkdtemp(join(tmpdir(), "refainery-pi-"));
+    let tmp: string | undefined;
     const sessionId = `${this.workflow.state.runId}-${name}`;
-    const socket = join(tmp, "worker.sock");
     let ready = false;
     let worker: HostConversation | undefined;
     let server: Awaited<ReturnType<typeof listenForWorker>> | undefined;
     let rpc: PiRpc | undefined;
     try {
+      // Queue children before starting their processes; queued siblings need no Pi worker.
+      if (binding.instanceId !== "agent-001") await slot.acquire(signal);
+      signal?.throwIfAborted();
       // @relation(RF-SW-FLOOR-082, scope=range_start, role=Implementation)
+      tmp = await mkdtemp(join(tmpdir(), "refainery-pi-"));
+      const socket = join(tmp, "worker.sock");
       const file = join(tmp, "worker.json"), instructions = join(tmp, "instructions.md");
       const options: HostWorkerOptions = { socket, agent,
         provenance: { v: 1, sessionId, runId: this.workflow.state.runId,
@@ -72,18 +75,23 @@ export class HostAdapter {
         // @relation(RF-SW-FLOOR-082, scope=range_start, role=Implementation)
         if (!ready || !worker) throw new Error("Pi worker is not initialized");
         if (request.type === "phase") return worker.startPhase();
+        if (request.type === "handoff" && typeof request.assistantEntryId === "string" && request.assistantEntryId &&
+            typeof request.controlledAbort === "boolean") {
+          worker.stageHandoff(request.assistantEntryId, request.controlledAbort); return;
+        }
         if (request.type === "tool" && typeof request.callId === "string" && typeof request.name === "string" &&
             request.args && typeof request.args === "object" && !Array.isArray(request.args)) {
           worker.assertActive();
           try { return await binding.action(sessionId, request.callId, request.name, request.args as Record<string, unknown>); }
           catch (error) {
-            if (this.workflow.requiresRecovery) void worker.abort();
+            if (this.workflow.requiresRecovery) void worker.abort().catch(() => {});
             throw error;
           }
         }
         throw new Error("Unknown worker request");
         // @relation(RF-SW-FLOOR-082, scope=range_end)
       });
+      signal?.throwIfAborted();
       rpc = new PiRpc(this.pi.executable, [...hostResourceFlags,
         "--provider", model.provider, "--model", model.modelId, "--session-id", sessionId,
         "--name", `refAInery · ${agent.name} · ${this.workflow.state.requestId} · ${name}`,
@@ -104,7 +112,7 @@ export class HostAdapter {
       slot.close();
       await rpc?.close(true);
       await server?.close();
-      await rm(tmp, { recursive: true, force: true });
+      if (tmp) await rm(tmp, { recursive: true, force: true });
       // @relation(RF-SW-FLOOR-072, scope=range_end)
       throw error;
     }
@@ -113,6 +121,8 @@ export class HostAdapter {
 
 export class HostConversation {
   private last?: PersistedMessage;
+  private handoff?: { assistantEntryId: string; controlledAbort: boolean };
+  private settled: readonly PersistedMessage[] = [];
   private aborting?: Promise<void>;
   private phase?: LifecycleInput;
   private first = true;
@@ -133,7 +143,12 @@ export class HostConversation {
     this.sessionId = sessionId; this.binding = binding;
     this.rpc = rpc; this.server = server; this.tmp = tmp; this.slot = slot;
   }
-  get lastMessage() { return this.last; }
+  get settlementMessages() { return this.settled; }
+  stageHandoff(assistantEntryId: string, controlledAbort: boolean) {
+    this.assertActive();
+    if (this.handoff || !this.binding.yielded()) throw new Error("Unexpected Pi handoff");
+    this.handoff = { assistantEntryId, controlledAbort };
+  }
   assertActive() {
     // @relation(RF-SW-FLOOR-082, scope=line, role=Implementation)
     if (!this.active || this.controller.signal.aborted || this.flow.requiresRecovery) throw new Error("Pi worker is not active");
@@ -183,8 +198,12 @@ export class HostConversation {
 
   private async readLastMessage() {
     // @relation(RF-SW-FLOOR-033, scope=line, role=Implementation)
-    this.last = await readPersistedMessage(this.sessionFile, this.sessionId, this.workspace, this.binding.yielded());
+    const { last, results } = await readPersistedTurn(this.sessionFile, this.sessionId, this.workspace,
+      this.binding.yielded(), this.handoff?.assistantEntryId);
+    this.last = last;
+    this.settled = this.handoff ? results : results.filter(result => result.toolName !== "spawn_agent");
   }
+  private isControlledYield() { return this.handoff?.controlledAbort === true; }
   async prompt(input: LifecycleInput, timeout: number) {
     // Hold one provider seat throughout the prompt, tools and compaction.
     // @relation(RF-SW-FLOOR-011, scope=line, role=Implementation)
@@ -197,16 +216,18 @@ export class HostConversation {
       const send = async (phase: LifecycleInput) => {
         this.assertActive();
         this.phase = phase;
+        this.handoff = undefined;
+        this.settled = [];
         const message = phase.message.text.trim() ? phase.message.text
           : phase.event === "spawnFinished" ? "The delegated assignment returned. Continue the current goal."
             : "Continue the current goal using the configured lifecycle context.";
         // @relation(RF-SW-FLOOR-075, scope=range_start, role=Implementation)
         const result = await this.rpc.prompt(message);
         this.assertActive();
-        if (result.aborted || this.phase) throw new Error("Host Pi did not settle successfully");
+        if ((result.aborted && !this.isControlledYield()) || this.phase) throw new Error("Host Pi did not settle successfully");
         await this.readLastMessage();
         this.assertActive();
-        if (this.last?.role === "assistant" && ["error", "aborted", "length"].includes(this.last.stopReason ?? "")) {
+        if (!this.isControlledYield() && this.last?.role === "assistant" && ["error", "aborted", "length"].includes(this.last.stopReason ?? "")) {
           throw new Error("Host Pi did not settle successfully");
         }
       };
