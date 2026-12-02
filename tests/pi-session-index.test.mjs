@@ -18,6 +18,7 @@ async function fixture(t) {
 const byId = (sessions, id) => sessions.find(item => item.sessionId === id);
 const activity = { tier: 3, errors: true, usage: false, order: 'asc' };
 
+// @relation(RF-SWT-FLOOR-034, RF-SWT-FLOOR-058, scope=line, role=Test)
 test('indexes native sessions, pins branch snapshots, and projects unknown records as activity', async t => {
   const f = await fixture(t), index = new PiSessionIndex(f.sessions, f.cache);
   t.after(() => index.close());
@@ -61,6 +62,7 @@ test('indexes native sessions, pins branch snapshots, and projects unknown recor
   assert.equal(byId(await index.list(), 'managed').title, 'Renamed session');
 });
 
+// @relation(RF-SWT-FLOOR-058, scope=line, role=Test)
 test('refresh notices replacements and deletions and skips symlinks and non-sessions', async t => {
   const f = await fixture(t), index = new PiSessionIndex(f.sessions, f.cache);
   t.after(() => index.close());

@@ -27,6 +27,7 @@ async function setup(t, dispatch) {
     method: 'POST', headers: { ...headers, ...extra }, body: JSON.stringify(body),
   }) };
 }
+// @relation(RF-SWT-FLOOR-020, scope=line, role=Test)
 test('active goals expose status without revealing the full prompt or coordinator records', async t => {
   const item = { request: { id: 'request-test', prompt: 'x'.repeat(500), rootAgent: 'orchestrator',
     priority: 'background', sourceRequestId: 'private-key' }, status: 'queued', runId: null, cancelRequested: false };
@@ -39,6 +40,7 @@ test('active goals expose status without revealing the full prompt or coordinato
   assert.equal((await fetch(origin + '/api/requests', { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 404);
   assert.equal((await fetch(origin + '/api/requests', { method: 'HEAD' })).status, 200);
 });
+// @relation(RF-SWT-FLOOR-016, RF-SWT-FLOOR-042, RF-SWT-FLOOR-060, scope=line, role=Test)
 test('submission accepts only explicit same-origin JSON and preserves prompt', async t => {
   const prompts = [];
   const { origin, post } = await setup(t, { enabled: () => true, busy: () => false,
@@ -69,6 +71,7 @@ test('submission accepts only explicit same-origin JSON and preserves prompt', a
   assert.equal((await post({ prompt, rootAgent: 'alternate' })).status, 202);
   assert.deepEqual(prompts.at(-1), { prompt, rootAgent: 'alternate' });
 });
+// @relation(RF-SWT-FLOOR-042, scope=line, role=Test)
 test('network clients can read, submit and cancel without login when the server is ready', async t => {
   for (const [key, value] of Object.entries({ REFAINERY_BIND: '0.0.0.0',
     REFAINERY_NETWORK_HOSTNAMES: 'refainery,refainery.local,refainery.example.ts.net' })) {
@@ -116,6 +119,7 @@ test('network clients can read, submit and cancel without login when the server 
   assert.equal(submissions, 4);
   assert.equal(cancellations, 1);
 });
+// @relation(RF-SWT-FLOOR-019, scope=line, role=Test)
 test('root chooser exposes only eligible identities and revalidates current permissions', async t => {
   let calls = 0;
   const { config, origin, post } = await setup(t, { enabled: () => true, busy: () => false,
@@ -143,6 +147,7 @@ test('root chooser exposes only eligible identities and revalidates current perm
   assert.equal((await post({ prompt: 'Invalid config', rootAgent: 'alternate' })).status, 503);
   assert.equal(calls, 0);
 });
+// @relation(RF-SWT-FLOOR-019, scope=line, role=Test)
 test('explicit root list filters the viewer catalog and web intake', async t => {
   const { config, origin, post } = await setup(t, { enabled: () => true, busy: () => false,
     submit: async (_prompt, rootAgent) => ({ requestId: rootAgent, runId: null }) });
@@ -158,6 +163,7 @@ test('explicit root list filters the viewer catalog and web intake', async t => 
   assert.equal((await accepted.json()).requestId, 'alternate');
 });
 
+// @relation(RF-SWT-FLOOR-067, scope=line, role=Test)
 test('explicit root lists and broken delegation get actionable preflight errors', async t => {
   const { config } = await setup(t);
   const save = (rootAgents) => writeFile(join(config, 'agents.json'), JSON.stringify({ schemaVersion: 3,
@@ -187,6 +193,7 @@ test('explicit root lists and broken delegation get actionable preflight errors'
   });
 });
 
+// @relation(RF-SWT-FLOOR-016, RF-SWT-FLOOR-042, scope=line, role=Test)
 test('busy HTTP intake forwards priority/retry identity and cancellation has the same origin protections', async t => {
   const submitted = [], cancelled = [];
   const { origin, headers, post } = await setup(t, { enabled: () => true, busy: () => true,

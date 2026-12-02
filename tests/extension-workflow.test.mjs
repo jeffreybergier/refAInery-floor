@@ -25,6 +25,7 @@ test('agents expose only configured workflow tools and delegation choices', () =
   }
 });
 
+// @relation(RF-SWT-FLOOR-029, scope=line, role=Test)
 test('delegation and successful goal submission terminate without another response', async () => {
   const calls = [];
   const tools = register(names, async (...args) => { calls.push(args); return { saved: true }; });

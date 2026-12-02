@@ -22,6 +22,7 @@ test('request IDs use two UUID sections; local numbering grows without truncatio
   assert.equal(localIdentity('task', 1000), 'task-1000');
 });
 
+// @relation(RF-SWT-FLOOR-044, scope=line, role=Test)
 test('requests own separate workspaces, and existing workspaces fail closed', async t => {
   const root = await setup(t);
   const firstPath = join(root, requestIdentity());
@@ -47,6 +48,7 @@ test('workspace placeholder replacement is literal, repeatable and single-pass',
   assert.equal(resolveWorkspaceInstructions('No marker', workspace), 'No marker');
 });
 
+// @relation(RF-SWT-FLOOR-044, scope=line, role=Test)
 test('workspace allocation does not adopt a pre-existing symlink', async t => {
   const root = await setup(t);
   await mkdir(join(root, 'other'));

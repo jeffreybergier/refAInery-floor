@@ -10,6 +10,7 @@ function fixture() {
   return { scheduler, slot, events };
 }
 
+// @relation(RF-SWT-FLOOR-022, scope=line, role=Test)
 test('capacity is per provider and a whole prompted phase is never preempted', async () => {
   const { scheduler, slot, events } = fixture();
   const active = slot('active', 'background'), interactive = slot('interactive', 'user-interactive');

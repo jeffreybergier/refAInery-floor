@@ -53,6 +53,7 @@ test('catalog defines every agent, tools and delegation without reserved roles',
   assert.equal((await loadAgentConfiguration(config)).agents.length, 3);
 });
 
+// @relation(RF-SWT-FLOOR-027, RF-SWT-FLOOR-029, scope=line, role=Test)
 test('backend enforces frozen permissions, active identity, root authority and idempotent spawn', async t => {
   const { config } = await setup(t);
   const value = await loadAgentConfiguration(config), db = CoordinatorState.memory();

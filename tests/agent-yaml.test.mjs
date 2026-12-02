@@ -92,6 +92,7 @@ async function directory(t) {
   return root;
 }
 
+// @relation(RF-SWT-FLOOR-066, scope=line, role=Test)
 test('YAML definitions retain schema validation, inheritance and exact source provenance', async t => {
   const root = await directory(t), file = join(root, 'agents/worker.yaml');
   const value = { schemaVersion: 3, id: 'worker', name: 'Worker', extends: 'builtin:agent', availableTools: ['get_goal', 'update_goal'],

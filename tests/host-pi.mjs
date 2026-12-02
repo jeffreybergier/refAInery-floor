@@ -179,6 +179,7 @@ exec "$REFAINERY_WRAPPED_PI" "$@"
 
 function toolNames(call) { return call.body.tools.map(tool => tool.function.name).sort(); }
 
+// @relation(RF-SWT-FLOOR-031, RF-SWT-FLOOR-032, scope=line, role=Test)
 test('web follow-up resumes one ordinary Pi transcript and guards concurrent sends', { timeout: 30_000 }, async t => {
   let release;
   const replying = new Promise(resolve => { release = resolve; });
@@ -236,6 +237,7 @@ test('web follow-up resumes one ordinary Pi transcript and guards concurrent sen
   assert.equal(f.calls.length, 3);
 });
 
+// @relation(RF-SWT-FLOOR-025, RF-SWT-FLOOR-026, RF-SWT-FLOOR-028, RF-SWT-FLOOR-062, RF-SWT-FLOOR-063, scope=line, role=Test)
 test('host process delegates, reacts, saves native sessions, and allows interactive takeover', { timeout: 30_000 }, async t => {
   const f = await fixture(t, (call, n) => {
     assert.equal(call.auth, 'Bearer ' + f.fixtureKey);
@@ -343,6 +345,7 @@ test('host process delegates, reacts, saves native sessions, and allows interact
   } finally { await rpc.close(); }
 });
 
+// @relation(RF-SWT-FLOOR-021, scope=line, role=Test)
 test('host cancellation frees capacity and restart does not replay interrupted work', { timeout: 30_000 }, async t => {
   let release;
   const blocked = new Promise(resolve => { release = resolve; });
@@ -433,7 +436,7 @@ function withState(f, read, options = { readOnly: true }) {
   try { return read(db); } finally { db.close(); }
 }
 
-// @relation(RF-SWT-FLOOR-010, RF-SYST-001, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-010, RF-SWT-FLOOR-018, RF-SYST-001, scope=line, role=Test)
 test('both intake acknowledgments survive immediate coordinator SIGKILL', { timeout: 45_000 }, async t => {
   for (const source of ['web', 'cli']) await t.test(source, async t => {
     let release;

@@ -1,0 +1,190 @@
+// Host discovery tests (source/backend/host-models.ts discoverHostPi/hostPolicy)
+// against a scripted fake `pi` executable selected via REFAINERY_PI_BIN. Covers
+// rejection of malformed host.json policies before Pi is ever run, the Pi 1.7.x
+// version gate, the offline / non-persisted discovery RPC, default-model and
+// capacity resolution, and the frozen per-binding model metadata: model
+// identity, context window, reasoning flag, supported inputs and a valid
+// output limit are retained while credentials and transport configuration are
+// absent by construction (the fake advertises them; nothing copies them).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { discoverHostPi } from '../source/backend/host-models.ts';
+
+// A fake Pi advertised with credential/transport fields. The frozen bindings
+// must carry only model metadata, so any copy of these strings would show up.
+const SECRET_URL = 'https://llm.example.invalid/v1';
+const SECRET_KEY = 'sk-fake-credential-must-never-be-copied';
+
+/** Standalone fake Pi (not the PiRpc harness in tests/fake-pi.mjs, which is
+ * pinned to `--mode rpc` argv and cannot answer `--version`). The script
+ * records its rpc-mode argv + env marker as JSON at <executable>.argv.json. */
+async function fakePi(t, { version = '1.7.3', models, selected }) {
+  const dir = await mkdtemp(join(tmpdir(), 'refainery-discovery-pi-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const executable = join(dir, 'pi.mjs');
+  const script = `#!/usr/bin/env node
+import { readFileSync, writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const argv = process.argv.slice(2);
+if (argv.includes('--version') && !argv.includes('rpc')) { console.log(${JSON.stringify(version)}); process.exit(0); }
+if (argv[0] !== '--mode' || argv[1] !== 'rpc') { console.error('fake pi: expected --mode rpc, got ' + JSON.stringify(argv)); process.exit(1); }
+writeFileSync(new URL('./argv.json', import.meta.url), JSON.stringify({ argv }));
+const models = ${JSON.stringify(models)};
+const selected = ${JSON.stringify(selected)};
+process.stdin.on('end', () => process.exit(0));
+createInterface({ input: process.stdin }).on('line', line => {
+  const record = JSON.parse(line);
+  const data = record.type === 'get_available_models' ? { models } : record.type === 'get_state' ? { model: selected } : undefined;
+  process.stdout.write(JSON.stringify({ type: 'response', id: record.id, success: true, data }) + '\\n');
+});
+`;
+  await writeFile(executable, script, { mode: 0o755 });
+  await chmod(executable, 0o755);
+  return { dir, executable };
+}
+
+/** Point REFAINERY_PI_BIN at the fake for the duration of one test. */
+function useFakePi(t, executable) {
+  const previous = process.env.REFAINERY_PI_BIN;
+  process.env.REFAINERY_PI_BIN = executable;
+  t.after(() => {
+    if (previous === undefined) delete process.env.REFAINERY_PI_BIN;
+    else process.env.REFAINERY_PI_BIN = previous;
+  });
+}
+
+async function configDir(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'refainery-discovery-config-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+const model = (provider, id, extra = {}) =>
+  ({ provider, id, contextWindow: 65536, maxTokens: 2048, reasoning: false, input: ['text'],
+    baseUrl: SECRET_URL, apiKey: SECRET_KEY, ...extra });
+
+// @relation(RF-SWT-FLOOR-054, scope=line, role=Test)
+test('malformed host.json policies are rejected as invalid before Pi is run', async t => {
+  // A binary that fails every invocation: reaching the exec path would surface
+  // 'Could not run host Pi' instead of the policy error under test.
+  const dir = await mkdtemp(join(tmpdir(), 'refainery-discovery-dead-pi-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const executable = join(dir, 'pi.mjs');
+  await writeFile(executable, '#!/usr/bin/env node\nprocess.exit(9);\n', { mode: 0o755 });
+  await chmod(executable, 0o755);
+  useFakePi(t, executable);
+  const malformed = [
+    '{}', '[]', '"x"', 'not json {', '{"schemaVersion":2}', '{"schemaVersion":1,"bogus":1}',
+    '{"schemaVersion":1,"defaultModel":{"provider":"fixture"}}',
+    '{"schemaVersion":1,"capacity":{"!bad":1}}',
+    '{"schemaVersion":1,"capacity":{"fixture":-1}}',
+  ];
+  for (const [index, text] of malformed.entries()) {
+    const config = await configDir(t);
+    await writeFile(join(config, 'host.json'), text);
+    await assert.rejects(discoverHostPi(config), /Invalid host\.json/, `policy #${index}: ${text}`);
+  }
+});
+
+// @relation(RF-SWT-FLOOR-054, scope=line, role=Test)
+test('an unsupported Pi version is refused and discovery never runs for it', async t => {
+  const config = await configDir(t);
+  const { executable } = await fakePi(t, { version: '2.0.0', models: [], selected: undefined });
+  useFakePi(t, executable);
+  await assert.rejects(discoverHostPi(config), /validated with Pi 1\.7\.x/);
+});
+
+// @relation(RF-SWT-FLOOR-054, scope=line, role=Test)
+test('absent policy defaults to one seat per provider, the selected model, and offline non-persisted discovery', async t => {
+  const models = [
+    model('fixture', 'm'),
+    model('other', 'n', { contextWindow: 1000, maxTokens: 0, reasoning: true, input: ['text', 'image'] }),
+  ];
+  const selected = model('fixture', 'm');
+  const config = await configDir(t); // deliberately no host.json
+  const { dir, executable } = await fakePi(t, { version: '1.7.3', models, selected });
+  useFakePi(t, executable);
+  const pi = await discoverHostPi(config);
+  assert.equal(pi.version, '1.7.3');
+  // No configured defaultModel: discovery falls back to Pi's selected model.
+  assert.deepEqual(pi.defaultModel, { provider: 'fixture', model: 'm' });
+  // Each discovered provider defaults to one seat.
+  assert.deepEqual(pi.capacity, { fixture: 1, other: 1 });
+  const argvRecord = JSON.parse(await readFile(join(dir, 'argv.json'), 'utf8'));
+  // Models are queried offline with no persisted discovery session (fixed argv).
+  assert.ok(argvRecord.argv.includes('--offline'), 'discovery must run offline');
+  assert.ok(argvRecord.argv.includes('--no-session'), 'discovery must not persist a session');
+  // Discovery spawns no workflow-worker extension (that flag belongs to
+  // HostAdapter worker launches, not discovery).
+  assert.ok(!argvRecord.argv.includes('-e'), 'discovery must not inject the worker extension');
+  const agent = { schemaVersion: 3, id: 'worker', name: 'Worker', instructions: 'x', availableTools: [] };
+  const seer = { ...agent, id: 'seer', model: { provider: 'other', model: 'n' } };
+  const { agents, models: frozen } = pi.resolve([agent, seer]);
+  // An agent without a model binding takes the default; an explicit binding is
+  // kept. Identity and metadata are retained per binding; the zero maxTokens
+  // model yields no maxOutputTokens key; and the exact key set proves no
+  // baseUrl/apiKey/transport fields were copied.
+  assert.deepEqual(agents.map(a => a.model), [
+    { provider: 'fixture', model: 'm' }, { provider: 'other', model: 'n' },
+  ]);
+  assert.deepEqual(frozen, [
+    { id: 'default', provider: 'fixture', modelId: 'm', contextWindow: 65536, reasoning: false,
+      input: ['text'], maxOutputTokens: 2048 },
+    { id: 'model-2', provider: 'other', modelId: 'n', contextWindow: 1000, reasoning: true,
+      input: ['text', 'image'] },
+  ]);
+  for (const binding of frozen) {
+    const serialized = JSON.stringify(binding);
+    assert.ok(!serialized.includes(SECRET_URL) && !serialized.includes(SECRET_KEY), 'no credentials or transport config');
+  }
+});
+
+// @relation(RF-SWT-FLOOR-054, scope=line, role=Test)
+test('host.json defaultModel and provider capacity overrides win over Pi defaults', async t => {
+  const models = [
+    model('fixture', 'm'),
+    model('other', 'n', { contextWindow: 1000, maxTokens: 0, reasoning: true, input: ['text', 'image'] }),
+  ];
+  const config = await configDir(t);
+  await writeFile(join(config, 'host.json'), JSON.stringify({
+    schemaVersion: 1, defaultModel: { provider: 'other', model: 'n' }, capacity: { fixture: 3 },
+  }));
+  const { executable } = await fakePi(t, { version: '1.7.3', models, selected: model('fixture', 'm') });
+  useFakePi(t, executable);
+  const pi = await discoverHostPi(config);
+  // The configured default model wins over Pi's selected model.
+  assert.deepEqual(pi.defaultModel, { provider: 'other', model: 'n' });
+  // Overrides apply; providers without an override still default to one seat.
+  assert.deepEqual(pi.capacity, { fixture: 3, other: 1 });
+  const { models: frozen } = pi.resolve([]);
+  assert.deepEqual(frozen, [{ id: 'default', provider: 'other', modelId: 'n', contextWindow: 1000,
+    reasoning: true, input: ['text', 'image'] }]);
+});
+
+// @relation(RF-SWT-FLOOR-054, scope=line, role=Test)
+test('bindings need a text-capable model with a positive context window; everything else is rejected', async t => {
+  const models = [
+    model('fixture', 'm'),
+    model('vision', 'v', { input: ['image'] }),
+    model('empty', 'w', { contextWindow: 0 }),
+  ];
+  const config = await configDir(t);
+  const { executable } = await fakePi(t, { version: '1.7.3', models, selected: model('fixture', 'm') });
+  useFakePi(t, executable);
+  const pi = await discoverHostPi(config);
+  const agent = modelBinding => ({ schemaVersion: 3, id: 'worker', name: 'Worker',
+    instructions: 'x', availableTools: [], model: modelBinding });
+  // Unknown model, image-only model and zero-window models are all refused.
+  assert.throws(() => pi.resolve([agent({ provider: 'ghost', model: 'x' })]),
+    /Model ghost\/x is not available in host Pi/);
+  assert.throws(() => pi.resolve([agent({ provider: 'vision', model: 'v' })]),
+    /Model vision\/v is not available in host Pi/);
+  assert.throws(() => pi.resolve([agent({ provider: 'empty', model: 'w' })]),
+    /Model empty\/w is not available in host Pi/);
+  // A text-capable binding with a positive window still resolves alongside.
+  const { models: frozen } = pi.resolve([agent({ provider: 'fixture', model: 'm' })]);
+  assert.deepEqual(frozen.map(m => m.id), ['default']);
+});

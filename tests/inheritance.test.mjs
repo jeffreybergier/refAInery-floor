@@ -28,6 +28,7 @@ async function setup(t) {
   await save('root'); await save('child');
   return { config, definitions, save };
 }
+// @relation(RF-SWT-FLOOR-066, scope=line, role=Test)
 test('single inheritance replaces strings/arrays and merges message members; freezes provenance', async t => {
   const { config, definitions, save } = await setup(t);
   await save('template', { schemaVersion: 3, id: 'template', extends: 'config:worker',
@@ -51,6 +52,7 @@ test('single inheritance replaces strings/arrays and merges message members; fre
   assert.notEqual(changed.agents[1].sources.at(-1).sha256, child.sources.at(-1).sha256);
 });
 
+// @relation(RF-SWT-FLOOR-066, scope=line, role=Test)
 test('SUPER composes resolved parent fields in place; permissions deduplicate but injections do not', async t => {
   const { config, definitions, save } = await setup(t);
   await save('base', { schemaVersion: 3, id: 'base', extends: 'builtin:agent',
@@ -95,6 +97,7 @@ test('SUPER requires a parent and standalone array elements; invalid inherited t
   }
 });
 
+// @relation(RF-SWT-FLOOR-066, RF-SWT-FLOOR-067, scope=line, role=Test)
 test('invalid inheritance, identities, messages and tool schemas fail before intake', async t => {
   const { config, definitions, save } = await setup(t);
   for (const patch of [
@@ -119,6 +122,7 @@ test('invalid inheritance, identities, messages and tool schemas fail before int
   await assert.rejects(loadAgentConfiguration(config), /missing or unreadable/);
 });
 
+// @relation(RF-SWT-FLOOR-059, RF-SWT-FLOOR-067, scope=line, role=Test)
 test('native startup rejects removed skill grants and tool names before launching Pi', async t => {
   const { config, definitions, save } = await setup(t);
   const env = { ...process.env, REFAINERY_CONFIG_DIR: config, REFAINERY_PI_BIN: '/invalid-fixture-pi' };

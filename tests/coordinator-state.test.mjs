@@ -15,6 +15,7 @@ async function directory(t) {
   return join(parent, 'state', 'refainery');
 }
 
+// @relation(RF-SWT-FLOOR-021, RF-SWT-FLOOR-040, scope=line, role=Test)
 test('acknowledged intake and cancelled queued work survive reopen with scoped idempotency', async t => {
   const root = await directory(t);
   let db = await CoordinatorState.open(root);
@@ -39,6 +40,7 @@ test('acknowledged intake and cancelled queued work survive reopen with scoped i
   } finally { db.close(); }
 });
 
+// @relation(RF-SWT-FLOOR-040, scope=line, role=Test)
 test('the owner claim is a PID file, not a database, and a lock left by a dead PID is reclaimed', async t => {
   const { DatabaseSync } = await import('node:sqlite');
   const root = await directory(t);

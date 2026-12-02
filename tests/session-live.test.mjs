@@ -51,6 +51,7 @@ async function stream(url) {
 
 const read = url => fetch(url).then(async res => { assert.equal(res.status, 200); return res.json(); });
 
+// @relation(RF-SWT-FLOOR-057, scope=line, role=Test)
 test('monitor only scans with a viewer and reconnects with a fresh baseline', async t => {
   const root = await mkdtemp(join(tmpdir(), 'refainery-live-idle-'));
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
@@ -110,6 +111,7 @@ test('monitor only scans with a viewer and reconnects with a fresh baseline', as
   assert.equal(returning.frames.length, 2);
 });
 
+// @relation(RF-SWT-FLOOR-037, scope=line, role=Test)
 test('one SSE feed sends index changes, scoped invalidations, and committed queue updates', async t => {
   const db = CoordinatorState.memory();
   t.after(() => db.close());

@@ -10,6 +10,7 @@ import { SessionReadState } from '../source/backend/session-read-state.ts';
 import { createAppServer } from '../source/server.ts';
 import { jsonl, message, piSessionsFixture } from './helpers/pi-sessions.mjs';
 
+// @relation(RF-SWT-FLOOR-065, scope=line, role=Test)
 test('receipts track revisions, survive reopen, and drop sessions that are gone', async t => {
   const root = await mkdtemp(join(tmpdir(), 'refainery-read-state-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -54,6 +55,7 @@ const markAll = origin => fetch(`${origin}/api/pi-sessions/read`, { method: 'POS
 const list = async origin => Object.fromEntries((await (await fetch(`${origin}/api/pi-sessions`)).json())
   .sessions.map(item => [item.sessionId, item]));
 
+// @relation(RF-SWT-FLOOR-035, RF-SWT-FLOOR-036, scope=line, role=Test)
 test('the session list reports unread state and marks receipts for the current transcript', async t => {
   const f = await sessionService(t);
   const { origin } = await serve(t, f);
@@ -94,6 +96,7 @@ test('the session list reports unread state and marks receipts for the current t
   assert.deepEqual([...(await reopened.all()).keys()], [initial.desktop.key]);
 });
 
+// @relation(RF-SWT-FLOOR-036, RF-SWT-FLOOR-065, scope=line, role=Test)
 test('receipts written before the merge are copied into the coordinator database once', async t => {
   const { DatabaseSync } = await import('node:sqlite');
   const root = await mkdtemp(join(tmpdir(), 'refainery-read-merge-'));

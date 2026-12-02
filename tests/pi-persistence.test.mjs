@@ -7,6 +7,7 @@ import { readPersistedMessage } from '../source/backend/pi-persistence.ts';
 
 const jsonl = (...records) => records.map(record => JSON.stringify(record) + '\n').join('');
 
+// @relation(RF-SWT-FLOOR-038, scope=line, role=Test)
 test('workflow settlement reads the last matching native message only from a complete, bound session file', async t => {
   const root = await mkdtemp(join(tmpdir(), 'refainery-native-result-'));
   t.after(() => rm(root, { recursive: true, force: true }));

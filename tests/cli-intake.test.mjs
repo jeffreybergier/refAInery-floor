@@ -17,6 +17,7 @@ function invoke(reply, args = []) {
   });
 }
 
+// @relation(RF-SWT-FLOOR-017, scope=line, role=Test)
 test('CLI is a credential-free client of common durable intake and returns a nullable run ID', () => {
   const accepted = { requestId: 'request-accepted', runId: null, status: 'queued' };
   const result = invoke(JSON.stringify(accepted));
@@ -25,6 +26,7 @@ test('CLI is a credential-free client of common durable intake and returns a nul
   assert.deepEqual(JSON.parse(result.stdout.trim().split('\n').at(-1)), accepted);
 });
 
+// @relation(RF-SWT-FLOOR-017, scope=line, role=Test)
 test('CLI never treats an empty, truncated or rejected acknowledgment as success', () => {
   for (const reply of ['', '{', '{}', 'rejected']) {
     const result = invoke(reply);
