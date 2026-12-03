@@ -7,6 +7,7 @@ import { readPersistedTurn } from "./pi-persistence.ts";
 import { PiRpc } from "./pi-rpc.ts";
 import { listenForWorker } from "./pi-worker-protocol.ts";
 import { hostResourceFlags, type HostPi } from "./host-models.ts";
+import { listProfileSkills, skillFlags } from "./pi-skills.ts";
 import { modelBinding } from "./models.ts";
 import { hasMessage, lifecycleTools, type LifecycleInput, type LifecyclePrompts } from "./lifecycle-tools.ts";
 import type { ExecutionSlot, Priority, ProviderScheduler } from "./scheduler.ts";
@@ -92,7 +93,9 @@ export class HostAdapter {
         // @relation(RF-SW-FLOOR-082, scope=range_end)
       });
       signal?.throwIfAborted();
-      rpc = new PiRpc(this.pi.executable, [...hostResourceFlags,
+      // An explicit skill grant closes the set; an undefined grant keeps the profile default.
+      const skills = agent.skills === undefined ? [] : skillFlags(agent.skills, await listProfileSkills());
+      rpc = new PiRpc(this.pi.executable, [...hostResourceFlags, ...skills,
         "--provider", model.provider, "--model", model.modelId, "--session-id", sessionId,
         "--name", `refAInery · ${agent.name} · ${this.workflow.state.requestId} · ${name}`,
         ...(agent.instructions.trim() ? ["--append-system-prompt", instructions] : []),

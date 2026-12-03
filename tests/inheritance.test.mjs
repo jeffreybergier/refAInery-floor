@@ -142,3 +142,24 @@ test('native startup rejects removed skill grants and tool names before launchin
     });
   }
 });
+
+test('skill grants are closed sets that inherit and compose with SUPER; omission keeps the profile default', async t => {
+  const { config, definitions, save } = await setup(t);
+  await save('base', { schemaVersion: 3, id: 'base', extends: 'builtin:agent', skills: ['browser-use'] });
+  await save('middle', { schemaVersion: 3, id: 'middle', extends: 'config:base',
+    skills: ['git-github', '{{ SUPER }}'] });
+  definitions.root = { schemaVersion: 3, id: 'root', name: 'Root', extends: 'config:middle',
+    availableTools: ['get_goal', 'update_goal'], allowedAgents: [], skills: ['git-github', '{{ SUPER }}'] };
+  await save('root');
+  const granted = (await loadAgentConfiguration(config)).agents[0];
+  assert.deepEqual(granted.skills, ['git-github', 'browser-use']); // resolved duplicates deduplicate
+  definitions.root = { ...definitions.root, skills: [] }; await save('root');
+  assert.deepEqual((await loadAgentConfiguration(config)).agents[0].skills, []);
+  delete definitions.root.skills; await save('root');
+  assert.deepEqual((await loadAgentConfiguration(config)).agents[0].skills, ['git-github', 'browser-use']);
+  // A parentless agent that omits skills keeps the profile default, and SUPER still requires extends.
+  const plain = (await loadAgentConfiguration(config)).agents[1];
+  assert.equal(plain.skills, undefined);
+  await save('root', { ...definitions.root, extends: undefined, skills: ['{{ SUPER }}'] });
+  await assert.rejects(loadAgentConfiguration(config), /Configuration error/);
+});

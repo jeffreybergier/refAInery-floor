@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
 
-export interface ProfileSkill { name: string; description: string }
+export interface ProfileSkill { name: string; description: string; directory: string }
 
 const maxSkills = 128;
 const maxDepth = 4;
@@ -26,7 +26,7 @@ async function discover(directory: string, found: ProfileSkill[], depth: number)
       const value: any = front ? parse(front[1]) : undefined;
       if (typeof value?.name === "string" && typeof value?.description === "string") {
         found.push({ name: value.name.trim().slice(0, 128),
-          description: value.description.replace(/\s+/g, " ").trim().slice(0, 500) });
+          description: value.description.replace(/\s+/g, " ").trim().slice(0, 500), directory });
       }
     } catch { /* Keep discovering the rest of the profile. */ }
     return;
@@ -36,10 +36,26 @@ async function discover(directory: string, found: ProfileSkill[], depth: number)
   }
 }
 
-/** Display-only listing of the profile skills refAInery's Pi subprocesses load. Pi stays the loader and source of truth. */
+/** Listing of the profile skills refAInery's Pi subprocesses discover. Pi stays the loader and source of truth. */
 export async function listProfileSkills(): Promise<ProfileSkill[]> {
   const found: ProfileSkill[] = [];
   for (const directory of profileSkillDirectories()) await discover(directory, found, maxDepth);
   const seen = new Set<string>();
   return found.filter(skill => !seen.has(skill.name) && seen.add(skill.name));
+}
+
+/**
+ * Spawn arguments closing an agent's skill set to its granted names.
+ * Undefined grants keep the Pi profile default; an empty list loads nothing.
+ */
+export function skillFlags(granted: string[] | undefined, available: ProfileSkill[]): string[] {
+  if (granted === undefined) return [];
+  const byName = new Map(available.map(skill => [skill.name, skill]));
+  const flags = ["--no-skills"];
+  for (const name of granted) {
+    const skill = byName.get(name);
+    if (!skill) throw new Error(`Unknown skill ${JSON.stringify(name)} is not available in the Pi profile`);
+    flags.push("--skill", skill.directory);
+  }
+  return flags;
 }

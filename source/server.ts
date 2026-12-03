@@ -287,12 +287,12 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
         const skills = await listProfileSkills().catch(() => []);
         sendJSON(200, {
           rootAgent: configuration.rootAgent, toolCatalogVersion: configuration.toolCatalogVersion,
-          agents: configuration.agents.map(({ id, name, model, availableTools, allowedAgents }) => ({
+          agents: configuration.agents.map(({ id, name, model, availableTools, allowedAgents, skills: granted }) => ({
             id, name, root: roots.has(id),
             model: typeof model === "string" ? model : model ? `${model.provider}/${model.model}` : null,
-            availableTools, allowedAgents,
+            availableTools, allowedAgents, skills: granted ?? null,
           })),
-          skills,
+          skills: skills.map(({ name, description }) => ({ name, description })),
         });
       } catch { sendJSON(503, { error: "Agent configuration is unavailable or invalid." }); }
       return;

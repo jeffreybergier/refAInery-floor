@@ -11,6 +11,7 @@
     "instructions": {"type": "string"},
     "model": {"anyOf": [{"type": "string", "pattern": "^\\S+$"}, {"type": "object", "additionalProperties": false, "required": ["provider", "model"], "properties": {"provider": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"}, "model": {"type": "string", "pattern": "^\\S+$"}}}]},
     "availableTools": {"type": "array", "uniqueItems": true, "items": {"anyOf": [{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}(?![\\s\\S])"}, {"$ref": "#/$defs/super"}]}},
+    "skills": {"type": "array", "uniqueItems": true, "items": {"anyOf": [{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}(?![\\s\\S])"}, {"$ref": "#/$defs/super"}]}},
     "allowedAgents": {"type": "array", "uniqueItems": true, "items": {"anyOf": [{"$ref": "#/$defs/id"}, {"$ref": "#/$defs/super"}]}},
     "prompts": {
       "type": "object", "additionalProperties": false,

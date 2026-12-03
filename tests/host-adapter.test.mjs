@@ -118,7 +118,7 @@ process.exit(0);
 }
 
 /** Fresh (isolated) coordinator + catalog + scheduler + adapter per scenario. */
-async function environment(t) {
+async function environment(t, agentFields = {}) {
   const config = await mkdtemp(join(tmpdir(), 'refainery-adapter-config-'));
   const workspace = await mkdtemp(join(tmpdir(), 'refainery-adapter-ws-'));
   t.after(() => rm(config, { recursive: true, force: true }));
@@ -129,6 +129,7 @@ async function environment(t) {
   await writeFile(join(config, 'agents', 'worker.yaml'), stringify({
     schemaVersion: 3, id: 'worker', name: 'Worker', extends: 'builtin:agent',
     instructions: 'Offline host-adapter fixture.', availableTools: ['get_goal', 'update_goal'],
+    ...agentFields,
   }));
   const configuration = await loadAgentConfiguration(config);
   const db = CoordinatorState.memory();
@@ -148,8 +149,8 @@ async function environment(t) {
   return { config, workspace, configuration, workflow, scheduler, initialSlot, models, binding };
 }
 
-async function runAdapter(t, mode) {
-  const env = await environment(t);
+async function runAdapter(t, mode, agentFields = {}) {
+  const env = await environment(t, agentFields);
   const { dir: fakeDir, executable } = await createFakePi(t, workerBody(mode));
   const pi = {
     executable, env: process.env, version: '1.7.0-fake',
@@ -201,6 +202,9 @@ test('the adapter starts Pi in the goal workspace with the selected model, sessi
     // Tool grants: exactly the agent's availableTools.
     assert.deepEqual(flagValues(args, '--tools'), ['get_goal,update_goal']);
     assert.equal(args.includes('--no-tools'), false);
+    // No skill grant: the Pi profile default skill set stays untouched.
+    assert.equal(args.includes('--no-skills'), false);
+    assert.equal(args.includes('--skill'), false);
     // The worker options file and instruction prompt live in the private temp dir.
     const tmp = dirname(evidence.workerFile);
     assert.equal(basename(tmp).startsWith('refainery-pi-'), true);
@@ -290,4 +294,29 @@ test('after the gate passes, worker traffic beyond the handshake is refused per 
   } finally {
     await conversation.close();
   }
+});
+
+test('an explicit skill grant closes the spawned Pi skill set with --no-skills and --skill paths', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'refainery-skill-grant-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'demo'), { recursive: true });
+  await writeFile(join(root, 'demo', 'SKILL.md'), '---\nname: demo\ndescription: Demo skill\n---\n');
+  const previous = process.env.REFAINERY_PI_SKILLS_DIR;
+  process.env.REFAINERY_PI_SKILLS_DIR = root;
+  t.after(() => { if (previous === undefined) delete process.env.REFAINERY_PI_SKILLS_DIR; else process.env.REFAINERY_PI_SKILLS_DIR = previous; });
+  const { adapter, fakeDir, binding, configuration } = await runAdapter(t, 'ok', { skills: ['demo'] });
+  const conversation = await adapter.create(configuration.agents[0], 'run-1', binding);
+  try {
+    const args = hostPiArgs((await readEvidence(fakeDir)).argv);
+    assert.equal(args.includes('--no-skills'), true);
+    assert.deepEqual(flagValues(args, '--skill'), [join(root, 'demo')]);
+  } finally { await conversation.close(); }
+});
+
+test('a skill grant naming an unavailable skill fails before Pi is spawned', async t => {
+  const previous = process.env.REFAINERY_PI_SKILLS_DIR;
+  process.env.REFAINERY_PI_SKILLS_DIR = join(tmpdir(), 'refainery-skill-grant-absent');
+  t.after(() => { if (previous === undefined) delete process.env.REFAINERY_PI_SKILLS_DIR; else process.env.REFAINERY_PI_SKILLS_DIR = previous; });
+  const { adapter, binding, configuration } = await runAdapter(t, 'ok', { skills: ['demo'] });
+  await assert.rejects(adapter.create(configuration.agents[0], 'run-1', binding), /Unknown skill "demo"/);
 });

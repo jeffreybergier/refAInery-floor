@@ -12,6 +12,8 @@ import type { ModelBinding } from "./models.ts";
 interface AgentFields {
   id: string; name: string; instructions: string; model?: string | ModelBinding;
   availableTools: string[]; allowedAgents: string[];
+  /** Undefined means the profile's discovered skills; an explicit list closes the set. */
+  skills?: string[];
 }
 export interface AgentDefinition extends AgentFields {
   schemaVersion: 3;
@@ -87,7 +89,7 @@ function inheritedResolver(root: string, validate: ReturnType<Ajv2020["compile"]
     }
     // Identity never inherits. Abstract parents may omit a display name.
     const base = value.extends ? await resolve(value.extends) : {
-      instructions: "", availableTools: [], allowedAgents: [],
+      instructions: "", availableTools: [], allowedAgents: [], skills: undefined as string[] | undefined,
       prompts: emptyPrompts(), sources: [],
     };
     const hasParent = !!value.extends;
@@ -103,6 +105,8 @@ function inheritedResolver(root: string, validate: ReturnType<Ajv2020["compile"]
       instructions: inheritText(value.instructions, base.instructions, hasParent),
       availableTools: inheritList(value.availableTools, base.availableTools, hasParent, true),
       allowedAgents: inheritList(value.allowedAgents, base.allowedAgents, hasParent, true),
+      skills: value.skills === undefined ? base.skills
+        : inheritList(value.skills, base.skills ?? [], hasParent, true),
       prompts, sources: [...base.sources, { reference, sha256: hash(text) }],
     };
     delete (result as any).extends;

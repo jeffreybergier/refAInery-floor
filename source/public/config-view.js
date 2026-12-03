@@ -24,7 +24,10 @@
     item.append(heading,
       labeled('Model', element('span', agent.model ?? 'Host default', agent.model ? '' : 'text-body-secondary fst-italic')),
       labeled('Allowed tools', badgeList(agent.availableTools, 'config-badge')),
-      labeled('Can delegate to', badgeList(agent.allowedAgents, 'badge session-kind')));
+      labeled('Can delegate to', badgeList(agent.allowedAgents, 'badge session-kind')),
+      labeled('Skills', agent.skills === null
+        ? element('span', 'Profile default (all discovered)', 'text-body-secondary fst-italic')
+        : badgeList(agent.skills, 'config-badge')));
     return item;
   }
 

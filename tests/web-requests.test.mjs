@@ -252,7 +252,7 @@ test('the settings view reports active agents, permissions and profile skills', 
   assert.equal(data.rootAgent, 'orchestrator');
   assert.deepEqual(data.agents.find(agent => agent.id === 'orchestrator'),
     { id: 'orchestrator', name: 'Orchestrator', root: true, model: null,
-      availableTools: ['get_goal', 'update_goal'], allowedAgents: [] });
+      availableTools: ['get_goal', 'update_goal'], allowedAgents: [], skills: null });
   assert.equal(data.agents.find(agent => agent.id === 'reader').root, false);
   assert.deepEqual(data.skills, [{ name: 'demo', description: 'First skill' }]);
   assert.equal((await fetch(origin + '/api/config', { method: 'HEAD' })).status, 200);
@@ -261,12 +261,14 @@ test('the settings view reports active agents, permissions and profile skills', 
 test('the settings view prefers the live dispatcher configuration and formats model bindings', async t => {
   const configuration = { schemaVersion: 3, rootAgent: 'orchestrator', agents: [
     { id: 'orchestrator', name: 'Orchestrator', availableTools: ['get_goal', 'update_goal'],
-      allowedAgents: ['reader'], model: { provider: 'acme', model: 'big' } },
+      allowedAgents: ['reader'], model: { provider: 'acme', model: 'big' }, skills: ['demo'] },
     { id: 'reader', name: 'Reader', availableTools: ['get_goal'], allowedAgents: [] },
   ], runtime: { schemaVersion: 1, promptTimeoutMs: 0 }, guidance: {}, toolCatalogVersion: 'test-tools' };
   const { origin } = await setup(t, { enabled: () => true, agents: () => configuration });
   const data = await fetch(origin + '/api/config').then(response => response.json());
   assert.equal(data.toolCatalogVersion, 'test-tools');
   assert.equal(data.agents.find(agent => agent.id === 'orchestrator').model, 'acme/big');
+  assert.deepEqual(data.agents.find(agent => agent.id === 'orchestrator').skills, ['demo']);
   assert.equal(data.agents.find(agent => agent.id === 'reader').model, null);
+  assert.equal(data.agents.find(agent => agent.id === 'reader').skills, null);
 });

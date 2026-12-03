@@ -9,6 +9,7 @@ import { loadAgentConfiguration, selectableRootCatalog, type AgentConfiguration 
 import { runAgentTree, type RunOptions } from "./agent-runner.ts";
 import { configRoot, stateRoot, workspaceRoot, controlDirectory } from "../environment.ts";
 import { discoverHostPi, type HostPi } from "./host-models.ts";
+import { listProfileSkills, skillFlags } from "./pi-skills.ts";
 import { SessionReadState } from "./session-read-state.ts";
 
 export const controlSocket = join(controlDirectory, "control.sock");
@@ -67,6 +68,11 @@ export class RequestDispatcher implements WebDispatch {
     const agents = await loadAgentConfiguration(configRoot);
     const pi = await discoverHostPi(configRoot);
     const { agents: definitions, models } = pi.resolve(agents.agents);
+    // Unknown skill grants fail startup, before the service can accept work.
+    if (definitions.some(agent => agent.skills !== undefined)) {
+      const available = await listProfileSkills();
+      for (const agent of definitions) skillFlags(agent.skills, available);
+    }
     // @relation(RF-SW-FLOOR-036, scope=line, role=Implementation)
     const db = await CoordinatorState.open(stateRoot, () => this.halt());
     try {
