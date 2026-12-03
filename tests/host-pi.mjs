@@ -12,6 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { stringify } from 'yaml';
 import { fixtureGuidance, writeGuidance } from './helpers/guidance.mjs';
 import { readPiCatalog } from '../source/backend/pi-catalog.ts';
+import { agentTools } from '../source/backend/agent-config.ts';
 import { controlRequest } from '../source/backend/web-dispatch.ts';
 import { PiRpc } from '../source/backend/pi-rpc.ts';
 
@@ -715,7 +716,14 @@ test('the catalog probe reads host Pi tools, schemas and profile skills without 
   const catalog = await readPiCatalog({ executable: pi, env: f.env, version: '1.7.0' }, f.workspace,
     { allowedAgents: ['child'], descriptions: fixtureGuidance.toolDescriptions });
   const byName = new Map(catalog.tools.map(tool => [tool.name, tool]));
-  for (const name of ['read', 'write', 'edit', 'bash']) assert(byName.has(name), `missing host builtin ${name}`);
+  // Every authorised grant must be a tool the installed Pi really loads, so the allowlist cannot
+  // drift ahead of the host. The two exceptions come from the service user's Pi profile
+  // extensions, which the isolated fixture profile deliberately does not carry.
+  const profileExtensionTools = new Set(['web_search', 'web_fetch']);
+  for (const name of agentTools) {
+    if (profileExtensionTools.has(name)) assert.equal(byName.has(name), false, `${name} is not a fixture-profile tool`);
+    else assert(byName.has(name), `agent grant ${name} is not loadable by host Pi`);
+  }
   assert.deepEqual(Object.keys(byName.get('read').parameters.properties).sort(), ['limit', 'offset', 'path']);
   for (const name of ['get_goal', 'agent_type_list', 'update_goal', 'spawn_agent']) {
     assert.equal(byName.get(name)?.workflow, true, `${name} must report as a refAInery workflow tool`);
