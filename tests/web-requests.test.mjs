@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { stringify } from 'yaml';
 import { once } from 'node:events';
 import { request } from 'node:http';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAppServer } from '../source/server.ts';
@@ -233,4 +233,40 @@ test('submission adapter conflicts remain explicit', async t => {
   const response = await busy.post({ prompt: 'No duplicate' });
   assert.equal(response.status, 409);
   assert.equal((await response.json()).error, 'Already running');
+});
+
+// The read-only settings view backs the header's configuration dialog.
+test('the settings view reports active agents, permissions and profile skills', async t => {
+  const { config, origin } = await setup(t);
+  const skills = join(config, 'skills');
+  await mkdir(join(skills, 'demo'), { recursive: true });
+  await mkdir(join(skills, 'broken'), { recursive: true });
+  await writeFile(join(skills, 'demo', 'SKILL.md'), '---\nname: demo\ndescription: First   skill\n---\nBody\n');
+  await writeFile(join(skills, 'broken', 'SKILL.md'), '# no frontmatter\n');
+  const previous = process.env.REFAINERY_PI_SKILLS_DIR;
+  process.env.REFAINERY_PI_SKILLS_DIR = skills;
+  t.after(() => { if (previous === undefined) delete process.env.REFAINERY_PI_SKILLS_DIR; else process.env.REFAINERY_PI_SKILLS_DIR = previous; });
+  const response = await fetch(origin + '/api/config');
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.rootAgent, 'orchestrator');
+  assert.deepEqual(data.agents.find(agent => agent.id === 'orchestrator'),
+    { id: 'orchestrator', name: 'Orchestrator', root: true, model: null,
+      availableTools: ['get_goal', 'update_goal'], allowedAgents: [] });
+  assert.equal(data.agents.find(agent => agent.id === 'reader').root, false);
+  assert.deepEqual(data.skills, [{ name: 'demo', description: 'First skill' }]);
+  assert.equal((await fetch(origin + '/api/config', { method: 'HEAD' })).status, 200);
+});
+
+test('the settings view prefers the live dispatcher configuration and formats model bindings', async t => {
+  const configuration = { schemaVersion: 3, rootAgent: 'orchestrator', agents: [
+    { id: 'orchestrator', name: 'Orchestrator', availableTools: ['get_goal', 'update_goal'],
+      allowedAgents: ['reader'], model: { provider: 'acme', model: 'big' } },
+    { id: 'reader', name: 'Reader', availableTools: ['get_goal'], allowedAgents: [] },
+  ], runtime: { schemaVersion: 1, promptTimeoutMs: 0 }, guidance: {}, toolCatalogVersion: 'test-tools' };
+  const { origin } = await setup(t, { enabled: () => true, agents: () => configuration });
+  const data = await fetch(origin + '/api/config').then(response => response.json());
+  assert.equal(data.toolCatalogVersion, 'test-tools');
+  assert.equal(data.agents.find(agent => agent.id === 'orchestrator').model, 'acme/big');
+  assert.equal(data.agents.find(agent => agent.id === 'reader').model, null);
 });

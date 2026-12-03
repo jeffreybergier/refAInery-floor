@@ -1,5 +1,8 @@
 #goal-dialog { width: min(36rem, calc(100% - 2rem)); }
 #goal-dialog::backdrop { background: #0009; }
+#config-dialog { width: min(42rem, calc(100% - 2rem)); max-height: min(80vh, 46rem); overflow-y: auto; }
+#config-dialog::backdrop { background: #0009; }
+.config-badge { color: #17110d; background: var(--furnace); }
 /* @relation(RF-SW-FLOOR-078, scope=range_start, role=Implementation) */
 .session-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.25rem; background: #171819; }
 .session-toolbar input[type="search"] { flex: 1 1 18rem; width: auto; min-width: 0; }

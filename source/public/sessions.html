@@ -12,6 +12,7 @@
     <script src="/assets/session-ui.js" defer></script>
     <script src="/assets/sessions.js" defer></script>
     <script src="/assets/submit-goal.js" defer></script>
+    <script src="/assets/config-view.js" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to Content</a>
@@ -20,7 +21,10 @@
         <a class="navbar-brand d-flex align-items-center gap-3" href="/" aria-label="refAInery Home">
           <span class="brand-mark" aria-hidden="true">r/</span><span class="wordmark">ref<span>AI</span>nery</span>
         </a>
-        <button id="open-goal" class="btn btn-submit" type="button">Submit Goal</button>
+        <div class="d-flex align-items-center gap-2">
+          <button id="open-config" class="btn btn-outline-secondary" type="button" aria-label="Active configuration">&#9881; Settings</button>
+          <button id="open-goal" class="btn btn-submit" type="button">Submit Goal</button>
+        </div>
       </div>
     </header>
     <main id="main" class="container-xl py-4">
@@ -69,6 +73,14 @@
           <button id="close-goal" class="btn btn-outline-secondary" type="button">Close</button>
         </div>
       </form>
+    </dialog>
+    <dialog id="config-dialog" class="bg-body text-body border rounded p-4" aria-labelledby="config-title">
+      <h2 id="config-title" class="h4">Active Configuration</h2>
+      <p id="config-status" class="text-body-secondary small" role="status"></p>
+      <div id="config-body"></div>
+      <div class="d-flex gap-2 mt-3">
+        <button id="close-config" class="btn btn-outline-secondary" type="button">Close</button>
+      </div>
     </dialog>
     <noscript><p class="container-xl">Enable JavaScript to submit goals and browse Pi sessions.</p></noscript>
   </body>

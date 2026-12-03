@@ -6,6 +6,7 @@ import { requireText } from "./backend/storage.ts";
 import { SubmissionError, type WebDispatch } from "./backend/web-dispatch.ts";
 import type { QueueItem } from "./backend/coordinator-state.ts";
 import { loadAgentConfiguration, selectableRootCatalog } from "./backend/agent-config.ts";
+import { listProfileSkills } from "./backend/pi-skills.ts";
 import { configRoot } from "./environment.ts";
 import { AssetResponses, sendBytes } from "./assets.ts";
 import { priorities, type Priority } from "./backend/scheduler.ts";
@@ -18,6 +19,7 @@ import { SessionFollowups } from "./backend/session-followup.ts";
 const assets = new Map([
   ["/", ["./public/sessions.html", "text/html; charset=utf-8"]],
   ["/assets/submit-goal.js", ["./public/submit-goal.js", "text/javascript; charset=utf-8"]],
+  ["/assets/config-view.js", ["./public/config-view.js", "text/javascript; charset=utf-8"]],
   ["/assets/session-ui.js", ["./public/session-ui.js", "text/javascript; charset=utf-8"]],
   ["/assets/sessions.js", ["./public/sessions.js", "text/javascript; charset=utf-8"]],
   ["/assets/session-detail.js", ["./public/session-detail.js", "text/javascript; charset=utf-8"]],
@@ -275,6 +277,24 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
       // @relation(RF-SW-FLOOR-005, scope=line, role=Implementation)
       try { sendJSON(200, dispatch?.catalog?.() ?? selectableRootCatalog(await loadAgentConfiguration(configurationRoot))); }
       catch { sendJSON(503, { error: "Agent configuration is unavailable or invalid. Submission is unavailable." }); }
+      return;
+    }
+    if (pathname === "/api/config") {
+      // Read-only settings view: resolved agents and profile skills, never instructions, prompts or credentials.
+      try {
+        const configuration = dispatch?.agents?.() ?? await loadAgentConfiguration(configurationRoot);
+        const roots = new Set(selectableRootCatalog(configuration).agents.map(agent => agent.id));
+        const skills = await listProfileSkills().catch(() => []);
+        sendJSON(200, {
+          rootAgent: configuration.rootAgent, toolCatalogVersion: configuration.toolCatalogVersion,
+          agents: configuration.agents.map(({ id, name, model, availableTools, allowedAgents }) => ({
+            id, name, root: roots.has(id),
+            model: typeof model === "string" ? model : model ? `${model.provider}/${model.model}` : null,
+            availableTools, allowedAgents,
+          })),
+          skills,
+        });
+      } catch { sendJSON(503, { error: "Agent configuration is unavailable or invalid." }); }
       return;
     }
     // @relation(RF-SW-FLOOR-079, scope=range_start, role=Implementation)

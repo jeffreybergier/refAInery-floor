@@ -26,6 +26,8 @@ test("the home page contains the Pi session list and goal intake", async () => {
   assert.match(page, /ref<span>AI<\/span>nery/);
   assert.match(page, /<label for="goal-prompt"/);
   assert.match(page, /id="open-goal"[^>]+>Submit Goal/);
+  assert.match(page, /id="open-config"[^>]+>.*Settings/);
+  assert.match(page, /id="config-dialog"/);
   assert.match(page, /id="sessions"/);
   assert.doesNotMatch(page, /id="session-entries"|id="request-list"|href="\/goals"|href="\/jobs\//);
   assert.match(page, /Skip to Content/);
