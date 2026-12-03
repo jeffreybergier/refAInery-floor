@@ -8,8 +8,16 @@
   profile, temporary coordinator state and a loopback model fixture. Never
   authorize live or paid execution to validate changes.
 - Do not restart a live service without an explicit request.
-- Agent definitions, lifecycle prompts, and shared `guidance.json` live in
-  the tracked `../config` checkout and are deployed to the XDG config directory.
+- Agent definitions, lifecycle prompts, `host.json`, and shared `guidance.json`
+  live in the XDG config directory (`~/.config/refainery` on the production
+  host) and are version-controlled by the user's chezmoi repo
+  (`~/.local/share/chezmoi`, source `dot_config/private_refainery/`). Edit
+  them with `chezmoi edit --apply` (or `chezmoi add` after editing live) so
+  the drift columns stay honest; this config is applied only on the
+  `amd-workstation` profile, never on the laptop. Pi history is the transcript
+  source; a private SQLite database owns the queue and workflow receipts. The
+  separate session index is disposable. Do not rewrite Pi history or modify
+  the offline `../storage` archive.
   Pi history is the transcript source; a private SQLite database owns the queue
   and workflow receipts. The separate session index is disposable. Do not
   rewrite Pi history or modify the offline `../storage` archive.
