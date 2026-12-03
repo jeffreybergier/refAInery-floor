@@ -14,6 +14,11 @@ result are durable. See [agent trees](../../docs/agent-trees.md).
 Configured lifecycle injections use the same workflow handlers without granting
 the corresponding tool to the model.
 
+`pi-catalog-probe.ts` is loaded only by the read-only catalog probe behind the
+settings view. It registers the workflow tools against a host that rejects every
+call, then reports the tools, parameter schemas and skills Pi loaded and stops.
+It never prompts a model, and Pi's absolute resource paths stay in that process.
+
 `host-pi.ts` records lifecycle injections and the
 visible `refainery-tool-loop-check` reminder in Pi's native session. The reminder
 is configured by `guidance.toolOnlyLoopPrompt` and can intervene after 20

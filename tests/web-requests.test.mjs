@@ -3,12 +3,14 @@ import { test } from 'node:test';
 import { stringify } from 'yaml';
 import { once } from 'node:events';
 import { request } from 'node:http';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAppServer } from '../source/server.ts';
 import { SubmissionError } from '../source/backend/web-dispatch.ts';
 import { webConfig } from './helpers/web-config.mjs';
+import { createFakePi } from './fake-pi.mjs';
+import { fixtureGuidance } from './helpers/guidance.mjs';
 import { loadAgentConfiguration } from '../source/backend/agent-config.ts';
 
 async function setup(t, dispatch) {
@@ -254,8 +256,63 @@ test('the settings view reports active agents, permissions and profile skills', 
     { id: 'orchestrator', name: 'Orchestrator', root: true, model: null,
       availableTools: ['get_goal', 'update_goal'], allowedAgents: [], skills: null });
   assert.equal(data.agents.find(agent => agent.id === 'reader').root, false);
-  assert.deepEqual(data.skills, [{ name: 'demo', description: 'First skill' }]);
+  // Without a host Pi there is no catalog probe: the profile scan is the only skill source.
+  assert.equal(data.tools, null);
+  assert.equal(data.pi.catalog, null);
+  assert.deepEqual(data.skills, [{ name: 'demo', description: 'First skill', invocation: '/skill:demo',
+    source: 'profile', scope: 'unknown', origin: 'unknown', grantedBy: [] }]);
   assert.equal((await fetch(origin + '/api/config', { method: 'HEAD' })).status, 200);
+});
+
+// The settings view reports the live tool catalog and skill list the installed Pi itself loads.
+test('the settings view lists the probed host Pi tools with schemas and the skills Pi reports', async t => {
+  const protocol = new URL('../source/backend/pi-worker-protocol.ts', import.meta.url).href;
+  const { dir, executable } = await createFakePi(t, String.raw`
+    import { readFile, writeFile } from 'node:fs/promises';
+    import { workerRequest } from '${protocol}';
+    const options = JSON.parse(await readFile(process.env.REFAINERY_PROBE_FILE, 'utf8'));
+    await writeFile(new URL('options.json', import.meta.url), JSON.stringify(options));
+    await workerRequest(options.socket, {
+      type: 'catalog',
+      tools: [
+        { name: 'spawn_agent', description: 'Delegate an assignment.', parameters: { type: 'object', required: ['kind'],
+            properties: { kind: { type: 'string' } } },
+          sourceInfo: { path: 'refainery:workflow', source: 'cli', scope: 'temporary', origin: 'top-level' } },
+        { name: 'read', description: 'Read a file.', parameters: { type: 'object',
+            properties: { path: { type: 'string', description: 'File to read' } } },
+          promptGuidelines: ['Use read instead of cat.'],
+          sourceInfo: { path: '/home/pi/builtin/read.js', source: 'builtin', scope: 'temporary', origin: 'top-level' } },
+      ],
+      commands: [
+        { name: 'skill:pim', description: 'iCloud PIM lookups.', source: 'skill',
+          sourceInfo: { path: '/home/pi/skills/pim/SKILL.md', source: 'auto', scope: 'user', origin: 'top-level' } },
+        { name: 'fix-tests', description: 'Not a skill', source: 'prompt', sourceInfo: {} },
+      ],
+    });
+    const state = await command();
+    send({ type: 'response', id: state.id, command: 'get_state', success: true, data: { sessionId: 'probe-session' } });
+  `);
+  const { config, origin } = await setup(t, { pi: () => ({ executable, env: process.env, version: '1.7.0' }) });
+  await writeFile(join(config, 'agents/orchestrator.yaml'), stringify({
+    schemaVersion: 3, id: 'orchestrator', name: 'Orchestrator', extends: 'builtin:agent',
+    availableTools: ['get_goal', 'update_goal', 'spawn_agent', 'read'], allowedAgents: ['reader'], skills: ['pim'],
+  }));
+  const data = await fetch(origin + '/api/config').then(response => response.json());
+  assert.equal(data.pi.version, '1.7.0');
+  assert.equal(typeof data.pi.catalog.probedAt, 'number');
+  // The probe registers the workflow tools with the configured delegation targets and descriptions.
+  const options = JSON.parse(await readFile(join(dir, 'options.json'), 'utf8'));
+  assert.deepEqual(options.allowedAgents, ['reader']);
+  assert.equal(options.descriptions.spawn_agent, fixtureGuidance.toolDescriptions.spawn_agent);
+  // Workflow tools lead, and only bounded, path-free fields reach the browser.
+  assert.deepEqual(data.tools.map(tool => tool.name), ['spawn_agent', 'read']);
+  assert.deepEqual(data.tools[0], { name: 'spawn_agent', description: 'Delegate an assignment.',
+    parameters: { type: 'object', required: ['kind'], properties: { kind: { type: 'string' } } }, guidelines: [],
+    source: 'cli', scope: 'temporary', origin: 'top-level', workflow: true, grantedBy: ['orchestrator'] });
+  assert.deepEqual(data.tools[1].guidelines, ['Use read instead of cat.']);
+  assert.deepEqual(data.skills, [{ name: 'pim', description: 'iCloud PIM lookups.', invocation: '/skill:pim',
+    source: 'auto', scope: 'user', origin: 'top-level', grantedBy: ['orchestrator'] }]);
+  assert.equal(JSON.stringify(data).includes('/home/pi'), false);
 });
 
 test('the settings view prefers the live dispatcher configuration and formats model bindings', async t => {

@@ -9,6 +9,18 @@ interface Tool<T extends TSchema> {
 }
 export interface ToolRegistry { registerTool<T extends TSchema>(tool: Tool<T>): void }
 
+/** Read-only resource metadata as Pi reports it. Absolute paths stay inside the extension process. */
+export interface ResourceSource {
+  path: string; source: string; scope: string; origin: string; baseDir?: string;
+}
+export interface ToolReport {
+  name: string; description: string; parameters: unknown;
+  promptGuidelines?: string[]; exposure?: string; sourceInfo: ResourceSource;
+}
+export interface CommandReport {
+  name: string; description?: string; source: string; sourceInfo: ResourceSource;
+}
+
 interface Block { type: string; text?: string; name?: string }
 export interface PiMessage { role: string; content: Block[]; provider?: string; stopReason?: string }
 interface Context {
@@ -26,6 +38,8 @@ interface Events {
 export interface PiExtension extends ToolRegistry {
   appendEntry(customType: string, data?: unknown): void;
   getActiveTools(): string[];
+  getAllTools(): ToolReport[];
+  getCommands(): CommandReport[];
   setActiveTools(tools: string[]): void;
   on<K extends keyof Events>(name: K, hook: (event: Events[K], context: Context) => unknown): void;
   sendMessage(message: { customType: string; content: string; display: boolean; details?: unknown }, options: { deliverAs: "steer" }): void;

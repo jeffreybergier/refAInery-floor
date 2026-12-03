@@ -7,6 +7,7 @@ import { SubmissionError, type WebDispatch } from "./backend/web-dispatch.ts";
 import type { QueueItem } from "./backend/coordinator-state.ts";
 import { loadAgentConfiguration, selectableRootCatalog } from "./backend/agent-config.ts";
 import { listProfileSkills } from "./backend/pi-skills.ts";
+import { PiCatalogCache, readPiCatalog } from "./backend/pi-catalog.ts";
 import { configRoot } from "./environment.ts";
 import { AssetResponses, sendBytes } from "./assets.ts";
 import { priorities, type Priority } from "./backend/scheduler.ts";
@@ -77,6 +78,16 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
       return item && JSON.stringify([item.status, item.cancelRequested]);
     },
   }) : undefined;
+  // The settings view shows what the installed Pi really loads, so it asks Pi once a minute.
+  const catalogs = new PiCatalogCache(async () => {
+    const pi = dispatch?.pi?.();
+    if (!pi) throw new Error("Host Pi is unavailable.");
+    const configuration = dispatch?.agents?.() ?? await loadAgentConfiguration(configurationRoot);
+    return readPiCatalog(pi, configurationRoot, {
+      allowedAgents: [...new Set(configuration.agents.flatMap(agent => agent.allowedAgents))],
+      descriptions: configuration.guidance?.toolDescriptions ?? {},
+    });
+  });
   const machine = hostname().toLowerCase();
   const hostnames = new Set(["localhost", machine, `${machine.split(".")[0]}.local`,
     ...(process.env.REFAINERY_NETWORK_HOSTNAMES ?? "").toLowerCase().split(",").map(name => name.trim()).filter(Boolean)]);
@@ -284,15 +295,26 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
       try {
         const configuration = dispatch?.agents?.() ?? await loadAgentConfiguration(configurationRoot);
         const roots = new Set(selectableRootCatalog(configuration).agents.map(agent => agent.id));
-        const skills = await listProfileSkills().catch(() => []);
+        // A HEAD probe answers headers only, so it never costs a Pi process.
+        const host = request.method === "HEAD" ? undefined : dispatch?.pi?.();
+        const catalog = host ? await catalogs.read(new URL(request.url ?? "/", "http://localhost").searchParams.has("refresh")) : undefined;
+        // Without a live catalog, the profile skill scan is the only source of truth left.
+        const skills = catalog?.skills.length ? catalog.skills : (await listProfileSkills().catch(() => []))
+          .map(skill => ({ name: skill.name, description: skill.description, invocation: `/skill:${skill.name}`,
+            source: "profile", scope: "unknown", origin: "unknown" }));
         sendJSON(200, {
           rootAgent: configuration.rootAgent, toolCatalogVersion: configuration.toolCatalogVersion,
+          pi: { version: host?.version ?? null,
+            catalog: catalog ? { probedAt: catalog.probedAt, piVersion: catalog.piVersion } : null },
           agents: configuration.agents.map(({ id, name, model, availableTools, allowedAgents, skills: granted }) => ({
             id, name, root: roots.has(id),
             model: typeof model === "string" ? model : model ? `${model.provider}/${model.model}` : null,
             availableTools, allowedAgents, skills: granted ?? null,
           })),
-          skills: skills.map(({ name, description }) => ({ name, description })),
+          tools: catalog ? catalog.tools.map(tool => ({ ...tool,
+            grantedBy: configuration.agents.filter(agent => agent.availableTools.includes(tool.name)).map(agent => agent.id) })) : null,
+          skills: skills.map(skill => ({ ...skill,
+            grantedBy: configuration.agents.filter(agent => agent.skills?.includes(skill.name)).map(agent => agent.id) })),
         });
       } catch { sendJSON(503, { error: "Agent configuration is unavailable or invalid." }); }
       return;

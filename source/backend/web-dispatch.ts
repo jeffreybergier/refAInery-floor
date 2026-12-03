@@ -27,6 +27,8 @@ export interface WebDispatch {
   catalog?(): ReturnType<typeof selectableRootCatalog> | undefined;
   /** Active resolved agent configuration for the settings view. */
   agents?(): AgentConfiguration | undefined;
+  /** Installed host Pi, used to probe the live tool and skill catalog for the settings view. */
+  pi?(): HostPi | undefined;
   /** Durable read receipts, stored beside the queue instead of in a database per feature. */
   sessionReads?(): SessionReadState | undefined;
   followupPi?(): HostPi | undefined;
@@ -51,6 +53,7 @@ export class RequestDispatcher implements WebDispatch {
   busy() { return this.active.size > 0; }
   catalog() { return this.runtime && selectableRootCatalog(this.runtime.agents); }
   agents() { return this.runtime?.agents; }
+  pi() { return this.runtime?.pi; }
   activeRequests() { return this.runtime?.db.active() ?? []; }
   onQueueChange(listener: () => void) { return this.runtime?.db.onChange(listener); }
   requestStatus(id: string) { return typeof id === "string" ? this.runtime?.db.get(id) : undefined; }

@@ -1,8 +1,16 @@
 #goal-dialog { width: min(36rem, calc(100% - 2rem)); }
 #goal-dialog::backdrop { background: #0009; }
-#config-dialog { width: min(42rem, calc(100% - 2rem)); max-height: min(80vh, 46rem); overflow-y: auto; }
+#config-dialog { width: min(46rem, calc(100% - 2rem)); max-height: min(80vh, 46rem); overflow-y: auto; }
 #config-dialog::backdrop { background: #0009; }
 .config-badge { color: #17110d; background: var(--furnace); }
+/* The tool catalog is read-only reference material: every entry stays collapsed by default. */
+.config-tool > summary { cursor: pointer; }
+.config-schema {
+  max-height: 18rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+  background: var(--bs-tertiary-bg); border: 1px solid var(--bs-border-color); border-radius: .4rem; padding: .5rem .65rem;
+}
+.config-schema-table { --bs-table-bg: transparent; }
+.config-schema-table th, .config-schema-table td { vertical-align: top; }
 /* @relation(RF-SW-FLOOR-078, scope=range_start, role=Implementation) */
 .session-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.25rem; background: #171819; }
 .session-toolbar input[type="search"] { flex: 1 1 18rem; width: auto; min-width: 0; }

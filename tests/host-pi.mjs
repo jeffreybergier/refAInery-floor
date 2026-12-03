@@ -10,7 +10,8 @@ import { homedir, tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { stringify } from 'yaml';
-import { writeGuidance } from './helpers/guidance.mjs';
+import { fixtureGuidance, writeGuidance } from './helpers/guidance.mjs';
+import { readPiCatalog } from '../source/backend/pi-catalog.ts';
 import { controlRequest } from '../source/backend/web-dispatch.ts';
 import { PiRpc } from '../source/backend/pi-rpc.ts';
 
@@ -704,5 +705,28 @@ test('shared intake scopes retry keys and sends HTTP 409 for changed payloads', 
   const rows = withState(f, db => db.prepare('SELECT source, id FROM requests WHERE source_key = ? ORDER BY source').all(payload.sourceRequestId));
   assert.deepEqual(rows.map(row => [row.source, row.id]), [['cli', cli.requestId], ['web', first.requestId]]);
   assert.equal(f.calls.length, 2);
+  assert.deepEqual(f.fixtureErrors, []);
+});
+
+// The settings view asks the installed Pi which tools and skills it loads; that must cost no inference.
+test('the catalog probe reads host Pi tools, schemas and profile skills without a model call',
+  { timeout: 60_000 }, async t => {
+  const f = await fixture(t, async () => ({ text: 'The catalog probe must never reach the model.' }));
+  const catalog = await readPiCatalog({ executable: pi, env: f.env, version: '1.7.0' }, f.workspace,
+    { allowedAgents: ['child'], descriptions: fixtureGuidance.toolDescriptions });
+  const byName = new Map(catalog.tools.map(tool => [tool.name, tool]));
+  for (const name of ['read', 'write', 'edit', 'bash']) assert(byName.has(name), `missing host builtin ${name}`);
+  assert.deepEqual(Object.keys(byName.get('read').parameters.properties).sort(), ['limit', 'offset', 'path']);
+  for (const name of ['get_goal', 'agent_type_list', 'update_goal', 'spawn_agent']) {
+    assert.equal(byName.get(name)?.workflow, true, `${name} must report as a refAInery workflow tool`);
+    assert.equal(byName.get(name).description, fixtureGuidance.toolDescriptions[name]);
+  }
+  assert.match(JSON.stringify(byName.get('spawn_agent').parameters), /"child"/);
+  const skill = catalog.skills.find(entry => entry.name === 'profile-fixture');
+  assert.equal(skill.description, 'A skill from the user Pi profile.');
+  assert.equal(skill.invocation, '/skill:profile-fixture');
+  assert.equal(skill.scope, 'user');
+  assert.equal(catalog.piVersion, '1.7.0');
+  assert.equal(f.calls.length, 0, 'the catalog probe sends no provider request');
   assert.deepEqual(f.fixtureErrors, []);
 });
