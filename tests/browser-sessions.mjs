@@ -16,6 +16,8 @@ try {
   const f = await piSessionsFixture(root);
   const [mixed, ...events] = transcriptEntries();
   Object.assign(mixed.message, { usage: sampleUsage, durationMs: 2750 });
+  mixed.message.content[1].text += '\n\nExtra preview paragraph.'.repeat(12) + '\n\n[End of reply](https://example.org/end)';
+  events[0].message.content[0].text += '\nMore tool output.'.repeat(30);
   const thinking = entry('message', 'thinking-only', 'saved', { message: { role: 'assistant', provider: 'fixture', model: 'thinker',
     content: [{ type: 'thinking', thinking: 'Only thinking' }], usage: { input: 77, output: 10 } } });
   await appendFile(f.managed, jsonl(mixed, ...events, thinking, ...Array.from({ length: 50 }, (_, i) =>
@@ -127,6 +129,23 @@ try {
     node.classList.contains('transcript-scope-messages') ? Array.from(node.children, card => card.dataset.kind) : node.dataset.kind));
   const usageCards = timeline.locator('[data-kind="usage"]');
   await timeline.locator('strong', { hasText: 'Formatted reply' }).waitFor();
+  const longReply = mixedGroup.locator('[data-kind="answer"]');
+  const preview = longReply.locator('.transcript-preview');
+  const expand = longReply.getByRole('button', { name: 'Show more', exact: true });
+  const collapse = longReply.getByRole('button', { name: 'Show less', exact: true });
+  await expand.waitFor();
+  assert.equal(await expand.getAttribute('aria-controls'), await preview.getAttribute('id'));
+  assert.equal(await expand.getAttribute('aria-expanded'), 'false');
+  const compactHeight = (await preview.boundingBox()).height;
+  assert.equal(compactHeight, await page.evaluate(() => 10 * parseFloat(getComputedStyle(document.documentElement).fontSize)));
+  assert.equal(await timeline.locator('article').filter({ hasText: 'Latest reply' }).getByRole('button').count(), 0);
+  await expand.press('Space');
+  assert.equal(await collapse.getAttribute('aria-expanded'), 'true');
+  assert.ok((await preview.boundingBox()).height > compactHeight);
+  await collapse.click();
+  assert.equal((await preview.boundingBox()).height, compactHeight);
+  await longReply.getByRole('link', { name: 'End of reply' }).focus();
+  assert.equal(await collapse.getAttribute('aria-expanded'), 'true');
   assert.equal(await alwaysUsage.isChecked(), false);
   assert.equal(await usageCards.count(), 1);
   assert.deepEqual(await kinds(mixedGroup), [['answer'], 'usage']);
@@ -151,6 +170,7 @@ try {
   await liveTail.getByText('Saved live reply', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'New messages' }).waitFor();
   assert.equal(await existingCard.evaluate(node => node.isConnected), true);
+  assert.equal(await collapse.getAttribute('aria-expanded'), 'true');
   assert.equal(await mixedGroup.getByText('Reasoning (in output)').isVisible(), true);
   await more.click();
   await timeline.getByText('Page reply 49', { exact: true }).waitFor();
@@ -177,6 +197,10 @@ try {
   await page.getByRole('status').getByText('2 entries shown').waitFor();
   await tier.selectOption('3');
   await timeline.getByText(/Keep me verbatim/).waitFor();
+  const toolOutput = timeline.locator('[data-kind="result"]').filter({ hasText: 'Successful tool output' });
+  await toolOutput.getByRole('button', { name: 'Show more', exact: true }).click();
+  assert.ok((await toolOutput.locator('pre').boundingBox()).height > 2 * compactHeight);
+  assert.equal(await toolOutput.locator('pre').evaluate(node => node.scrollHeight <= node.clientHeight), true);
   assert.equal(await timeline.locator('[data-kind="thinking"]').count(), 0);
   assert.equal(await usageCards.count(), 1);
   await tier.selectOption('4');

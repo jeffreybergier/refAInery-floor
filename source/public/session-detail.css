@@ -113,7 +113,18 @@
   color: var(--ink); font-size: .65rem; text-transform: uppercase; letter-spacing: .05em;
 }
 .transcript-source { margin-left: auto; font-variant-numeric: tabular-nums; }
-.transcript-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: .38rem; margin-top: .39rem; }
+.transcript-preview { position: relative; max-height: 10rem; margin-top: .39rem; overflow: clip; }
+.transcript-preview-expanded { max-height: none; overflow: visible; }
+.transcript-preview-clipped::after {
+  content: ''; position: absolute; inset: auto 0 0; height: 1.3rem;
+  background: linear-gradient(transparent, var(--paper)); pointer-events: none;
+}
+.transcript-preview-toggle {
+  margin-top: .22rem; padding: .08rem .2rem; border: 0; background: transparent;
+  color: var(--ink); font-size: .76rem; text-decoration: underline; scroll-margin-top: 7rem;
+}
+.transcript-preview-toggle:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.transcript-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: .38rem; }
 /* @relation(RF-SW-FLOOR-078, scope=line, role=Implementation) */
 .transcript-prose { font-size: .88rem; line-height: 1.48; min-width: 0; overflow-x: auto; }
 .transcript-prose :is(p, pre, ul, ol, blockquote, table) { margin: 0 0 .48rem; }
@@ -129,7 +140,7 @@
   padding: .42rem .55rem; color: #e1d9d1; background: #111214; border: 1px solid #ffffff1c; border-radius: .25rem;
   font-size: .76rem; line-height: 1.42;
 }
-.transcript-plain { margin: 0; max-height: 23rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.transcript-plain { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .transcript-prose pre code { color: inherit; }
 .transcript-prose table { border-collapse: collapse; font-size: .83em; }
 .transcript-prose :is(th, td) { border: 1px solid #494546; padding: .18rem .4rem; }
@@ -148,7 +159,7 @@
   .transcript-controls { position: static; }
   .transcript-overrides { margin-left: 0; }
   .transcript-timeline { --rail: .21rem; --dot-left: -.64rem; --dot-size: .37rem; padding-left: .85rem; }
-  .transcript-card, .transcript-usage, .transcript-scope { scroll-margin-top: .5rem; }
+  .transcript-card, .transcript-usage, .transcript-scope, .transcript-preview-toggle { scroll-margin-top: .5rem; }
   .transcript-scope { --scope-indent: .8rem; }
   .transcript-card, .transcript-usage { padding-inline: .55rem; }
   .transcript-source { font-size: .65rem; }

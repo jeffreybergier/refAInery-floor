@@ -41,6 +41,8 @@ and the error and usage overrides are bookmarkable. Tiers are cumulative:
 3. **Activity** — tool calls and results, developer and harness messages, and Pi session events.
 4. **Thinking** — readable agent thinking, not opaque provider signatures.
 
+Long transcript cards start with a compact preview at every tier. Use **Show more** to expand a card inline and **Show less** to collapse it again.
+
 **Always show errors** includes failures recorded in Pi even at tiers 1 and 2.
 Model usage appears once at the highest tier of its response: Tier 2 for replies,
 Tier 3 for tool calls, or Tier 4 for thinking-only responses. Other recorded usage,

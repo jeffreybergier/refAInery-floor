@@ -128,6 +128,60 @@ function usageStrip({ line, timestamp, title, context, usage }, linkedCount = 0)
 
 // @relation(RF-SW-FLOOR-053, scope=range_end)
 
+let nextPreviewId = 0;
+const previewUpdates = new WeakMap();
+const previewObserver = new ResizeObserver(changes => {
+  for (const update of new Set(changes.map(({ target }) => previewUpdates.get(target)))) update?.();
+});
+
+function compactBody(card, content) {
+  const viewport = element('div', null, 'transcript-preview');
+  viewport.id = `transcript-preview-${++nextPreviewId}`;
+  const toggle = element('button', 'Show more', 'transcript-preview-toggle');
+  toggle.type = 'button';
+  toggle.hidden = true;
+  toggle.setAttribute('aria-controls', viewport.id);
+  let expanded = false;
+  const update = () => {
+    const clipped = !expanded && content.getBoundingClientRect().height > viewport.getBoundingClientRect().height + 0.5;
+    viewport.classList.toggle('transcript-preview-clipped', clipped);
+    toggle.hidden = !expanded && !clipped;
+  };
+  const setExpanded = value => {
+    expanded = value;
+    viewport.classList.toggle('transcript-preview-expanded', expanded);
+    toggle.setAttribute('aria-expanded', String(expanded));
+    toggle.textContent = expanded ? 'Show less' : 'Show more';
+    update();
+  };
+  toggle.setAttribute('aria-expanded', 'false');
+  toggle.addEventListener('click', () => {
+    setExpanded(!expanded);
+    if (!expanded && !toggle.hidden) toggle.scrollIntoView({ block: 'nearest' });
+  });
+  // Keyboard navigation must not leave a focused link clipped below the preview.
+  viewport.addEventListener('focusin', ({ target }) => {
+    if (!expanded && target.getBoundingClientRect().bottom > viewport.getBoundingClientRect().bottom) {
+      setExpanded(true);
+      target.scrollIntoView({ block: 'nearest' });
+    }
+  });
+  viewport.append(content);
+  card.append(viewport, toggle);
+  for (const node of [viewport, content]) {
+    previewUpdates.set(node, update);
+    previewObserver.observe(node);
+  }
+}
+
+function replaceCards(timeline, ...children) {
+  for (const node of timeline.querySelectorAll('.transcript-preview, .transcript-body')) {
+    previewObserver.unobserve(node);
+    previewUpdates.delete(node);
+  }
+  timeline.replaceChildren(...children);
+}
+
 // @relation(RF-SW-FLOOR-054, scope=range_start, role=Implementation)
 function entryView({ line, timestamp, kind, title, context, failed, body }, scoped = false) {
   const item = element('article', null, `transcript-card${failed ? ' transcript-failed' : ''}`);
@@ -156,7 +210,7 @@ function entryView({ line, timestamp, kind, title, context, failed, body }, scop
         content.append(image);
       }
     }
-    item.append(content);
+    compactBody(item, content);
   }
   return item;
 }
@@ -275,12 +329,12 @@ function updateStatus(data) {
 
 // @relation(RF-SW-FLOOR-058, scope=range_start, role=Implementation)
 function clearLive() {
-  liveEntries.replaceChildren();
+  replaceCards(liveEntries);
   liveEntries.hidden = newMessages.hidden = true;
 }
 
 function setFirstPage(data, batch) {
-  entries.replaceChildren(batch);
+  replaceCards(entries, batch);
   clearLive();
   cursor = data.cursor;
   pageState = { tip: data.pageTip, nextOffset: data.nextOffset, count: data.entries.length };
@@ -299,7 +353,7 @@ async function show(offset = 0, refresh = false) {
   if (selectedTip) params.set('tip', selectedTip);
   if (offset) params.set('offset', offset);
   else if (!refresh) {
-    entries.replaceChildren();
+    replaceCards(entries);
     clearLive();
     more.hidden = true;
     cursor = pageState = null;
