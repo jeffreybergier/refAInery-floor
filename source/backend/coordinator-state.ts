@@ -5,6 +5,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { now, requestIdentity, requireText, syncDirectory } from "./storage.ts";
 import { priorities, type Priority } from "./scheduler.ts";
+import type { WorkflowCheckpoint } from "./agent-workflow.ts";
 
 export interface RequestRecord {
   id: string; prompt: string; receivedAt: string; source: string;
@@ -265,6 +266,13 @@ export class CoordinatorState {
       status = CASE cancel_requested WHEN 1 THEN 'cancelled' ELSE ? END, updated_at = ?, error = ?
       WHERE id = ? AND status IN ('queued', 'starting')`).run(interrupted ? "interrupted" : "failed", now(),
         "Execution stopped before opening a Pi session. No automatic replay.", id));
+  }
+
+  workflow(runId: string) {
+    const row = this.db.prepare("SELECT status, checkpoint FROM runs WHERE id = ?").get(runId) as
+      { status: WorkflowCheckpoint["status"]; checkpoint: string } | undefined;
+    // Recovery can mark the run interrupted without rewriting its last checkpoint.
+    return row && { ...JSON.parse(row.checkpoint) as WorkflowCheckpoint, status: row.status };
   }
 
   /** Intent/receipt and agent status are committed together. First and terminal

@@ -15,6 +15,7 @@ import { cursorPattern, PiSessionError, PiSessionIndex, type SessionSummary } fr
 import { SessionLive } from "./backend/session-live.ts";
 import { SessionReadState, type SessionRead } from "./backend/session-read-state.ts";
 import { SessionFollowups } from "./backend/session-followup.ts";
+import { rollupRevision, workflowTree, type ManagedTranscript } from "./backend/session-rollup.ts";
 
 // @relation(RF-SW-FLOOR-079, scope=range_start, role=Implementation)
 const assets = new Map([
@@ -53,7 +54,8 @@ function requestSummary(item: QueueItem) {
 export function createAppServer(dispatch?: WebDispatch, configurationRoot = configRoot,
   cacheDirectory?: string, piSessionsDirectory?: string, readStateDirectory?: string) {
   const network = process.env.REFAINERY_BIND === "0.0.0.0";
-  const piSessions = piSessionsDirectory ? new PiSessionIndex(piSessionsDirectory, cacheDirectory) : undefined;
+  const workflow = dispatch?.workflow?.bind(dispatch);
+  const piSessions = piSessionsDirectory ? new PiSessionIndex(piSessionsDirectory, cacheDirectory, workflow) : undefined;
   // Read receipts are user data: they live in the coordinator database, never in the
   // disposable session index cache. Without a coordinator or a state directory the
   // viewer still works, only forgetting unread state when the process stops.
@@ -68,11 +70,29 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
       return sessions.map(session => {
         const view = withReadState(session, receipts.get(session.key));
         return { key: session.key, view, revision: JSON.stringify([session.revision, view.readAt, view.unread]),
-          requestId: session.managed?.requestId };
+          requestId: session.managed?.requestId, transcript: session.managed ? session : undefined };
       });
     },
     loadQueue: () => (dispatch?.activeRequests?.() ?? []).map(requestSummary),
     followupRevision: key => followups.revision(key),
+    rollupRevisions(keys, rows) {
+      const revisions = new Map<string, string>();
+      const trees = new Map<string, ReturnType<typeof workflowTree> | undefined>();
+      const transcripts = function* (runId: string): Iterable<ManagedTranscript> {
+        for (const { transcript } of rows.values()) if (transcript?.managed?.runId === runId) yield transcript;
+      };
+      for (const key of keys) {
+        const managed = rows.get(key)?.transcript?.managed;
+        if (!managed) continue;
+        if (!trees.has(managed.runId)) {
+          const run = workflow?.(managed.runId);
+          trees.set(managed.runId, run && workflowTree(run, transcripts(run.runId)));
+        }
+        const tree = trees.get(managed.runId)?.(managed);
+        if (tree) revisions.set(key, rollupRevision(tree.delegations, tree.rootStatus));
+      }
+      return revisions;
+    },
     requestRevision(id) {
       const item = job(id);
       return item && JSON.stringify([item.status, item.cancelRequested]);

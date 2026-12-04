@@ -32,6 +32,16 @@
 .statistics-eyebrow { margin: 0 0 .15rem; color: #8fdaf4; font: 650 .67rem var(--bs-font-monospace); text-transform: uppercase; letter-spacing: .12em; }
 .session-statistics h2 { margin: 0; font-size: 1.15rem; font-weight: 650; }
 .session-statistics h3 { margin: 0 0 .5rem; font-size: .9rem; font-weight: 650; }
+.statistics-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem .65rem; }
+.statistics-agent-rows { overflow-x: auto; }
+.statistics-agent-table { width: 100%; margin-top: .3rem; }
+.statistics-agent-table :is(th, td) { padding: .3rem .45rem; border-bottom: 1px solid var(--stats-line); vertical-align: top; }
+.statistics-agent-table td { white-space: nowrap; }
+.statistics-agent-table small { display: block; }
+.statistics-agent-table .statistics-agent-depth-1 { padding-inline-start: .9rem; }
+.statistics-agent-table .statistics-agent-depth-2 { padding-inline-start: 1.4rem; }
+.statistics-agent-table .statistics-agent-depth-3 { padding-inline-start: 1.9rem; }
+.statistics-agent-table .statistics-agent-depth-4 { padding-inline-start: 2.4rem; }
 .statistics-scope { padding: .17rem .48rem; color: var(--stats-muted); border: 1px solid var(--stats-line); border-radius: 2rem; font-size: .72rem; }
 .statistics-kpis, .statistics-charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; margin: 0; }
 .statistics-charts { grid-template-columns: minmax(0, 1fr); margin-top: .5rem; }
@@ -141,12 +151,12 @@
 }
 .transcript-scope::before { background: var(--ink); }
 /* Each visible card gets a tick on the same rail. End the rail at the first and last ticks. */
-.transcript-scope :is(.transcript-card, .transcript-usage)::before {
+.transcript-scope > .transcript-usage::before, .transcript-scope-messages > .transcript-card::before {
   inset-inline-start: calc(.18rem - var(--scope-indent)); top: var(--scope-joint);
   width: calc(var(--scope-indent) - .18rem); height: 2px;
   transform: none; border: 0; border-radius: 0; background: var(--scope-wire);
 }
-.transcript-scope :is(.transcript-card, .transcript-usage)::after {
+.transcript-scope > .transcript-usage::after, .transcript-scope-messages > .transcript-card::after {
   content: ''; position: absolute; inset-inline-start: calc(.18rem - var(--scope-indent)); width: 2px;
   inset-block: var(--scope-top, -1px) var(--scope-bottom, calc(-1px - var(--scope-gap)));
   background: var(--scope-wire);
@@ -156,7 +166,18 @@
 .transcript-scope > .transcript-usage:last-child,
 .transcript-scope-messages:last-child > .transcript-card:last-child { --scope-bottom: calc(100% - var(--scope-joint) - 2px); }
 .transcript-scope:has(> .transcript-usage:is(:hover, :focus-within)) { --scope-wire: #bfdaf0; }
-.transcript-scope:has(> .transcript-usage:is(:hover, :focus-within)) .transcript-card { border-inline-start-color: var(--scope-wire); }
+.transcript-scope:has(> .transcript-usage:is(:hover, :focus-within)) > .transcript-scope-messages > .transcript-card { border-inline-start-color: var(--scope-wire); }
+.transcript-card[data-delegation] { --ink: #9cd9db; --paper: #182326; border-color: #375457; }
+.transcript-delegation { margin-top: .35rem; }
+.transcript-delegation summary { color: var(--ink); cursor: pointer; font-size: .81rem; }
+.transcript-delegation summary .transcript-context:not(:empty)::before { content: ' · '; }
+.transcript-delegation-preview { margin: .3rem 0 0; color: var(--bs-secondary-color); font-size: .78rem; }
+.transcript-delegation-preview:empty, .transcript-delegation[open] + .transcript-delegation-preview { display: none; }
+.transcript-delegation-panel { margin-top: .45rem; }
+.transcript-delegation-goal { margin-bottom: .55rem; font-size: .8rem; }
+.transcript-delegation-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .75rem; font-size: .78rem; }
+.transcript-child-timeline + button { margin-top: .45rem; }
+.transcript-child-timeline .transcript-child-timeline { padding-inline-start: .75rem; --rail: .2rem; --dot-left: -.56rem; }
 .transcript-usage-body { display: flex; flex-wrap: wrap; gap: .24rem .8rem; margin-top: .25rem; }
 .transcript-metrics { display: flex; flex-wrap: wrap; align-items: baseline; gap: .24rem .8rem; margin: 0; font-size: .75rem; }
 .transcript-metrics > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .3rem; }

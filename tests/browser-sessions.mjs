@@ -9,6 +9,8 @@ import { createAppServer } from '../source/server.ts';
 import { SubmissionError } from '../source/backend/web-dispatch.ts';
 import { entry, header, jsonl, marker, message, piSessionsFixture, sampleUsage, transcriptEntries } from './helpers/pi-sessions.mjs';
 
+import { delegationFixture, fixtureResponse } from './helpers/session-rollup.mjs';
+
 const root = await mkdtemp(join(tmpdir(), 'refainery-browser-sessions-'));
 process.env.REFAINERY_BIND = '0.0.0.0';
 let browser, server;
@@ -24,11 +26,12 @@ try {
     message('assistant', `page-${i}`, i ? `page-${i - 1}` : 'thinking-only', `Page reply ${i}`))));
   const submissions = [];
   const queued = { request: { id: 'request-queued', prompt: 'Queued fixture goal', rootAgent: 'root', priority: 'background' }, status: 'queued' };
-  let active = [queued];
+  let active = [queued], workflow;
   server = createAppServer({
     enabled: () => true, busy: () => true,
     followupPi: () => ({ executable: '/no-model-calls-in-browser-test' }),
     activeRequests: () => active,
+    workflow: id => workflow?.runId === id ? workflow : undefined,
     cancel: async id => { assert.equal(id, queued.request.id); active = []; },
     requestStatus: () => ({ request: { id: 'request-fixture', prompt: 'Fixture goal' }, status: 'running' }),
     catalog: () => ({ rootAgent: 'root', agents: [{ id: 'root', name: 'Root' }, { id: 'alternate', name: 'Alternate' }] }),
@@ -323,7 +326,9 @@ try {
     else await route.fulfill({ status: 202, json: { accepted: true } });
   });
   const send = composer.getByRole('button', { name: 'Submit Reply', exact: true });
-  const promptBox = await prompt.boundingBox(), sendBox = await send.boundingBox();
+  // Measure both in the same frame; the filter refresh can move the whole form.
+  const [promptBox, sendBox] = await composer.evaluate(form =>
+    ['#followup-prompt', '#followup-send'].map(selector => form.querySelector(selector).getBoundingClientRect().toJSON()));
   assert.ok(promptBox.x + promptBox.width <= sendBox.x);
   assert.equal(promptBox.y, sendBox.y);
   assert.equal(promptBox.height, sendBox.height);
@@ -381,6 +386,57 @@ try {
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
   await opening;
   await timeline.getByText('Saved while away').waitFor();
+  assert.equal(await page.getByLabel('Statistics scope').isVisible(), false);
+
+  const rollup = await delegationFixture(f.directory);
+  workflow = rollup.workflow;
+  const { sessions } = await fetch(`${origin}/api/pi-sessions`).then(r => r.json());
+  const rootKey = sessions.find(session => session.sessionId === 'rollup-root').key;
+  const childKey = sessions.find(session => session.sessionId === 'rollup-child').key;
+  const childrenFetched = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === `/api/pi-sessions/${childKey}`) childrenFetched.push(request.url());
+  });
+  await page.goto(`${origin}/sessions/${rootKey}`);
+  const scope = page.getByLabel('Statistics scope');
+  const total = value => stats.locator('#statistics-headline').getByText(String(value), { exact: true });
+  await total(87).waitFor();
+  assert.equal(await scope.inputValue(), 'tree');
+  await stats.getByText('By agent', { exact: true }).click();
+  await stats.getByRole('row').filter({ hasText: 'Inspect the index' }).getByRole('link').waitFor();
+  await scope.selectOption('session');
+  await total(30).waitFor();
+  await scope.selectOption('tree');
+  await total(87).waitFor();
+  assert.deepEqual(childrenFetched, []);
+
+  const childCard = timeline.locator('[data-delegation="agent-002"]');
+  assert.equal(await childCard.locator('details').first().getAttribute('open'), null);
+  await childCard.locator('summary').first().click();
+  await childCard.getByText('Child reply 0', { exact: true }).waitFor();
+  assert.equal(await childCard.getByText('Child reply 51', { exact: true }).count(), 0);
+  assert.match(await childCard.getByRole('link', { name: 'Open full session' }).getAttribute('href'), new RegExp(`/sessions/${childKey}\\?`));
+  const moreChild = childCard.getByRole('button', { name: 'Load more child entries' });
+  await moreChild.click();
+  await childCard.getByText('Child reply 48', { exact: true }).waitFor();
+  await moreChild.click();
+  await childCard.getByText('Child reply 51', { exact: true }).waitFor();
+  const nested = childCard.locator('[data-delegation="agent-003"]');
+  await nested.locator('summary').click();
+  await nested.getByText('Grandchild reply', { exact: true }).waitFor();
+  await appendFile(rollup.childPath, jsonl(fixtureResponse('live-child', 'reply-51', 'Child-only live reply', 8, 14)));
+  await total(95).waitFor();
+  await childCard.getByRole('button', { name: 'Refresh child transcript' }).click();
+  await moreChild.click();
+  await childCard.getByText('Child reply 48', { exact: true }).waitFor();
+  await moreChild.click();
+  await childCard.getByText('Child-only live reply', { exact: true }).waitFor();
+
+  const alternate = page.getByRole('combobox', { name: 'Branch' });
+  await alternate.selectOption({ index: 1 });
+  await timeline.locator('[data-delegation="agent-004"]').waitFor();
+  assert.equal(await childCard.count(), 0);
+  await total(95).waitFor();
   assert.deepEqual(errors, []);
   console.log('Browser session checks passed.');
 } finally {

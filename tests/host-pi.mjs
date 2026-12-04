@@ -311,7 +311,7 @@ test('host process delegates, reacts, saves native sessions, and allows interact
   for (const { key, managed } of sessions.sessions) {
     const response = await fetch(`${f.networkUrl}/api/pi-sessions/${key}?tier=1&errors=0`);
     assert.equal(response.status, 200);
-    const { entries, followup } = await response.json();
+    const { entries, followup, delegations, statisticsRevision } = await response.json();
     assert.equal(followup, null);
     assert.equal((await f.post(`/api/pi-sessions/${key}/prompt`, { prompt: 'Not a goal' }, f.networkUrl)).status, 409);
     const root = managed.agentId === 'agent-001';
@@ -330,6 +330,16 @@ test('host process delegates, reacts, saves native sessions, and allows interact
       assert.match(goal.body[0].html, /Evaluate the host fixture/);
       assert.match(report.body[0].html, /Root finished/);
       const [, spawned, returned] = entries;
+      const child = sessions.sessions.find(session => session.managed.agentId === 'agent-002');
+      assert.equal(spawned.delegationId, child.managed.agentId);
+      assert.equal(delegations[0].transcript.key, child.key);
+      assert.equal(delegations[0].status, 'complete');
+      assert.match(delegations[0].preview, /Exact child report/);
+      const stats = await fetch(`${f.networkUrl}/api/pi-sessions/${key}/statistics`).then(r => r.json());
+      assert.equal(stats.revision, statisticsRevision);
+      assert.equal(stats.usage.metrics.totalTokens.value, 480);
+      assert.equal(stats.rollup.usage.metrics.totalTokens.value, 720);
+      assert.deepEqual(stats.rollup.agents.map(agent => agent.key), [key, child.key]);
       assert.equal(spawned.context, 'Fixture delegation · child');
       assert.match(spawned.body[0].html, /Child only objective/);
       assert.equal(returned.context, 'Fixture delegation · child · complete');
@@ -338,6 +348,7 @@ test('host process delegates, reacts, saves native sessions, and allows interact
       const { entries: conversation } = await fetch(`${f.networkUrl}/api/pi-sessions/${key}?tier=2&errors=0`).then(r => r.json());
       assert.deepEqual(conversation.filter(card => ['Agent spawned', 'Agent returned'].includes(card.title)), [spawned, returned]);
     } else {
+      assert.equal(delegations, undefined);
       assert.match(goal.body[0].html, /Child only objective/);
       assert.match(report.body[0].html, /Exact child report: 一行/);
     }

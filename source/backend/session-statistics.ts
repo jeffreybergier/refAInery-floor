@@ -112,7 +112,7 @@ export function sessionStatistics(header: Entry, entries: SessionRecord[], unrea
     if (!group) models.set(key, group = { provider, model, usage: usageTotals() });
     addUsage(group.usage, recorded);
   }
-  return { responses, summary: {
+  return { responses, responseActivity, summary: {
     firstActivity: first === undefined ? null : new Date(first).toISOString(),
     lastActivity: last === undefined ? null : new Date(last).toISOString(),
     spanMs: first === undefined || last === undefined ? null : last - first,
@@ -121,4 +121,50 @@ export function sessionStatistics(header: Entry, entries: SessionRecord[], unrea
     byModel: [...models.values()],
     byTool: [...tools].map(([name, calls]) => ({ name, calls })).sort((a, b) => b.calls - a.calls),
   } };
+}
+
+type SessionStatistics = ReturnType<typeof sessionStatistics>;
+
+function mergeUsage(target: UsageTotals, source: UsageTotals) {
+  target.records += source.records;
+  target.providerCostRecords += source.providerCostRecords;
+  for (const field of usageFields) {
+    const metric = source.metrics[field];
+    if (metric.value !== null) target.metrics[field].value = (target.metrics[field].value ?? 0) + metric.value;
+    target.metrics[field].recorded += metric.recorded;
+  }
+}
+
+export function combineStatistics(sessions: SessionStatistics[]) {
+  let first: number | undefined, last: number | undefined;
+  let assistantResponses = 0, toolCalls = 0, unreadable = 0;
+  const usage = usageTotals(), assistantUsage = usageTotals(), otherUsage = usageTotals();
+  const models = new Map<string, ModelUsage>(), tools = new Map<string | null, number>();
+  for (const { summary } of sessions) {
+    const start = time(summary.firstActivity), end = time(summary.lastActivity);
+    if (start !== undefined) first = Math.min(first ?? start, start);
+    if (end !== undefined) last = Math.max(last ?? end, end);
+    assistantResponses += summary.assistantResponses;
+    toolCalls += summary.toolCalls;
+    unreadable += summary.unreadable;
+    mergeUsage(usage, summary.usage);
+    mergeUsage(assistantUsage, summary.assistantUsage);
+    mergeUsage(otherUsage, summary.otherUsage);
+    for (const { provider, model, usage } of summary.byModel) {
+      const key = JSON.stringify([provider, model]);
+      let group = models.get(key);
+      if (!group) models.set(key, group = { provider, model, usage: usageTotals() });
+      mergeUsage(group.usage, usage);
+    }
+    for (const { name, calls } of summary.byTool) tools.set(name, (tools.get(name) ?? 0) + calls);
+  }
+  return {
+    firstActivity: first === undefined ? null : new Date(first).toISOString(),
+    lastActivity: last === undefined ? null : new Date(last).toISOString(),
+    spanMs: first === undefined || last === undefined ? null : last - first,
+    assistantResponses, toolCalls, unreadable, usage, assistantUsage, otherUsage,
+    activity: activityBuckets(first, last, sessions.flatMap(session => session.responseActivity)),
+    byModel: [...models.values()],
+    byTool: [...tools].map(([name, calls]) => ({ name, calls })).sort((a, b) => b.calls - a.calls),
+  };
 }

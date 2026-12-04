@@ -1,5 +1,6 @@
 import { watch, type FSWatcher } from "node:fs";
 import type { ServerResponse } from "node:http";
+import type { ManagedTranscript } from "./session-rollup.ts";
 
 interface Client {
   response: ServerResponse;
@@ -8,7 +9,7 @@ interface Client {
   ready?: boolean;
 }
 
-type Row = { key: string; revision: string; view: unknown; requestId?: string };
+type Row = { key: string; revision: string; view: unknown; requestId?: string; transcript?: ManagedTranscript };
 
 /** One watcher and reconciliation loop for all connected viewers. A reconnect
  * gets a fresh baseline, not an unbounded backlog of events. */
@@ -32,6 +33,7 @@ export class SessionLive {
     loadQueue: () => unknown;
     requestRevision: (id: string) => string | undefined;
     followupRevision?: (key: string) => string;
+    rollupRevisions?: (keys: Iterable<string>, rows: ReadonlyMap<string, Row>) => ReadonlyMap<string, string>;
   };
 
   constructor(source: SessionLive["source"]) { this.source = source; }
@@ -126,11 +128,13 @@ export class SessionLive {
       const patch = upserts.length || removals.length ? event("sessions", { upserts, removals }) : undefined;
       const queue = refreshQueue ? JSON.stringify(this.source.loadQueue()) : this.queue;
       let snapshot: string | undefined;
+      const detailKeys = new Set([...this.clients].flatMap(client => client.key ? [client.key] : []));
+      const rollupRevisions = detailKeys.size ? this.source.rollupRevisions?.(detailKeys, next) : undefined;
       for (const client of this.clients) {
         if (client.key) {
           const row = next.get(client.key);
           const revision = row && JSON.stringify([row.revision, row.requestId && this.source.requestRevision(row.requestId),
-            this.source.followupRevision?.(client.key)]);
+            this.source.followupRevision?.(client.key), rollupRevisions?.get(client.key)]);
           if (!client.ready || client.revision !== revision) this.write(client, event("session", { available: revision !== undefined }));
           client.revision = revision;
         } else {

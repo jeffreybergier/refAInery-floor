@@ -98,8 +98,13 @@ function usageView({ tokens, cost, durationMs, stopReason }) {
 
 // @relation(RF-SW-FLOOR-053, scope=range_end)
 
-let statisticsRevision, statisticsRequest;
-const statisticsStatus = byId('statistics-status');
+let statisticsRevision, statisticsRequest, statisticsData;
+let usageByAgent = new Map();
+const statisticsStatus = byId('statistics-status'), statisticsScope = byId('statistics-session-scope');
+const agentStatus = {
+  staged: 'Staged', ready: 'Queued', running: 'Running', waiting: 'Waiting on subagents', complete: 'Completed',
+  completed: 'Completed', failed: 'Failed', blocked: 'Blocked', interrupted: 'Interrupted',
+};
 const statsNumber = value => number.format(value);
 
 function recorded(totals, field, format = statsNumber) {
@@ -276,9 +281,50 @@ function renderStatistics(data) {
   byId('statistics-models').replaceChildren(models.childNodes.length ? models : element('p', 'No model usage recorded.', 'statistics-note'));
   byId('statistics-tools').replaceChildren(data.byTool.length ? metrics(data.byTool.map(({ name, calls }) =>
     [name ?? 'Unknown tool', statsNumber(calls)])) : element('p', 'No tool requests recorded.', 'statistics-note'));
-  statisticsStatus.textContent = data.unreadable ? `${statsNumber(data.unreadable)} unreadable ${data.unreadable === 1 ? 'record' : 'records'} skipped. Statistics may be incomplete.` : '';
+  const warnings = [];
+  if (data.missing) warnings.push(`${statsNumber(data.missing)} subagent ${data.missing === 1 ? 'transcript is' : 'transcripts are'} unavailable.`);
+  if (data.unreadable) warnings.push(`${statsNumber(data.unreadable)} unreadable ${data.unreadable === 1 ? 'record' : 'records'} skipped.`);
+  if (warnings.length) warnings.push('Statistics may be incomplete.');
+  statisticsStatus.textContent = warnings.join(' ');
   byId('statistics-dashboard').hidden = byId('statistics-breakdown').hidden = false;
 }
+
+function renderStatisticsScope() {
+  if (!statisticsData) return;
+  const { rollup } = statisticsData;
+  const combined = rollup && statisticsScope.value === 'tree';
+  byId('statistics-scope-control').hidden = !rollup;
+  byId('statistics-agents').hidden = !combined;
+  renderStatistics(combined ? rollup : statisticsData);
+  if (!combined) return;
+  const table = element('table', null, 'statistics-agent-table');
+  const headings = table.createTHead().insertRow();
+  for (const name of ['Agent', 'Status', 'Recorded tokens', 'Recorded cost']) {
+    const cell = element('th', name);
+    cell.scope = 'col';
+    headings.append(cell);
+  }
+  const rows = table.createTBody();
+  for (const agent of rollup.agents) {
+    const row = rows.insertRow();
+    const name = element('th', null, `statistics-agent-depth-${Math.min(agent.depth, 4)}`);
+    name.scope = 'row';
+    if (!agent.depth) name.textContent = 'This session';
+    else if (agent.key) {
+      const link = element('a', agent.title);
+      link.href = sessionURL(agent.key);
+      name.append(link);
+    } else name.textContent = agent.title;
+    name.append(element('small', agent.agent, 'statistics-note'));
+    row.append(name);
+    row.insertCell().textContent = agentStatus[agent.status] ?? agent.status;
+    row.insertCell().textContent = agent.usage ? recorded(agent.usage, 'totalTokens') : '—';
+    row.insertCell().textContent = agent.usage ? recorded(agent.usage, 'cost', value => dollars.format(value)) : '—';
+  }
+  byId('statistics-agent-rows').replaceChildren(table);
+}
+
+statisticsScope.addEventListener('change', renderStatisticsScope);
 
 async function refreshStatistics(revision) {
   if (statisticsRevision === revision || statisticsRequest?.revision === revision) return;
@@ -289,7 +335,10 @@ async function refreshStatistics(revision) {
   try {
     const data = await read(`/api/pi-sessions/${key}/statistics`, pending.controller.signal);
     if (statisticsRequest !== pending) return;
-    renderStatistics(data);
+    statisticsData = data;
+    usageByAgent = new Map(data.rollup?.agents.map(agent => [agent.id, agent.usage]));
+    renderStatisticsScope();
+    for (const card of document.querySelectorAll('[data-delegation]')) delegationCards.get(card)?.render();
     statisticsRevision = data.revision;
   } catch {
     if (statisticsRequest === pending) statisticsStatus.textContent = statisticsRevision
@@ -375,7 +424,118 @@ function compactBody(card, content) {
   }
 }
 
+const delegationCards = new WeakMap();
+
+function updateDelegations(timeline, delegations) {
+  const byAgent = new Map(delegations?.map(child => [child.id, child]));
+  for (const card of timeline.querySelectorAll('[data-delegation]')) {
+    const child = byAgent.get(card.dataset.delegation);
+    if (child && card.closest('.transcript-timeline') === timeline) delegationCards.get(card)?.update(child);
+  }
+}
+
+function delegationPanel(item, id, child, params, managed) {
+  const details = element('details', null, 'transcript-delegation');
+  const summary = element('summary', 'Child transcript');
+  const badge = element('span', null, 'transcript-context');
+  summary.append(badge);
+  const panel = element('div', null, 'transcript-delegation-panel');
+  const preview = element('p', null, 'transcript-delegation-preview');
+  const actions = element('div', null, 'transcript-delegation-actions');
+  const link = element('a', 'Open full session ↗');
+  const message = element('p', null, 'transcript-status');
+  message.setAttribute('role', 'status');
+  const timeline = element('div', null, 'transcript-timeline transcript-child-timeline');
+  timeline.setAttribute('aria-label', 'Child transcript');
+  timeline.setAttribute('role', 'region');
+  const moreChild = element('button', 'Load more child entries', 'btn btn-sm btn-outline-secondary');
+  const refreshChild = element('button', 'Refresh child transcript', 'btn btn-sm btn-outline-secondary');
+  moreChild.type = refreshChild.type = 'button';
+  actions.append(link, refreshChild);
+  panel.append(actions, message, timeline, moreChild);
+  details.append(summary, panel);
+  item.dataset.delegation = id;
+  item.append(details, preview);
+
+  let request, shown, pageTip, nextOffset;
+  const render = () => {
+    const tokenUsage = usageByAgent.get(id);
+    const tokens = tokenUsage?.metrics.totalTokens.value != null ? `${recorded(tokenUsage, 'totalTokens')} tokens` : '';
+    badge.textContent = [child && (agentStatus[child.status] ?? child.status), tokens].filter(Boolean).join(' · ');
+    preview.textContent = child?.preview ?? '';
+    const target = child?.transcript;
+    link.hidden = !target;
+    if (target) link.href = `${sessionURL(target.key)}?${params}`;
+    refreshChild.hidden = !target || !shown || shown === target.revision;
+    moreChild.hidden = nextOffset == null;
+    moreChild.disabled = refreshChild.disabled = !!request;
+    if (!target) message.textContent = 'No saved child transcript available.';
+  };
+  function update(next) {
+    if (child?.transcript?.key !== next?.transcript?.key) {
+      request?.abort();
+      request = shown = pageTip = nextOffset = undefined;
+      replaceCards(timeline);
+      message.textContent = '';
+    }
+    child = next;
+    render();
+    if (item.isConnected && details.open && !shown && !request && child?.transcript) void load();
+  }
+  async function load(offset = 0) {
+    const target = child?.transcript;
+    if (!target || request || !item.isConnected) return;
+    const pending = request = new AbortController();
+    const query = new URLSearchParams(params);
+    if (offset) {
+      query.set('offset', offset);
+      if (pageTip) query.set('tip', pageTip);
+    }
+    const moveFocus = offset && document.activeElement === moreChild;
+    render();
+    message.textContent = 'Loading child transcript…';
+    timeline.setAttribute('aria-busy', 'true');
+    try {
+      const data = await read(`/api/pi-sessions/${target.key}?${query}`, pending.signal);
+      if (pending.signal.aborted) return;
+      const saved = data.summary.managed;
+      if (!saved || saved.agentId !== id || saved.sessionId !== target.sessionId ||
+          saved.runId !== managed.runId || saved.requestId !== managed.requestId) throw new Error('Saved child transcript is unavailable.');
+      const batch = pageView(data, params);
+      const first = batch.firstElementChild;
+      if (offset) timeline.append(batch);
+      else replaceCards(timeline, batch);
+      if (moveFocus && first && (document.activeElement === moreChild || document.activeElement === document.body)) {
+        first.tabIndex = -1;
+        first.focus();
+      }
+      if (!offset) shown = target.revision;
+      pageTip = data.pageTip;
+      nextOffset = data.nextOffset;
+      updateDelegations(timeline, data.delegations);
+      message.textContent = timeline.hasChildNodes() ? '' : 'No child entries match this view.';
+    } catch (error) {
+      if (!pending.signal.aborted) message.textContent = `${error.message} Close and reopen to retry.`;
+    } finally {
+      if (!pending.signal.aborted) {
+        request = undefined;
+        timeline.setAttribute('aria-busy', 'false');
+        render();
+      }
+    }
+  }
+  details.addEventListener('toggle', () => {
+    if (details.open && shown !== child?.transcript?.revision) void load();
+  });
+  moreChild.addEventListener('click', () => void load(nextOffset));
+  refreshChild.addEventListener('click', () => void load());
+  delegationCards.set(item, { update, render, abort: () => request?.abort() });
+  render();
+  return panel;
+}
+
 function replaceCards(timeline, ...children) {
+  for (const card of timeline.querySelectorAll('[data-delegation]')) delegationCards.get(card)?.abort();
   for (const node of timeline.querySelectorAll('.transcript-preview, .transcript-body')) {
     previewObserver.unobserve(node);
     previewUpdates.delete(node);
@@ -384,7 +544,7 @@ function replaceCards(timeline, ...children) {
 }
 
 // @relation(RF-SW-FLOOR-054, scope=range_start, role=Implementation)
-function entryView({ line, timestamp, kind, title, context, failed, body }, scoped = false) {
+function entryView({ line, timestamp, kind, title, context, failed, body, delegationId }, scoped, projection) {
   const item = element('article', null, `transcript-card${failed ? ' transcript-failed' : ''}`);
   item.dataset.kind = kind;
   const heading = element('header', null, 'transcript-card-header');
@@ -392,6 +552,8 @@ function entryView({ line, timestamp, kind, title, context, failed, body }, scop
   if (context) heading.append(element('span', context, 'transcript-context'));
   heading.append(entrySource(line, scoped ? undefined : timestamp));
   item.append(heading);
+  const panel = delegationId ? delegationPanel(item, delegationId, projection.children.get(delegationId),
+    projection.params, projection.managed) : null;
   if (body.length) {
     const content = element('div', null, 'transcript-body');
     for (const block of body) {
@@ -411,7 +573,12 @@ function entryView({ line, timestamp, kind, title, context, failed, body }, scop
         content.append(image);
       }
     }
-    compactBody(item, content);
+    if (panel) {
+      const goal = element('div', null, 'transcript-delegation-goal');
+      goal.append(element('strong', 'Delegated goal'));
+      compactBody(goal, content);
+      panel.prepend(goal);
+    } else compactBody(item, content);
   }
   return item;
 }
@@ -419,8 +586,9 @@ function entryView({ line, timestamp, kind, title, context, failed, body }, scop
 // @relation(RF-SW-FLOOR-054, scope=range_end)
 
 // @relation(RF-SW-FLOOR-053, scope=range_start, role=Implementation)
-function pageView(cards) {
+function pageView({ entries: cards, delegations, summary }, params = filters()) {
   const batch = document.createDocumentFragment();
+  const projection = { params, managed: summary.managed, children: new Map(delegations?.map(child => [child.id, child])) };
   for (let start = 0; start < cards.length;) {
     const { line } = cards[start];
     let end = start + 1;
@@ -428,7 +596,7 @@ function pageView(cards) {
     const scoped = cards.slice(start, end);
     const usage = scoped.find(card => card.kind === 'usage');
     if (!usage) {
-      for (const card of scoped) batch.append(entryView(card));
+      for (const card of scoped) batch.append(entryView(card, false, projection));
     } else if (scoped.length === 1) {
       batch.append(usageStrip(usage));
     } else {
@@ -436,7 +604,7 @@ function pageView(cards) {
       group.setAttribute('role', 'group');
       group.setAttribute('aria-label', `Pi entry #${line} and its usage`);
       const messages = element('div', null, 'transcript-scope-messages');
-      for (const card of scoped) if (card !== usage) messages.append(entryView(card, true));
+      for (const card of scoped) if (card !== usage) messages.append(entryView(card, true, projection));
       const strip = usageStrip(usage, scoped.length - 1);
       if (scoped[0] === usage) group.append(strip, messages);
       else group.append(messages, strip);
@@ -573,11 +741,13 @@ async function show(offset = 0, refresh = false) {
       if ((!opened || refresh) && data.summary.unread) void markThisRead();
       opened = true;
     }
-    const batch = pageView(data.entries);
+    const batch = pageView(data);
     if (!offset) setFirstPage(data, batch);
     else {
       const firstNew = batch.firstElementChild;
       entries.append(batch);
+      updateDelegations(entries, data.delegations);
+      updateDelegations(liveEntries, data.delegations);
       // @relation(RF-SW-FLOOR-058, scope=range_start, role=Implementation)
       if (data.nextOffset === null && liveEntries.hasChildNodes()) {
         entries.append(...liveEntries.children);
@@ -629,9 +799,11 @@ async function updateLive() {
     if (pending.signal.aborted) return;
     renderHeader(data);
     if (data.reset) {
-      setFirstPage(data, pageView(data.entries));
+      setFirstPage(data, pageView(data));
       return;
     }
+    updateDelegations(entries, data.delegations);
+    updateDelegations(liveEntries, data.delegations);
     cursor = data.cursor;
     if (data.deltaMore) dirty = true;
     if (data.entries.length) {
@@ -643,7 +815,7 @@ async function updateLive() {
       const following = !document.hidden && window.getSelection()?.isCollapsed && (!separated || !liveEntries.hidden) && (!rect ||
         (desc ? rect.top >= 0 && rect.top < innerHeight : rect.bottom >= 0 && rect.bottom <= innerHeight + 32));
       // @relation(RF-SW-FLOOR-059, scope=range_end)
-      const batch = pageView(data.entries);
+      const batch = pageView(data);
       if (desc) {
         entries.prepend(batch);
         // @relation(RF-SW-FLOOR-059, scope=range_start, role=Implementation)
@@ -712,7 +884,8 @@ visibleSessionStream(`/api/pi-sessions/events?key=${key}`, 'session', {
     if (available) void updateLive();
     else {
       statisticsRequest?.controller.abort();
-      statisticsRequest = statisticsRevision = undefined;
+      statisticsRequest = statisticsRevision = statisticsData = undefined;
+      usageByAgent.clear();
       byId('session-statistics').hidden = byId('statistics-dashboard').hidden = byId('statistics-breakdown').hidden = true;
       followup = null;
       renderFollowup();

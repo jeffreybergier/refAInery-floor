@@ -42,6 +42,7 @@ interface Card {
   context?: string;
   failed?: boolean;
   usage?: UsageView;
+  delegationId?: string;
   body: Piece[];
 }
 
@@ -118,7 +119,8 @@ function usageCard({ entry }: SessionRecord, { tier, usage: alwaysShow }: Transc
 // @relation(RF-SW-FLOOR-024, scope=range_end)
 
 // Project successful workflow receipts, not attempted, rejected or off-branch tool calls.
-function workflowReceipts(branch: SessionRecord[], managed: ManagedSession | null) {
+export function workflowReceipts(branch: SessionRecord[], managed: ManagedSession | null,
+  delegations?: ReadonlyMap<string, string>) {
   const receipts = new Map<number, Card>();
   if (!managed) return receipts;
   const calls = new Map<string, Entry>();
@@ -144,19 +146,41 @@ function workflowReceipts(branch: SessionRecord[], managed: ManagedSession | nul
       receipts.set(line, { kind: "report", title: "Goal report", context: status, failed: failedStatus(status), body: [md(report)] });
     } else {
       const args = object(call.arguments), goal = string(args?.goal), kind = string(args?.kind), title = string(saved.title);
-      if (saved.status !== "staged" || !string(saved.agentID)?.trim() || !goal?.trim() || !kind?.trim() || !title?.trim()) continue;
-      receipts.set(line, { kind: "spawn", title: "Agent spawned", context: `${title} · ${kind}`, body: [md(goal)] });
+      const agentId = string(saved.agentID);
+      if (saved.status !== "staged" || !agentId?.trim() || !goal?.trim() || !kind?.trim() || !title?.trim()) continue;
+      const delegationId = delegations?.get(message.toolCallId) === agentId ? agentId : undefined;
+      receipts.set(line, { kind: "spawn", title: "Agent spawned", context: `${title} · ${kind}`, body: [md(goal)], delegationId });
     }
   }
   return receipts;
 }
 
-function* childReports(customType: string | undefined, details: Entry | null): Generator<Card> {
-  if (customType !== "refainery-child-result" || details?.source !== "harness-event" || details.event !== "spawnFinished") return;
+function childResults(customType: string | undefined, details: Entry | null) {
+  if (customType !== "refainery-child-result" || details?.source !== "harness-event" || details.event !== "spawnFinished") return [];
   const result = object(details.result);
-  if (result?.event !== "spawnFinished") return;
-  for (const value of Array.isArray(result.children) ? result.children : [result]) {
-    const child = object(value), report = string(child?.report), status = string(child?.status);
+  if (result?.event !== "spawnFinished") return [];
+  return Array.isArray(result.children) ? result.children.map(object) : [result];
+}
+
+export function delegationReports(branch: SessionRecord[], linked: ReadonlySet<string>) {
+  const previews = new Map<string, string>();
+  for (const { entry } of branch) {
+    const message = entry.type === "message" ? object(entry.message) : null;
+    const custom = entry.type === "custom_message" ? entry : message?.role === "custom" ? message : null;
+    if (!custom) continue;
+    const details = object(custom.details);
+    for (const child of childResults(string(custom.customType), object(details?.lifecycle) ?? details)) {
+      const id = string(child?.agentInstanceId), report = string(child?.report)?.trim();
+      if (!id || !linked.has(id) || !report || !reportStatus(child?.status)) continue;
+      previews.set(id, report.slice(0, 160).replace(/\s+/g, " ") + (report.length > 160 ? "…" : ""));
+    }
+  }
+  return previews;
+}
+
+function* childReports(customType: string | undefined, details: Entry | null): Generator<Card> {
+  for (const child of childResults(customType, details)) {
+    const report = string(child?.report), status = string(child?.status);
     const title = string(child?.title), agent = string(child?.agent);
     if (!report?.trim() || !reportStatus(status) || !title?.trim() || !agent?.trim()) continue;
     yield { kind: "report", title: "Agent returned", context: `${title} · ${agent} · ${status}`,
@@ -308,8 +332,7 @@ function cardBody(piece: Piece) {
 
 /** Walk persisted records in the chosen order before slicing. Only render bodies on this page. */
 export function transcriptPage(branch: SessionRecord[], managed: ManagedSession | null, goal: number | undefined,
-  filters: TranscriptFilters, offset: number, afterLine?: number) {
-  const receipts = workflowReceipts(branch, managed);
+  filters: TranscriptFilters, offset: number, receipts: ReadonlyMap<number, Card>, afterLine?: number) {
   const entries = [];
   let seen = 0, nextOffset: number | null = null;
   // Catch up oldest-first across batches; each batch still displays in the

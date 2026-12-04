@@ -4,8 +4,9 @@ import { mkdir, open, readdir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { managedEntryType, type ManagedSession } from "../pi-session-marker.ts";
-import { object, transcriptPage, type Entry, type SessionRecord, type TranscriptFilters } from "./session-transcript.ts";
-import { sessionStatistics } from "./session-statistics.ts";
+import { delegationReports, object, transcriptPage, workflowReceipts, type Entry, type SessionRecord, type TranscriptFilters } from "./session-transcript.ts";
+import { combineStatistics, sessionStatistics } from "./session-statistics.ts";
+import { rollupRevision, workflowTree, type WorkflowLookup } from "./session-rollup.ts";
 
 export interface SessionSummary {
   key: string;
@@ -106,11 +107,15 @@ export const cursorPattern = /^\d{1,12}\.\d{1,9}\.[A-Za-z0-9_-]{43}\.[A-Za-z0-9_
 export class PiSessionIndex {
   private db?: DatabaseSync;
   private scanning?: Promise<SessionSummary[]>;
+  private rollupScanAt = -Infinity;
   // One bounded, fingerprint-checked snapshot amortizes reads across filter and page changes.
   private snapshot?: ReturnType<typeof parseTranscript>;
   private root: string;
   private cacheDirectory?: string;
-  constructor(root: string, cacheDirectory?: string) { this.root = root; this.cacheDirectory = cacheDirectory; }
+  private workflow?: WorkflowLookup;
+  constructor(root: string, cacheDirectory?: string, workflow?: WorkflowLookup) {
+    this.root = root; this.cacheDirectory = cacheDirectory; this.workflow = workflow;
+  }
 
   // @relation(RF-SW-FLOOR-048, scope=range_start, role=Implementation)
   private async initialize() {
@@ -215,7 +220,7 @@ export class PiSessionIndex {
     // @relation(RF-SW-FLOOR-048, scope=range_end)
   }
 
-  private async loadTranscript(key: string) {
+  private async loadTranscript(key: string, cache = true) {
     if (!this.db) await this.list();
     let row = this.lookup(key);
     if (!row) { await this.list(); row = this.lookup(key); }
@@ -229,7 +234,7 @@ export class PiSessionIndex {
     // @relation(RF-SW-FLOOR-048, scope=line, role=Implementation)
     const snapshot = found.content === null ? cached : parseTranscript(found.content, key, found.modified, found.current);
     if (!snapshot) throw new PiSessionError(404, "Session not found.");
-    if (found.content !== null) this.snapshot = found.content.length <= 8 * 1024 * 1024 ? snapshot : undefined;
+    if (cache && found.content !== null) this.snapshot = found.content.length <= 8 * 1024 * 1024 ? snapshot : undefined;
     return { snapshot, file: join(root, path) };
   }
 
@@ -248,9 +253,66 @@ export class PiSessionIndex {
 
   // @relation(RF-SW-FLOOR-019, scope=range_end)
 
+  private async rollup(managed: ManagedSession | null) {
+    const run = managed && this.workflow?.(managed.runId);
+    if (!run || run.requestId !== managed?.requestId ||
+        !run.agents.some(agent => agent.parentId === managed.agentId)) return;
+    const indexed = () => (this.db!.prepare("SELECT summary FROM sessions WHERE json_extract(summary, '$.managed.runId') = ?")
+      .all(run.runId) as { summary: string }[]).map(row => JSON.parse(row.summary) as SessionSummary);
+    let tree = workflowTree(run, indexed())(managed);
+    // Discover new files before live reconciliation, but don't rescan continually
+    // when a historical worker's file has been deleted.
+    if (performance.now() - this.rollupScanAt > 1000 && tree?.delegations.some(child => child.sessionId && !child.transcript)) {
+      await this.list();
+      this.rollupScanAt = performance.now();
+      tree = workflowTree(run, indexed())(managed);
+    }
+    for (const child of tree?.delegations ?? []) {
+      if (!child.transcript) continue;
+      const revision = await this.revision(child.transcript.key);
+      child.transcript = revision === null ? null : { ...child.transcript, revision };
+    }
+    return tree;
+  }
+
+  private statisticsRevision(fingerprint: string, tree: Awaited<ReturnType<PiSessionIndex["rollup"]>>) {
+    return tree ? cursorHash(`${fingerprint}:${rollupRevision(tree.delegations, tree.rootStatus)}`) : fingerprint;
+  }
+
   async statistics(key: string) {
     const { snapshot } = await this.loadTranscript(key);
-    return { revision: snapshot.fingerprint, ...snapshot.statistics().summary };
+    const root = snapshot.statistics();
+    const managed = snapshot.summary.managed;
+    const tree = await this.rollup(managed);
+    const revision = this.statisticsRevision(snapshot.fingerprint, tree);
+    if (!tree) return { revision, ...root.summary };
+
+    const included = [root];
+    const keys = new Set([key]);
+    const agents: { id: string; title: string; agent: string; depth: number; key: string | null;
+      status: string; usage: typeof root.summary.usage | null }[] = [{ id: tree.root.id, title: tree.root.title,
+      agent: tree.root.agent, depth: 0, key, status: tree.rootStatus, usage: root.summary.usage }];
+    let missing = 0;
+    for (const child of tree.delegations) {
+      const childKey = child.transcript?.key;
+      let stats;
+      if (childKey && !keys.has(childKey)) {
+        try {
+          const { snapshot } = await this.loadTranscript(childKey, false);
+          const marker = snapshot.summary.managed;
+          if (marker && marker.runId === managed?.runId && marker.requestId === managed?.requestId &&
+              marker.agentId === child.id && marker.sessionId === child.sessionId) {
+            keys.add(childKey);
+            stats = snapshot.statistics();
+            included.push(stats);
+          }
+        } catch (error) { if (!(error instanceof PiSessionError && error.status === 404)) throw error; }
+      }
+      if (child.sessionId && !stats) missing++;
+      agents.push({ id: child.id, title: child.title, agent: child.agent, depth: child.depth,
+        key: stats ? childKey! : null, status: child.status, usage: stats?.summary.usage ?? null });
+    }
+    return { revision, ...root.summary, rollup: { ...combineStatistics(included), agents, missing } };
   }
 
   async responseUsage(key: string, offset: number) {
@@ -282,6 +344,21 @@ export class PiSessionIndex {
       branch.reverse();
     }
     // @relation(RF-SW-FLOOR-022, scope=range_end)
+    const tree = await this.rollup(summary.managed);
+    const groups: NonNullable<typeof tree>["delegations"][] = [];
+    for (const child of tree?.delegations ?? []) {
+      if (child.depth === 1) groups.push([child]);
+      else groups.at(-1)?.push(child);
+    }
+    const receipts = workflowReceipts(branch, summary.managed, new Map(groups.map(([child]) => [child.callId, child.id])));
+    const linked = new Set([...receipts.values()].flatMap(card => card.delegationId ? [card.delegationId] : []));
+    const previews = linked.size ? delegationReports(branch, linked) : undefined;
+    const delegations = groups.filter(([child]) => linked.has(child.id)).map(([child, ...descendants]) => {
+      const { id, status, transcript, sessionId } = child;
+      return { id, status, preview: previews?.get(id), transcript: transcript && {
+        key: transcript.key, sessionId, revision: cursorHash(`${transcript.revision}:${rollupRevision(descendants)}`),
+      } };
+    });
     // @relation(RF-SW-FLOOR-029, scope=range_start, role=Implementation)
     const { complete, fingerprint } = snapshot;
     const scope = cursorHash(JSON.stringify([key, tip, filters.tier, filters.order, filters.errors, filters.usage, goal]));
@@ -296,7 +373,7 @@ export class PiSessionIndex {
       if (scope === previousScope && end <= complete.length &&
           (end === complete.length ? fingerprint : cursorHash(complete.slice(0, end))) === hash &&
           (previous === 0 || branch.some(record => record.line === previous))) {
-        const page = transcriptPage(branch, summary.managed, goal, filters, 0, previous);
+        const page = transcriptPage(branch, summary.managed, goal, filters, 0, receipts, previous);
         delta = { entries: page.entries, nextOffset: null };
         deltaMore = page.nextOffset !== null;
         if (deltaMore) {
@@ -311,7 +388,8 @@ export class PiSessionIndex {
     // The list can use a prompt as a title. Tier 1 must not expose an unselected prompt this way.
     // @relation(RF-SW-FLOOR-042, scope=line, role=Implementation)
     return { summary: filters.tier === 1 ? { ...summary, title: name || "Untitled session" } : summary,
-      statisticsRevision: fingerprint,
+      statisticsRevision: this.statisticsRevision(fingerprint, tree),
+      ...(delegations.length ? { delegations } : {}),
       unreadable: filters.errors || filters.tier >= 3 ? unreadable : 0,
       tip: tips.length ? selected?.line ?? null : null, latest: tips.length ? latest?.line ?? null : null,
       pageTip: selected?.line ?? null,
@@ -319,7 +397,7 @@ export class PiSessionIndex {
         timestamp: typeof entry.timestamp === "string" ? entry.timestamp : undefined })), cursor,
       // @relation(RF-SW-FLOOR-029, scope=line, role=Implementation)
       ...(after ? { reset: !delta, deltaMore } : {}),
-      ...(delta ?? transcriptPage(branch, summary.managed, goal, filters, offset)) };
+      ...(delta ?? transcriptPage(branch, summary.managed, goal, filters, offset, receipts)) };
   }
 
   async close() {

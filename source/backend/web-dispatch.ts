@@ -11,6 +11,7 @@ import { configRoot, stateRoot, workspaceRoot, controlDirectory } from "../envir
 import { discoverHostPi, type HostPi } from "./host-models.ts";
 import { listProfileSkills, skillFlags } from "./pi-skills.ts";
 import { SessionReadState } from "./session-read-state.ts";
+import type { WorkflowCheckpoint } from "./agent-workflow.ts";
 
 export const controlSocket = join(controlDirectory, "control.sock");
 export interface Acceptance { requestId: string; runId: string | null; status?: QueueStatus }
@@ -22,6 +23,7 @@ export interface WebDispatch {
   activeRequests?(): QueueItem[];
   onQueueChange?(listener: () => void): (() => void) | undefined;
   requestStatus?(id: string): QueueItem | undefined;
+  workflow?(runId: string): WorkflowCheckpoint | undefined;
   halted?(): boolean;
   cancel?(requestId: string): Promise<void>;
   catalog?(): ReturnType<typeof selectableRootCatalog> | undefined;
@@ -57,6 +59,7 @@ export class RequestDispatcher implements WebDispatch {
   activeRequests() { return this.runtime?.db.active() ?? []; }
   onQueueChange(listener: () => void) { return this.runtime?.db.onChange(listener); }
   requestStatus(id: string) { return typeof id === "string" ? this.runtime?.db.get(id) : undefined; }
+  workflow(runId: string) { return this.runtime?.db.workflow(runId); }
   // @relation(RF-SW-FLOOR-036, scope=line, role=Implementation)
   halted() { return this.failed; }
   followupPi() { return this.enabled() ? this.runtime?.pi : undefined; }

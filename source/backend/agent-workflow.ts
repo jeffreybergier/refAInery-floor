@@ -13,7 +13,7 @@ interface AgentInstance {
 interface Receipt { action: "spawn_agent" | "update_goal"; argsHash: string; result: unknown }
 type Pending = { kind: "assign"; children: { childId: string; callId: string }[] } |
   { kind: "finish"; status: Outcome; report: string; callId: string };
-interface Checkpoint {
+export interface WorkflowCheckpoint {
   runId: string; requestId: string; objective: string;
   status: "running" | "completed" | "failed" | "blocked" | "interrupted";
   agents: AgentInstance[]; pending: Record<string, Pending>;
@@ -26,7 +26,7 @@ export interface PersistedMessage {
 /** Intent is durable before it is returned to Pi;
  * only the matching result in the synced Pi session can advance the workflow. */
 export class AgentWorkflow {
-  readonly state: Checkpoint;
+  readonly state: WorkflowCheckpoint;
   readonly configuration: AgentConfiguration;
   private db: CoordinatorState;
 
