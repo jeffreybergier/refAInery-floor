@@ -7,7 +7,11 @@
   `npm run test:host` (any installed Pi version). The host integration tests
   use a temporary Pi profile, temporary coordinator state and a loopback model
   fixture. Never authorize live or paid execution to validate changes.
-- Do not restart a live service without an explicit request.
+- After committing a change to the running FLOOR application, restart
+  `refainery-native.service` with `systemctl --user restart` and verify
+  `/api/status` plus the changed surface. Check for active work first; defer
+  until idle rather than interrupting jobs or follow-ups without explicit
+  permission. Skip the restart for documentation-only and read-only work.
 - Agent definitions, lifecycle prompts, `host.json`, and shared `guidance.json`
   live in the XDG config directory (`~/.config/refainery` on the production
   host) and are version-controlled by the user's chezmoi repo
