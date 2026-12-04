@@ -315,7 +315,8 @@ test('host process delegates, reacts, saves native sessions, and allows interact
     assert.equal(followup, null);
     assert.equal((await f.post(`/api/pi-sessions/${key}/prompt`, { prompt: 'Not a goal' }, f.networkUrl)).status, 409);
     const root = managed.agentId === 'agent-001';
-    assert.deepEqual(entries.map(card => card.title), root ? ['Submitted goal', 'Agent returned', 'Goal report'] : ['Submitted goal', 'Goal report']);
+    assert.deepEqual(entries.map(card => card.title), root
+      ? ['Submitted goal', 'Agent spawned', 'Agent returned', 'Goal report'] : ['Submitted goal', 'Goal report']);
     const goal = entries[0], report = entries.at(-1);
     assert.equal(report.context, 'complete');
     const responseCards = await fetch(`${f.networkUrl}/api/pi-sessions/${key}?tier=1&errors=0&usage=1`)
@@ -328,16 +329,14 @@ test('host process delegates, reacts, saves native sessions, and allows interact
     if (root) {
       assert.match(goal.body[0].html, /Evaluate the host fixture/);
       assert.match(report.body[0].html, /Root finished/);
-      const returned = entries[1];
+      const [, spawned, returned] = entries;
+      assert.equal(spawned.context, 'Fixture delegation · child');
+      assert.match(spawned.body[0].html, /Child only objective/);
       assert.equal(returned.context, 'Fixture delegation · child · complete');
       assert.match(returned.body[0].html, /Exact child report: 一行/);
+      assert.ok(spawned.line < returned.line);
       const { entries: conversation } = await fetch(`${f.networkUrl}/api/pi-sessions/${key}?tier=2&errors=0`).then(r => r.json());
-      assert.deepEqual(conversation.find(card => card.title === 'Agent returned'), returned);
-      const spawned = conversation.filter(card => card.title === 'Agent spawned');
-      assert.equal(spawned.length, 1);
-      assert.equal(spawned[0].context, 'Fixture delegation · child');
-      assert.match(spawned[0].body[0].html, /Child only objective/);
-      assert.ok(spawned[0].line < returned.line);
+      assert.deepEqual(conversation.filter(card => ['Agent spawned', 'Agent returned'].includes(card.title)), [spawned, returned]);
     } else {
       assert.match(goal.body[0].html, /Child only objective/);
       assert.match(report.body[0].html, /Exact child report: 一行/);
@@ -444,7 +443,7 @@ test('mixed spawn rounds wait for all tools and use shared provider seats', { ti
       for (const tier of [1, 2]) {
         const { entries } = await fetch(`${f.url}/api/pi-sessions/${root.key}?tier=${tier}&errors=0`).then(r => r.json());
         const spawns = entries.filter(card => card.title === 'Agent spawned');
-        assert.deepEqual(spawns.map(card => card.context), tier === 1 ? [] : names.map(name => `${name} · child`));
+        assert.deepEqual(spawns.map(card => card.context), names.map(name => `${name} · child`));
         const returns = entries.filter(card => card.title === 'Agent returned');
         assert.deepEqual(returns.map(card => card.context), [`${names[0]} · child · complete`, `${names[1]} · child · blocked`]);
         assert.deepEqual(returns.map(card => card.failed), [false, true]);

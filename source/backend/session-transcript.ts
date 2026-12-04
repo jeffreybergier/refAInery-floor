@@ -112,7 +112,7 @@ function usageCard({ entry }: SessionRecord, { tier, usage: alwaysShow }: Transc
 // @relation(RF-SW-FLOOR-024, scope=range_end)
 
 // Project successful workflow receipts, not attempted, rejected or off-branch tool calls.
-function workflowReceipts(branch: SessionRecord[], managed: ManagedSession | null, tier: TranscriptFilters["tier"]) {
+function workflowReceipts(branch: SessionRecord[], managed: ManagedSession | null) {
   const receipts = new Map<number, Card>();
   if (!managed) return receipts;
   const calls = new Map<string, Entry>();
@@ -123,7 +123,7 @@ function workflowReceipts(branch: SessionRecord[], managed: ManagedSession | nul
       for (const value of array(message.content)) {
         const block = object(value);
         if (block?.type === "toolCall" && typeof block.id === "string" &&
-            (block.name === "update_goal" || (tier >= 2 && block.name === "spawn_agent"))) calls.set(block.id, block);
+            (block.name === "update_goal" || block.name === "spawn_agent")) calls.set(block.id, block);
       }
     }
     if (message?.role !== "toolResult" || typeof message.toolCallId !== "string") continue;
@@ -303,7 +303,7 @@ function cardBody(piece: Piece) {
 /** Walk persisted records in the chosen order before slicing. Only render bodies on this page. */
 export function transcriptPage(branch: SessionRecord[], managed: ManagedSession | null, goal: number | undefined,
   filters: TranscriptFilters, offset: number, afterLine?: number) {
-  const receipts = workflowReceipts(branch, managed, filters.tier);
+  const receipts = workflowReceipts(branch, managed);
   const entries = [];
   let seen = 0, nextOffset: number | null = null;
   // Catch up oldest-first across batches; each batch still displays in the
