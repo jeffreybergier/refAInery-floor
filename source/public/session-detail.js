@@ -131,12 +131,137 @@ function tokenBreakdown(usage) {
   ];
 }
 
+function statCards(items) {
+  const list = element('dl', null, 'statistics-kpis');
+  for (const [label, value, note, color] of items) {
+    const card = element('div', null, `statistics-kpi statistics-${color}`);
+    const detail = element('dd');
+    detail.append(element('span', value), element('small', note, 'statistics-note'));
+    card.append(element('dt', label), detail);
+    list.append(card);
+  }
+  return list;
+}
+
+function chartNode(tag, attrs = {}) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
+  return node;
+}
+
+function chartTitle(node, text) {
+  const title = chartNode('title');
+  title.textContent = text;
+  node.append(title);
+}
+
+function legendLabel(label, color) {
+  const key = element('span', null, 'statistics-key');
+  const swatch = element('span', null, `statistics-swatch statistics-${color}`);
+  swatch.setAttribute('aria-hidden', 'true');
+  key.append(swatch, label);
+  return key;
+}
+
+const activityDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' });
+const compactNumber = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
+const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 });
+
+function activityChart({ activity, firstActivity, lastActivity }) {
+  if (!activity) return element('p', 'Activity chart data is unavailable.', 'statistics-note statistics-empty');
+  const { widthMs, buckets, undated } = activity;
+  const peak = Math.max(0, ...buckets.map(bucket => Math.max(bucket.responses, bucket.toolCalls)));
+  if (!peak) return element('p', undated.responses ? 'Saved responses have no timestamps to plot.' : 'No saved responses to plot.', 'statistics-note statistics-empty');
+  const legend = element('div', null, 'statistics-legend');
+  legend.append(legendLabel('Assistant responses', 'cyan'), legendLabel('Tool requests', 'amber'));
+  const chart = chartNode('svg', { viewBox: '0 0 420 100', preserveAspectRatio: 'none', role: 'img',
+    'aria-label': `Responses and tool requests per ${recordedSpan(widthMs)} bucket; counts range from 0 to ${statsNumber(peak)}.` });
+  for (const y of [1, 50, 99]) chart.append(chartNode('line', { x1: 0, x2: 420, y1: y, y2: y, class: 'statistics-gridline' }));
+  const slot = 420 / buckets.length, barWidth = Math.min(16, slot * .34);
+  for (const [index, bucket] of buckets.entries()) {
+    const group = chartNode('g', { class: 'statistics-bucket' });
+    const start = new Date(Date.parse(firstActivity) + index * widthMs);
+    chartTitle(group, `${activityDate.format(start)} · ${statsNumber(bucket.responses)} responses · ${statsNumber(bucket.toolCalls)} tool requests`);
+    const center = (index + .5) * slot;
+    for (const [value, x, color] of [[bucket.responses, center - barWidth - 1, 'cyan'], [bucket.toolCalls, center + 1, 'amber']]) {
+      if (!value) continue;
+      const height = 98 * value / peak;
+      group.append(chartNode('rect', { x, y: 99 - height, width: barWidth, height, class: `statistics-${color} statistics-fill` }));
+    }
+    group.append(chartNode('rect', { x: index * slot, y: 0, width: slot, height: 100, class: 'statistics-hit-area' }));
+    chart.append(group);
+  }
+  const scale = element('div', null, 'statistics-scale');
+  scale.setAttribute('aria-hidden', 'true');
+  scale.append(element('span', compactNumber.format(peak)), element('span', '0'));
+  const layout = element('div', null, 'statistics-plot');
+  layout.append(scale, chart);
+  const bounds = element('div', null, 'statistics-times');
+  const time = iso => {
+    const node = element('time', activityDate.format(new Date(iso)));
+    node.dateTime = iso;
+    return node;
+  };
+  bounds.append(time(firstActivity));
+  if (lastActivity !== firstActivity) bounds.append(time(lastActivity));
+  const caption = `${statsNumber(buckets.length)} ${buckets.length === 1 ? 'bucket' : 'buckets'} · Up to ${recordedSpan(widthMs)} each · Local time` +
+    (undated.responses ? ` · ${statsNumber(undated.responses)} undated responses and ${statsNumber(undated.toolCalls)} associated tool requests not plotted` : '');
+  const body = element('div');
+  body.append(legend, layout, bounds, element('p', caption, 'statistics-note'));
+  return body;
+}
+
+function tokenChart(usage) {
+  const fields = [['Uncached input', 'input', 'violet'], ['Output', 'output', 'amber'],
+    ['Cache read', 'cacheRead', 'cyan'], ['Cache write', 'cacheWrite', 'mint']];
+  const total = fields.reduce((sum, [, field]) => sum + (usage.metrics[field].value ?? 0), 0);
+  const body = element('div');
+  const layout = element('div', null, 'statistics-mix-layout');
+  const ring = chartNode('svg', { viewBox: '0 0 120 120', class: 'statistics-ring', 'aria-hidden': 'true' });
+  const circle = { cx: 60, cy: 60, r: 47, fill: 'none', 'stroke-width': 14, pathLength: 100 };
+  ring.append(chartNode('circle', { ...circle, class: 'statistics-ring-track' }));
+  const legend = element('dl', null, 'statistics-mix-legend');
+  let offset = 0;
+  for (const [label, field, color] of fields) {
+    const { value, recorded } = usage.metrics[field];
+    const ratio = total && value ? value / total : 0;
+    if (ratio) {
+      const length = ratio * 100;
+      ring.append(chartNode('circle', { ...circle, transform: 'rotate(-90 60 60)', class: `statistics-${color} statistics-stroke`,
+        'stroke-dasharray': `${length} ${100 - length}`, 'stroke-dashoffset': -offset }));
+      offset += length;
+    }
+    const row = element('div');
+    const name = element('dt');
+    name.append(legendLabel(label, color));
+    if (value !== null && recorded < usage.records) name.append(element('span', ' · partial', 'statistics-note'));
+    const share = ratio > 0 && ratio < .001 ? '<0.1%' : ratio > .999 && ratio < 1 ? '>99.9%' : percent.format(ratio);
+    row.append(name, element('dd', value === null ? 'Not recorded' : `${statsNumber(value)}${total ? ` · ${share}` : ''}`));
+    legend.append(row);
+  }
+  const dial = element('div', null, 'statistics-dial');
+  const center = element('div', null, 'statistics-dial-value');
+  center.setAttribute('aria-hidden', 'true');
+  center.append(element('strong', total ? compactNumber.format(total) : '—'), element('span', 'in mix'));
+  dial.append(ring, center);
+  layout.append(dial, legend);
+  body.append(layout, element('p', 'Shares use recorded categories only. Reasoning is not added again.', 'statistics-note'));
+  return body;
+}
+
 function renderStatistics(data) {
   const { usage, assistantUsage, otherUsage } = data;
-  byId('statistics-headline').replaceChildren(metrics([
-    ['Recorded span', recordedSpan(data.spanMs)], ['Assistant responses', statsNumber(data.assistantResponses)],
-    ['Tool requests', statsNumber(data.toolCalls)], ['Recorded tokens', recorded(usage, 'totalTokens')],
+  const total = usage.metrics.totalTokens;
+  const tokenNote = total.value === null ? 'Usage unavailable' : total.recorded < usage.records
+    ? `${statsNumber(total.recorded)} of ${statsNumber(usage.records)} records` : 'Includes other saved usage';
+  byId('statistics-headline').replaceChildren(statCards([
+    ['Recorded span', recordedSpan(data.spanMs), 'First to last saved activity', 'violet'],
+    ['Assistant responses', statsNumber(data.assistantResponses), 'All saved branches', 'cyan'],
+    ['Tool requests', statsNumber(data.toolCalls), 'Requests, not executions', 'amber'],
+    ['Recorded tokens', total.value === null ? '—' : statsNumber(total.value), tokenNote, 'mint'],
   ]));
+  byId('statistics-activity-plot').replaceChildren(activityChart(data));
+  byId('statistics-token-mix').replaceChildren(tokenChart(usage));
   byId('statistics-usage').replaceChildren(metrics([
     ['First recorded', data.firstActivity ? displayDate(data.firstActivity) : 'Not recorded'],
     ['Last recorded', data.lastActivity ? displayDate(data.lastActivity) : 'Not recorded'],
@@ -152,7 +277,7 @@ function renderStatistics(data) {
   byId('statistics-tools').replaceChildren(data.byTool.length ? metrics(data.byTool.map(({ name, calls }) =>
     [name ?? 'Unknown tool', statsNumber(calls)])) : element('p', 'No tool requests recorded.', 'statistics-note'));
   statisticsStatus.textContent = data.unreadable ? `${statsNumber(data.unreadable)} unreadable ${data.unreadable === 1 ? 'record' : 'records'} skipped. Statistics may be incomplete.` : '';
-  byId('statistics-breakdown').hidden = false;
+  byId('statistics-dashboard').hidden = byId('statistics-breakdown').hidden = false;
 }
 
 async function refreshStatistics(revision) {
@@ -588,8 +713,7 @@ visibleSessionStream(`/api/pi-sessions/events?key=${key}`, 'session', {
     else {
       statisticsRequest?.controller.abort();
       statisticsRequest = statisticsRevision = undefined;
-      byId('session-statistics').hidden = byId('statistics-breakdown').hidden = true;
-      byId('statistics-headline').replaceChildren();
+      byId('session-statistics').hidden = byId('statistics-dashboard').hidden = byId('statistics-breakdown').hidden = true;
       followup = null;
       renderFollowup();
       status.textContent = 'Session not found.';

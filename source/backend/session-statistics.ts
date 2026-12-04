@@ -48,6 +48,20 @@ interface ResponseUsage {
   usage: RecordedUsage | null;
 }
 
+function activityBuckets(first: number | undefined, last: number | undefined, responses: [number | undefined, number][]) {
+  const widthMs = first === undefined || last === undefined ? null : Math.max(1000, Math.ceil((last - first + 1) / 20));
+  const buckets = widthMs === null || first === undefined || last === undefined ? []
+    : Array.from({ length: Math.floor((last - first) / widthMs) + 1 }, () => ({ responses: 0, toolCalls: 0 }));
+  const undated = { responses: 0, toolCalls: 0 };
+  for (const [timestamp, calls] of responses) {
+    const bucket = timestamp === undefined || first === undefined || widthMs === null
+      ? undated : buckets[Math.floor((timestamp - first) / widthMs)];
+    bucket.responses++;
+    bucket.toolCalls += calls;
+  }
+  return { widthMs, buckets, undated };
+}
+
 /** Project the saved session, not any one branch or the transcript filters. */
 export function sessionStatistics(header: Entry, entries: SessionRecord[], unreadable: number) {
   let first = time(header.timestamp), last = first;
@@ -55,6 +69,7 @@ export function sessionStatistics(header: Entry, entries: SessionRecord[], unrea
   const seen = new Set<string>();
   const usage = usageTotals(), assistantUsage = usageTotals(), otherUsage = usageTotals();
   const responses: ResponseUsage[] = [];
+  const responseActivity: [number | undefined, number][] = [];
   const models = new Map<string, ModelUsage>();
   const tools = new Map<string | null, number>();
   for (const { line, entry } of entries) {
@@ -69,14 +84,19 @@ export function sessionStatistics(header: Entry, entries: SessionRecord[], unrea
       last = last === undefined ? timestamp : Math.max(last, timestamp);
     }
     const assistant = message?.role === "assistant";
+    let calls = 0;
     if (assistant && Array.isArray(message.content)) {
       for (const item of message.content) {
         const call = object(item);
         if (call?.type !== "toolCall") continue;
         const name = attribution(call.name);
         tools.set(name, (tools.get(name) ?? 0) + 1);
-        toolCalls++;
+        calls++;
       }
+    }
+    if (assistant) {
+      toolCalls += calls;
+      responseActivity.push([timestamp, calls]);
     }
     const source = assistant || (message?.role === "toolResult" && "usage" in message) ? message
       : entry.type === "usage" || entry.type === "compaction" || entry.type === "branch_summary" ? entry : null;
@@ -97,6 +117,7 @@ export function sessionStatistics(header: Entry, entries: SessionRecord[], unrea
     lastActivity: last === undefined ? null : new Date(last).toISOString(),
     spanMs: first === undefined || last === undefined ? null : last - first,
     assistantResponses: responses.length, toolCalls, unreadable, usage, assistantUsage, otherUsage,
+    activity: activityBuckets(first, last, responseActivity),
     byModel: [...models.values()],
     byTool: [...tools].map(([name, calls]) => ({ name, calls })).sort((a, b) => b.calls - a.calls),
   } };

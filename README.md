@@ -54,9 +54,11 @@ separately; the reasoning and image counts in the breakdown are already included
 in output.
 
 **Session statistics** summarizes all saved branches, regardless of transcript
-filters, for both managed and unmanaged sessions. Recorded span uses the Pi
-session header and saved entry timestamps; it is not active execution time.
-Tool requests include calls that never executed. Recorded tokens include
+filters, for both managed and unmanaged sessions. The dashboard above the filters
+shows response and tool-request activity over time and the mix of recorded token
+categories. Recorded span uses the Pi session header and saved entry timestamps;
+it is not active execution time. Tool requests include calls that never executed.
+Recorded tokens include
 assistant responses and other saved usage such as compaction. The breakdown
 shows coverage for partially recorded fields, attributes totals only to recorded
 providers and models, and groups tool requests by name. Recorded costs are not

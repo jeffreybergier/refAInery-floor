@@ -131,6 +131,11 @@ test('statistics account for saved branches and background usage without assumin
   const stats = await index.statistics(key);
   assert.deepEqual([stats.firstActivity, stats.lastActivity, stats.spanMs], [at('00'), at('08'), 8000]);
   assert.deepEqual([stats.assistantResponses, stats.toolCalls, stats.unreadable], [3, 4, 1]);
+  assert.equal(stats.activity.widthMs, 1000);
+  assert.deepEqual(stats.activity.buckets.flatMap(({ responses, toolCalls }, i) => responses ? [[i, responses, toolCalls]] : []),
+    [[1, 1, 1], [2, 1, 1], [4, 1, 2]]);
+  assert.equal(stats.activity.buckets.length, 9);
+  assert.deepEqual(stats.activity.undated, { responses: 0, toolCalls: 0 });
   assert.equal(stats.usage.records, 4);
   assert.deepEqual(stats.usage.metrics.totalTokens, { value: 108, recorded: 3 });
   assert.deepEqual(stats.usage.metrics.reasoning, { value: 4, recorded: 1 });
@@ -153,8 +158,12 @@ test('statistics account for saved branches and background usage without assumin
   const responses = await index.responseUsage(desktop.key, 0);
   assert.deepEqual(responses.responses.map(({ model, usage, timestamp }) => [model, usage?.tokens.totalTokens ?? null, timestamp]),
     [['first', 88, at('01')], ['second', 5, at('04')], [null, null, at('02')]]);
-  await appendFile(f.managed, '\n');
-  assert.equal((await index.statistics(key)).assistantResponses, 4);
+  await appendFile(f.managed, '\n' + jsonl(response('undated', 'in-flight', { content: [call('read', '5')] })));
+  const appended = await index.statistics(key);
+  assert.equal(appended.assistantResponses, 5);
+  assert.equal(appended.activity.buckets.length, 20);
+  assert.deepEqual(appended.activity.buckets.at(-1), { responses: 1, toolCalls: 0 });
+  assert.deepEqual(appended.activity.undated, { responses: 1, toolCalls: 1 });
 });
 
 test('statistics endpoints return metadata only and page saved responses', async t => {

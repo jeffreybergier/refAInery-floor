@@ -36,11 +36,29 @@
       </div>
       <div id="session-header"></div>
       <section id="session-statistics" class="session-statistics" aria-labelledby="statistics-title" hidden>
-        <h2 id="statistics-title">Session statistics</h2>
+        <header class="statistics-header">
+          <div>
+            <p class="statistics-eyebrow">Pi / Analytics</p>
+            <h2 id="statistics-title">Session statistics</h2>
+          </div>
+          <span class="statistics-scope">All saved branches</span>
+        </header>
         <p id="statistics-status" class="statistics-note" role="status"></p>
-        <div id="statistics-headline"></div>
+        <div id="statistics-dashboard" hidden>
+          <div id="statistics-headline"></div>
+          <div class="statistics-charts">
+            <figure class="statistics-card statistics-activity" aria-labelledby="statistics-activity-title">
+              <h3 id="statistics-activity-title">Activity over time</h3>
+              <div id="statistics-activity-plot"></div>
+            </figure>
+            <figure class="statistics-card" aria-labelledby="statistics-mix-title">
+              <h3 id="statistics-mix-title">Token mix</h3>
+              <div id="statistics-token-mix"></div>
+            </figure>
+          </div>
+        </div>
         <details id="statistics-breakdown" hidden>
-          <summary>Usage breakdown</summary>
+          <summary>Exact figures and breakdowns</summary>
           <p class="statistics-note">Totals cover all saved branches, regardless of the transcript view. Costs are not confirmed charges.</p>
           <div id="statistics-usage"></div>
           <details>
