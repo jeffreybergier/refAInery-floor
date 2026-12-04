@@ -7,7 +7,7 @@ handles model and tool execution for each agent.
 
 ## Run locally
 
-1. Install Node 22.19+ and Pi 1.7.x. Configure and authenticate your models in Pi.
+1. Install Node 22.19+ and the Pi CLI (any version). Configure and authenticate your models in Pi.
 2. Deploy the agent configuration to `${XDG_CONFIG_HOME:-$HOME/.config}/refainery`.
    See [host setup](docs/host-pi.md) for the file list, state paths, and overrides.
 3. Run `npm ci` and `npm start`. Open `http://127.0.0.1:8000/` to browse Pi

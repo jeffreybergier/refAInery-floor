@@ -1,6 +1,7 @@
 # Running refAInery with Pi
 
-Use Node 22.19+ and the installed Pi CLI 1.7.x. The Node coordinator owns
+Use Node 22.19+ and the installed Pi CLI; no Pi version is pinned, the reported
+version is only shown in status. The Node coordinator owns
 intake, shared provider capacity, grouped delegation and SQLite coordinator state. Each
 agent instance runs in its own native `pi --mode rpc` process in the request
 workspace; a parent resumes its original session when a child returns.

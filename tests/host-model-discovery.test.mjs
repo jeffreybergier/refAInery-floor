@@ -1,11 +1,12 @@
 // Host discovery tests (source/backend/host-models.ts discoverHostPi/hostPolicy)
 // against a scripted fake `pi` executable selected via REFAINERY_PI_BIN. Covers
-// rejection of malformed host.json policies before Pi is ever run, the Pi 1.7.x
-// version gate, the offline / non-persisted discovery RPC, default-model and
-// capacity resolution, and the frozen per-binding model metadata: model
-// identity, context window, reasoning flag, supported inputs and a valid
-// output limit are retained while credentials and transport configuration are
-// absent by construction (the fake advertises them; nothing copies them).
+// rejection of malformed host.json policies before Pi is ever run, the host Pi
+// version being recorded rather than gated, the offline / non-persisted
+// discovery RPC, default-model and capacity resolution, and the frozen
+// per-binding model metadata: model identity, context window, reasoning flag,
+// supported inputs and a valid output limit are retained while credentials and
+// transport configuration are absent by construction (the fake advertises
+// them; nothing copies them).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -90,11 +91,18 @@ test('malformed host.json policies are rejected as invalid before Pi is run', as
 });
 
 // @relation(RF-SWT-FLOOR-054, scope=line, role=Test)
-test('an unsupported Pi version is refused and discovery never runs for it', async t => {
+test('any Pi version is accepted and only reported, never gated', async t => {
   const config = await configDir(t);
-  const { executable } = await fakePi(t, { version: '2.0.0', models: [], selected: undefined });
+  // A version far outside the historically validated range still discovers.
+  const { dir, executable } = await fakePi(t, { version: '2.0.0', models: [model('fixture', 'm')],
+    selected: model('fixture', 'm') });
   useFakePi(t, executable);
-  await assert.rejects(discoverHostPi(config), /validated with Pi 1\.7\.x/);
+  const pi = await discoverHostPi(config);
+  assert.equal(pi.version, '2.0.0');
+  assert.deepEqual(pi.defaultModel, { provider: 'fixture', model: 'm' });
+  // Discovery really ran: the fake recorded its rpc argv.
+  const argvRecord = JSON.parse(await readFile(join(dir, 'argv.json'), 'utf8'));
+  assert.ok(argvRecord.argv.includes('--offline'));
 });
 
 // @relation(RF-SWT-FLOOR-054, scope=line, role=Test)

@@ -4,9 +4,9 @@
 
 - Work from the application checkout. The primary runtime is the host Node
   server and the user's installed Pi CLI. Run `npm run check`, `npm test`, and
-  `npm run test:host` (Pi 1.7.x). The host integration tests use a temporary Pi
-  profile, temporary coordinator state and a loopback model fixture. Never
-  authorize live or paid execution to validate changes.
+  `npm run test:host` (any installed Pi version). The host integration tests
+  use a temporary Pi profile, temporary coordinator state and a loopback model
+  fixture. Never authorize live or paid execution to validate changes.
 - Do not restart a live service without an explicit request.
 - Agent definitions, lifecycle prompts, `host.json`, and shared `guidance.json`
   live in the XDG config directory (`~/.config/refainery` on the production

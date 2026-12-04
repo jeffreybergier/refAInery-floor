@@ -54,10 +54,11 @@ export async function discoverHostPi(config: string): Promise<HostPi> {
   const managed = join(home, ".pi/agent/bin/pi");
   const executable = env.REFAINERY_PI_BIN ??
     (await access(managed, constants.X_OK).then(() => managed, () => "pi"));
+  // The reported version is recorded for status and catalog reporting only.
+  // Any Pi that answers --version is used; discovery itself decides usability.
   let version;
   try { version = (await exec(executable, ["--version"], { env, timeout: 10_000 })).stdout.trim(); }
   catch { throw new Error("Could not run host Pi; check REFAINERY_PI_BIN and PATH"); }
-  if (!/^1\.7\.\d+$/.test(version)) throw new Error("This host runner has been validated with Pi 1.7.x only");
   // A neutral cwd avoids loading project-specific model or context state during discovery.
   const rpc = new PiRpc(executable, [...hostResourceFlags, "--offline", "--no-session", "--no-context-files"], home, env);
   let models: PiModel[], selected: PiModel | undefined;
