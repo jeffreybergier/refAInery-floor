@@ -35,6 +35,24 @@
         </div>
       </div>
       <div id="session-header"></div>
+      <section id="session-statistics" class="session-statistics" aria-labelledby="statistics-title" hidden>
+        <h2 id="statistics-title">Session statistics</h2>
+        <p id="statistics-status" class="statistics-note" role="status"></p>
+        <div id="statistics-headline"></div>
+        <details id="statistics-breakdown" hidden>
+          <summary>Usage breakdown</summary>
+          <p class="statistics-note">Totals cover all saved branches, regardless of the transcript view. Costs are not confirmed charges.</p>
+          <div id="statistics-usage"></div>
+          <details>
+            <summary>By provider and model</summary>
+            <div id="statistics-models"></div>
+          </details>
+          <details>
+            <summary>By tool</summary>
+            <div id="statistics-tools"></div>
+          </details>
+        </details>
+      </section>
       <!-- @relation(RF-SW-FLOOR-056, scope=range_start, role=Implementation) -->
       <section class="transcript-controls" aria-label="Transcript filters">
         <div class="transcript-filter-row">

@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { managedEntryType, type ManagedSession } from "../pi-session-marker.ts";
 import { object, transcriptPage, type Entry, type SessionRecord, type TranscriptFilters } from "./session-transcript.ts";
+import { sessionStatistics } from "./session-statistics.ts";
 
 export interface SessionSummary {
   key: string;
@@ -93,7 +94,9 @@ function parseTranscript(content: string, key: string, modified: number, revisio
     (typeof record.entry.id === "string" && !parents.has(record.entry.id))) : [];
   const complete = content.slice(0, content.lastIndexOf("\n") + 1);
   const fingerprint = cursorHash(complete);
-  return { ...describe(header, entries, key, modified, revision), entries, byId, latest, tips, unreadable, complete, fingerprint };
+  let statistics: ReturnType<typeof sessionStatistics> | undefined;
+  return { ...describe(header, entries, key, modified, revision), entries, byId, latest, tips, unreadable, complete, fingerprint,
+    statistics: () => statistics ??= sessionStatistics(header, entries, unreadable) };
 }
 
 const cursorHash = (value: string) => createHash("sha256").update(value).digest("base64url");
@@ -245,6 +248,19 @@ export class PiSessionIndex {
 
   // @relation(RF-SW-FLOOR-019, scope=range_end)
 
+  async statistics(key: string) {
+    const { snapshot } = await this.loadTranscript(key);
+    return { revision: snapshot.fingerprint, ...snapshot.statistics().summary };
+  }
+
+  async responseUsage(key: string, offset: number) {
+    const { snapshot } = await this.loadTranscript(key);
+    const { responses } = snapshot.statistics();
+    const page = responses.slice(offset, offset + 50);
+    const next = offset + page.length;
+    return { revision: snapshot.fingerprint, responses: page, nextOffset: next < responses.length ? next : null };
+  }
+
   async detail(key: string, tip: number | null, offset: number, filters: TranscriptFilters, after?: string) {
     const { snapshot } = await this.loadTranscript(key);
     const { summary, name, goal, entries, byId, latest, tips, unreadable } = snapshot;
@@ -295,6 +311,7 @@ export class PiSessionIndex {
     // The list can use a prompt as a title. Tier 1 must not expose an unselected prompt this way.
     // @relation(RF-SW-FLOOR-042, scope=line, role=Implementation)
     return { summary: filters.tier === 1 ? { ...summary, title: name || "Untitled session" } : summary,
+      statisticsRevision: fingerprint,
       unreadable: filters.errors || filters.tier >= 3 ? unreadable : 0,
       tip: tips.length ? selected?.line ?? null : null, latest: tips.length ? latest?.line ?? null : null,
       pageTip: selected?.line ?? null,

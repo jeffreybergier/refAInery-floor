@@ -53,6 +53,21 @@ model response, not just those cards. Input, cache reads, and cache writes are s
 separately; the reasoning and image counts in the breakdown are already included
 in output.
 
+**Session statistics** summarizes all saved branches, regardless of transcript
+filters, for both managed and unmanaged sessions. Recorded span uses the Pi
+session header and saved entry timestamps; it is not active execution time.
+Tool requests include calls that never executed. Recorded tokens include
+assistant responses and other saved usage such as compaction. The breakdown
+shows coverage for partially recorded fields, attributes totals only to recorded
+providers and models, and groups tool requests by name. Recorded costs are not
+confirmed charges.
+
+`GET /api/pi-sessions/:key/statistics` returns the summary and breakdowns;
+`GET /api/pi-sessions/:key/statistics/responses?offset=0` pages through the
+response-level usage in saved order without returning transcript text or tool
+arguments. Both return an opaque `revision` so clients can detect a change
+between reads. Statistics are reconstructed from JSONL, not written back to it.
+
 The server filters and orders each page before sending it and renders Markdown
 without raw HTML or embedded remote images. Pasted Unicode terminal tables also
 render as tables; fenced code stays literal. The viewer does not consult coordinator

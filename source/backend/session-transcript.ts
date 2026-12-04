@@ -25,10 +25,10 @@ const imageBlock = (block: Entry | null): block is Entry & { mimeType: string; d
 
 type Piece = { format: "markdown" | "plain"; text: string } | { format: "image"; mimeType: string; data: string }
   | { format: "json"; value: unknown };
-const tokenKeys = ["input", "cacheRead", "cacheWrite", "output", "totalTokens", "reasoning", "imageOutput", "cacheWrite1h"] as const;
+export const tokenKeys = ["input", "cacheRead", "cacheWrite", "output", "totalTokens", "reasoning", "imageOutput", "cacheWrite1h"] as const;
 const costKeys = ["input", "cacheRead", "cacheWrite", "output", "total"] as const;
 type Numbers<Key extends string> = Partial<Record<Key, number>>;
-interface UsageView {
+export interface UsageView {
   tokens: Numbers<typeof tokenKeys[number]>;
   cost?: Numbers<typeof costKeys[number]> & { totalFromProvider: boolean };
   durationMs?: number;
@@ -72,6 +72,15 @@ function pickNumbers<Key extends string>(record: Entry, keys: readonly Key[]): N
   return values;
 }
 
+export function readUsage(source: Entry): Pick<UsageView, "tokens" | "cost"> | undefined {
+  const raw = object(source.usage);
+  if (!raw) return;
+  const tokens = pickNumbers(raw, tokenKeys), rawCost = object(raw.cost);
+  const costs = rawCost ? pickNumbers(rawCost, costKeys) : undefined;
+  const cost = costs && Object.keys(costs).length ? { ...costs, totalFromProvider: rawCost?.totalFromProvider === true } : undefined;
+  if (cost || Object.keys(tokens).length) return { tokens, cost };
+}
+
 // @relation(RF-SW-FLOOR-024, scope=range_start, role=Implementation)
 function responseTier(content: unknown): TranscriptFilters["tier"] {
   if (typeof content === "string" && content.trim()) return 2;
@@ -89,23 +98,20 @@ function responseTier(content: unknown): TranscriptFilters["tier"] {
 function usageCard({ entry }: SessionRecord, { tier, usage: alwaysShow }: TranscriptFilters): Card | undefined {
   if (tier === 1 && !alwaysShow) return;
   const source = entry.type === "message" ? object(entry.message) : entry;
-  const raw = object(source?.usage);
-  if (!source || !raw) return;
+  if (!source) return;
   const isAssistant = source.role === "assistant" && entry.type === "message";
   const isTool = source.role === "toolResult" && entry.type === "message";
   const background = entry.type === "usage";
   if (!isAssistant && !isTool && !background && entry.type !== "compaction" && entry.type !== "branch_summary") return;
   if (!alwaysShow && tier < 4 && tier < (isAssistant ? responseTier(source.content) : 3)) return;
-  const tokens = pickNumbers(raw, tokenKeys), rawCost = object(raw.cost);
-  const costs = rawCost ? pickNumbers(rawCost, costKeys) : undefined;
-  const cost = costs && Object.keys(costs).length ? { ...costs, totalFromProvider: rawCost?.totalFromProvider === true } : undefined;
-  if (!cost && !Object.keys(tokens).length) return;
+  const usage = readUsage(source);
+  if (!usage) return;
   const operation = background ? string(entry.kind) : undefined;
   const title = isAssistant ? "Model usage" : isTool ? "Tool usage" : entry.type === "compaction" ? "Compaction usage"
     : entry.type === "branch_summary" ? "Branch summary usage" : operation === "cache_warm" ? "Cache warming usage" : "Background usage";
   const model = modelLabel(source.provider, string(source.responseModel) || source.model);
   const context = isTool ? string(source.toolName) : [model, operation === "cache_warm" ? undefined : operation].filter(Boolean).join(" · ");
-  return { kind: "usage", title, context, body: [], usage: { tokens, cost, durationMs: nonnegative(source.durationMs),
+  return { kind: "usage", title, context, body: [], usage: { ...usage, durationMs: nonnegative(source.durationMs),
     stopReason: isAssistant ? string(source.stopReason) : undefined } };
 }
 

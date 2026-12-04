@@ -118,6 +118,16 @@ try {
   assert.equal(await page.getByText('Alternative reply', { exact: true }).count(), 0);
   assert.equal(await page.evaluate(() => window.pwned), undefined);
   assert.equal(await page.locator('#session-entries script').count(), 0);
+  const stats = page.getByRole('region', { name: 'Session statistics' });
+  const responseCount = count => stats.locator('#statistics-headline').getByText(String(count), { exact: true });
+  await responseCount(57).waitFor();
+  await stats.locator('#statistics-headline').getByText(/\(1 of 57 records\)/).waitFor();
+  await stats.getByText('Usage breakdown', { exact: true }).click();
+  await stats.getByText('By provider and model', { exact: true }).click();
+  await stats.getByRole('heading', { name: 'fixture / test-model' }).waitFor();
+  await stats.getByText('By tool', { exact: true }).click();
+  await stats.getByText('fixture_tool', { exact: true }).waitFor();
+  await stats.getByText('Usage breakdown', { exact: true }).click();
   const timeline = page.getByRole('region', { name: 'Transcript', exact: true });
   const tier = page.getByRole('combobox', { name: 'Detail tier' });
   const order = page.getByRole('combobox', { name: 'Order' });
@@ -168,6 +178,7 @@ try {
   await appendFile(f.managed, jsonl(message('assistant', 'live-reply', 'page-49', 'Saved live reply')));
   const liveTail = page.getByRole('region', { name: 'Live entries after unloaded history' });
   await liveTail.getByText('Saved live reply', { exact: true }).waitFor();
+  await responseCount(58).waitFor();
   await page.getByRole('button', { name: 'New messages' }).waitFor();
   assert.equal(await existingCard.evaluate(node => node.isConnected), true);
   assert.equal(await collapse.getAttribute('aria-expanded'), 'true');
@@ -232,6 +243,7 @@ try {
   const branch = page.getByRole('combobox', { name: 'Branch' });
   await branch.selectOption({ label: await branch.locator('option').filter({ hasText: '· old ·' }).textContent() });
   await page.getByText('Alternative reply', { exact: true }).waitFor();
+  await responseCount(59).waitFor();
   assert.equal(await page.getByText('Latest reply', { exact: true }).count(), 0);
   await tier.selectOption('2');
   await timeline.getByText('Alternative reply', { exact: true }).waitFor();

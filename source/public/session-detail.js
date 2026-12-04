@@ -98,6 +98,82 @@ function usageView({ tokens, cost, durationMs, stopReason }) {
 
 // @relation(RF-SW-FLOOR-053, scope=range_end)
 
+let statisticsRevision, statisticsRequest;
+const statisticsStatus = byId('statistics-status');
+const statsNumber = value => number.format(value);
+
+function recorded(totals, field, format = statsNumber) {
+  const { value, recorded } = totals.metrics[field];
+  if (value === null) return totals.records ? 'Not recorded' : '—';
+  return format(value) + (recorded < totals.records ? ` (${statsNumber(recorded)} of ${statsNumber(totals.records)} records)` : '');
+}
+
+function recordedSpan(ms) {
+  if (ms === null) return 'Not recorded';
+  if (ms < 1000) return `${statsNumber(ms)} ms`;
+  const seconds = Math.floor(ms / 1000), minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60);
+  return [hours && `${statsNumber(hours)}h`, minutes % 60 && `${minutes % 60}m`, seconds % 60 && `${seconds % 60}s`]
+    .filter(Boolean).join(' ');
+}
+
+function costMetric(usage) {
+  const { recorded: count } = usage.metrics.cost;
+  const label = !count ? 'Cost' : usage.providerCostRecords === count ? 'Reported cost'
+    : usage.providerCostRecords ? 'Reported + estimated cost' : 'Estimated cost';
+  return [label, recorded(usage, 'cost', value => dollars.format(value))];
+}
+
+function tokenBreakdown(usage) {
+  return [
+    ['Uncached input', recorded(usage, 'input')], ['Output', recorded(usage, 'output')],
+    ['Reasoning (as recorded)', recorded(usage, 'reasoning')], ['Cache read', recorded(usage, 'cacheRead')],
+    ['Cache write', recorded(usage, 'cacheWrite')], costMetric(usage),
+  ];
+}
+
+function renderStatistics(data) {
+  const { usage, assistantUsage, otherUsage } = data;
+  byId('statistics-headline').replaceChildren(metrics([
+    ['Recorded span', recordedSpan(data.spanMs)], ['Assistant responses', statsNumber(data.assistantResponses)],
+    ['Tool requests', statsNumber(data.toolCalls)], ['Recorded tokens', recorded(usage, 'totalTokens')],
+  ]));
+  byId('statistics-usage').replaceChildren(metrics([
+    ['First recorded', data.firstActivity ? displayDate(data.firstActivity) : 'Not recorded'],
+    ['Last recorded', data.lastActivity ? displayDate(data.lastActivity) : 'Not recorded'],
+    ['Assistant tokens', recorded(assistantUsage, 'totalTokens')], ['Other recorded tokens', recorded(otherUsage, 'totalTokens')],
+    ...tokenBreakdown(usage),
+  ]));
+  const models = document.createDocumentFragment();
+  for (const model of data.byModel) {
+    models.append(element('h3', `${model.provider ?? 'Unknown provider'} / ${model.model ?? 'Unknown model'}`),
+      metrics([['Recorded tokens', recorded(model.usage, 'totalTokens')], ...tokenBreakdown(model.usage)]));
+  }
+  byId('statistics-models').replaceChildren(models.childNodes.length ? models : element('p', 'No model usage recorded.', 'statistics-note'));
+  byId('statistics-tools').replaceChildren(data.byTool.length ? metrics(data.byTool.map(({ name, calls }) =>
+    [name ?? 'Unknown tool', statsNumber(calls)])) : element('p', 'No tool requests recorded.', 'statistics-note'));
+  statisticsStatus.textContent = data.unreadable ? `${statsNumber(data.unreadable)} unreadable ${data.unreadable === 1 ? 'record' : 'records'} skipped. Statistics may be incomplete.` : '';
+  byId('statistics-breakdown').hidden = false;
+}
+
+async function refreshStatistics(revision) {
+  if (statisticsRevision === revision || statisticsRequest?.revision === revision) return;
+  statisticsRequest?.controller.abort();
+  const pending = statisticsRequest = { revision, controller: new AbortController() };
+  byId('session-statistics').hidden = false;
+  if (!statisticsRevision) statisticsStatus.textContent = 'Loading statistics…';
+  try {
+    const data = await read(`/api/pi-sessions/${key}/statistics`, pending.controller.signal);
+    if (statisticsRequest !== pending) return;
+    renderStatistics(data);
+    statisticsRevision = data.revision;
+  } catch {
+    if (statisticsRequest === pending) statisticsStatus.textContent = statisticsRevision
+      ? 'Statistics could not refresh. Showing the last available totals.' : 'Statistics are unavailable.';
+  } finally {
+    if (statisticsRequest === pending) statisticsRequest = null;
+  }
+}
+
 // @relation(RF-SW-FLOOR-054, scope=range_start, role=Implementation)
 function entrySource(line, timestamp) {
   const source = element('span', null, 'transcript-source');
@@ -266,7 +342,8 @@ function markThisRead() {
 
 // @relation(RF-SW-FLOOR-055, scope=range_end)
 
-function renderHeader({ summary, tips, latest, job, followup: nextFollowup }) {
+function renderHeader({ summary, tips, latest, job, followup: nextFollowup, statisticsRevision }) {
+  void refreshStatistics(statisticsRevision);
   followup = nextFollowup;
   renderFollowup();
   title.textContent = summary.title;
@@ -508,7 +585,15 @@ void show();
 visibleSessionStream(`/api/pi-sessions/events?key=${key}`, 'session', {
   session({ available }) {
     if (available) void updateLive();
-    else { followup = null; renderFollowup(); status.textContent = 'Session not found.'; }
+    else {
+      statisticsRequest?.controller.abort();
+      statisticsRequest = statisticsRevision = undefined;
+      byId('session-statistics').hidden = byId('statistics-breakdown').hidden = true;
+      byId('statistics-headline').replaceChildren();
+      followup = null;
+      renderFollowup();
+      status.textContent = 'Session not found.';
+    }
   },
 }, () => void updateLive());
 // @relation(RF-SW-FLOOR-058, scope=range_end)

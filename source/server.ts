@@ -244,6 +244,16 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           sendJSON(200, { sessions: sessions.map(session => withReadState(session, receipts.get(session.key))) });
         // @relation(RF-SW-FLOOR-021, scope=range_end)
         } else {
+          const statistics = /^\/api\/pi-sessions\/([a-f0-9]{64})\/statistics(\/responses)?$/.exec(pathname);
+          if (statistics) {
+            const [, key, responses] = statistics;
+            const offset = params.get("offset");
+            if (params.size && (!responses || params.size !== 1 || offset === null || !/^\d{1,9}$/.test(offset))) {
+              throw new PiSessionError(400, "Invalid statistics page.");
+            }
+            sendJSON(200, responses ? await piSessions.responseUsage(key, Number(offset)) : await piSessions.statistics(key));
+            return;
+          }
           const key = /^\/api\/pi-sessions\/([a-f0-9]{64})$/.exec(pathname)?.[1];
           if (!key) throw new PiSessionError(404, "Session not found.");
           const offset = params.get("offset") ?? "0", tip = params.get("tip");

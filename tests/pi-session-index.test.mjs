@@ -104,6 +104,87 @@ function status(port, path, headers, localAddress) {
   });
 }
 
+test('statistics account for saved branches and background usage without assuming missing metrics are zero', async t => {
+  const f = await fixture(t);
+  const response = (id, parent, details, timestamp) => entry('message', id, parent, { timestamp,
+    message: { role: 'assistant', content: [], ...details } });
+  const call = (name, id) => ({ type: 'toolCall', name, id, arguments: { input: 'private-tool-arguments' } });
+  const at = seconds => `2026-11-29T16:03:${seconds}.000Z`;
+  const first = response('a', 'ask', { provider: 'one', model: 'first', content: [call('read', '1')],
+    usage: { input: 10, output: 8, reasoning: 4, cacheRead: 70, cacheWrite: 0, totalTokens: 88,
+      cost: { total: 0, totalFromProvider: true } } }, at('01'));
+  const alternate = response('b', 'a', { provider: 'two', model: 'second', content: [call('read', '2'), call('update_goal', '3')],
+    usage: { input: 2, output: 3, cacheRead: 0, cacheWrite: 0, totalTokens: 5 }, stopReason: 'length' }, at('04'));
+  const otherBranch = response('c', 'a', { content: [call('search', '4')], timestamp: Date.parse(at('02')) });
+  const compact = entry('compaction', 'd', 'c', { timestamp: at('08'), summary: 'private-compaction',
+    usage: { input: 12, output: 3, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { total: 0.25 } } });
+  await writeFile(f.managed, jsonl(header('managed'), entry('custom', 'm', null, { customType: 'refainery.session',
+    data: { v: 1, sessionId: 'managed', runId: 'run-test', agentId: 'agent-001' } }),
+    message('user', 'ask', 'm', 'private-prompt'), first, alternate, otherBranch, first, compact) + 'INVALID\n' +
+    jsonl(response('in-flight', 'd', {}, at('59'))).trimEnd());
+  await appendFile(f.desktop, jsonl(first, alternate, otherBranch, compact));
+  const index = new PiSessionIndex(f.sessions, f.cache);
+  t.after(() => index.close());
+  const { key } = byId(await index.list(), 'managed');
+  const detail = await index.detail(key, null, 0, activity);
+  assert.equal(detail.summary.managed.agentId, 'agent-001');
+  const stats = await index.statistics(key);
+  assert.deepEqual([stats.firstActivity, stats.lastActivity, stats.spanMs], [at('00'), at('08'), 8000]);
+  assert.deepEqual([stats.assistantResponses, stats.toolCalls, stats.unreadable], [3, 4, 1]);
+  assert.equal(stats.usage.records, 4);
+  assert.deepEqual(stats.usage.metrics.totalTokens, { value: 108, recorded: 3 });
+  assert.deepEqual(stats.usage.metrics.reasoning, { value: 4, recorded: 1 });
+  assert.deepEqual(stats.usage.metrics.cacheWrite, { value: 0, recorded: 3 });
+  assert.deepEqual(stats.usage.metrics.cost, { value: 0.25, recorded: 2 });
+  assert.equal(stats.usage.providerCostRecords, 1);
+  assert.deepEqual(stats.assistantUsage.metrics.cost, { value: 0, recorded: 1 });
+  assert.equal(stats.assistantUsage.metrics.totalTokens.value, 93);
+  assert.equal(stats.otherUsage.metrics.totalTokens.value, 15);
+  await index.detail(key, detail.tips.find(tip => tip.id === 'b').line, 0, { ...activity, tier: 1 });
+  assert.deepEqual(await index.statistics(key), stats);
+  await index.close();
+  assert.deepEqual(await index.statistics(key), stats);
+  const desktop = byId(await index.list(), 'desktop');
+  assert.equal(desktop.managed, null);
+  const unmanaged = await index.statistics(desktop.key);
+  assert.deepEqual(unmanaged.byModel.map(({ provider, model, usage }) => [provider, model, usage.metrics.totalTokens.value]),
+    [['one', 'first', 88], ['two', 'second', 5], [null, null, 15]]);
+  assert.deepEqual(unmanaged.byTool, [{ name: 'read', calls: 2 }, { name: 'update_goal', calls: 1 }, { name: 'search', calls: 1 }]);
+  const responses = await index.responseUsage(desktop.key, 0);
+  assert.deepEqual(responses.responses.map(({ model, usage, timestamp }) => [model, usage?.tokens.totalTokens ?? null, timestamp]),
+    [['first', 88, at('01')], ['second', 5, at('04')], [null, null, at('02')]]);
+  await appendFile(f.managed, '\n');
+  assert.equal((await index.statistics(key)).assistantResponses, 4);
+});
+
+test('statistics endpoints return metadata only and page saved responses', async t => {
+  const f = await fixture(t);
+  await appendFile(f.desktop, jsonl(...Array.from({ length: 52 }, (_, i) =>
+    message('assistant', `r${i}`, i ? `r${i - 1}` : 'ask', 'private-response'))));
+  const { origin } = await listen(t, createAppServer(undefined, undefined, f.cache, f.sessions));
+  const { sessions } = await fetch(origin + '/api/pi-sessions').then(r => r.json());
+  const path = `${origin}/api/pi-sessions/${byId(sessions, 'desktop').key}/statistics`;
+  const get = async suffix => {
+    const response = await fetch(path + suffix);
+    assert.equal(response.status, 200);
+    const raw = await response.text();
+    assert.doesNotMatch(raw, /private-response|Desktop conversation|\/test\/project/);
+    return JSON.parse(raw);
+  };
+  const summary = await get('');
+  assert.equal(summary.assistantResponses, 52);
+  assert.deepEqual(summary.usage.metrics.totalTokens, { value: null, recorded: 0 });
+  const first = await get('/responses');
+  const second = await get(`/responses?offset=${first.nextOffset}`);
+  assert.equal(first.revision, summary.revision);
+  assert.deepEqual([first.responses.length, second.responses.length, second.nextOffset], [50, 2, null]);
+  assert.equal(new Set([...first.responses, ...second.responses].map(response => response.line)).size, 52);
+  for (const query of ['?tier=1', '/responses?offset=-1', '/responses?offset=0&offset=1']) {
+    assert.equal((await fetch(path + query)).status, 400);
+  }
+  assert.equal((await fetch(path, { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 404);
+});
+
 // @relation(RF-SWT-FLOOR-006, RF-SWT-FLOOR-009, RF-SWT-FLOOR-014, scope=line, role=Test)
 test('HTTP projects cumulative tiers without leaking other parts of mixed Pi records', async t => {
   const f = await fixture(t);
