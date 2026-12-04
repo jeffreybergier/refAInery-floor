@@ -36,8 +36,8 @@ from partial responses as the model generates them. A pinned branch stays pinned
 The session page follows the latest saved branch by default. Branch, tier, order,
 and the error and usage overrides are bookmarkable. Tiers are cumulative:
 
-1. **Goal & reports** — the submitted goal and saved `update_goal` reports in managed sessions.
-2. **Conversation** (default) — Pi's user prompts and agent replies.
+1. **Goal & reports** — the submitted goal, saved `update_goal` reports, and reports returned by delegated agents in managed sessions.
+2. **Conversation** (default) — Pi's user prompts and agent replies, plus each successful agent spawn and its delegated goal.
 3. **Activity** — tool calls and results, developer and harness messages, and Pi session events.
 4. **Thinking** — readable agent thinking, not opaque provider signatures.
 

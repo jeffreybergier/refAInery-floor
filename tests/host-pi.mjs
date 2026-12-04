@@ -314,8 +314,9 @@ test('host process delegates, reacts, saves native sessions, and allows interact
     const { entries, followup } = await response.json();
     assert.equal(followup, null);
     assert.equal((await f.post(`/api/pi-sessions/${key}/prompt`, { prompt: 'Not a goal' }, f.networkUrl)).status, 409);
-    assert.deepEqual(entries.map(card => card.kind), ['goal', 'report']);
-    const [goal, report] = entries;
+    const root = managed.agentId === 'agent-001';
+    assert.deepEqual(entries.map(card => card.title), root ? ['Submitted goal', 'Agent returned', 'Goal report'] : ['Submitted goal', 'Goal report']);
+    const goal = entries[0], report = entries.at(-1);
     assert.equal(report.context, 'complete');
     const responseCards = await fetch(`${f.networkUrl}/api/pi-sessions/${key}?tier=1&errors=0&usage=1`)
       .then(response => response.json()).then(({ entries }) => entries.filter(card => card.kind === 'usage'));
@@ -324,9 +325,19 @@ test('host process delegates, reacts, saves native sessions, and allows interact
       const { input, output, totalTokens } = usage.tokens;
       assert.deepEqual({ input, output, totalTokens }, { input: 100, output: 20, totalTokens: 120 });
     }
-    if (managed.agentId === 'agent-001') {
+    if (root) {
       assert.match(goal.body[0].html, /Evaluate the host fixture/);
       assert.match(report.body[0].html, /Root finished/);
+      const returned = entries[1];
+      assert.equal(returned.context, 'Fixture delegation · child · complete');
+      assert.match(returned.body[0].html, /Exact child report: 一行/);
+      const { entries: conversation } = await fetch(`${f.networkUrl}/api/pi-sessions/${key}?tier=2&errors=0`).then(r => r.json());
+      assert.deepEqual(conversation.find(card => card.title === 'Agent returned'), returned);
+      const spawned = conversation.filter(card => card.title === 'Agent spawned');
+      assert.equal(spawned.length, 1);
+      assert.equal(spawned[0].context, 'Fixture delegation · child');
+      assert.match(spawned[0].body[0].html, /Child only objective/);
+      assert.ok(spawned[0].line < returned.line);
     } else {
       assert.match(goal.body[0].html, /Child only objective/);
       assert.match(report.body[0].html, /Exact child report: 一行/);
@@ -372,7 +383,7 @@ test('mixed spawn rounds wait for all tools and use shared provider seats', { ti
         assert.ok(index >= 0 && !childStarts.has(index));
         childStarts.add(index);
         await replies[index];
-        return complete(`Child report ${index}`);
+        return { name: 'update_goal', args: { status: index === 0 ? 'complete' : 'blocked', report: `Child report ${index}` } };
       }
       if (++parentPrompts === 1) return [spawnAudit(names[0]), spawnAudit(names[1]), { name: 'bash', args: {
         command: 'touch round-started; while [ ! -f release-round ]; do sleep .03; done; touch round-finished',
@@ -428,6 +439,17 @@ test('mixed spawn rounds wait for all tools and use shared provider seats', { ti
       assert.deepEqual(f.fixtureErrors, []);
       assert.equal(ended.status, 'completed', JSON.stringify(ended));
       assert.equal(parentPrompts, 2);
+      const { sessions } = await fetch(`${f.url}/api/pi-sessions`).then(r => r.json());
+      const root = sessions.find(({ managed }) => managed?.requestId === goal.requestId && managed.agentId === 'agent-001');
+      for (const tier of [1, 2]) {
+        const { entries } = await fetch(`${f.url}/api/pi-sessions/${root.key}?tier=${tier}&errors=0`).then(r => r.json());
+        const spawns = entries.filter(card => card.title === 'Agent spawned');
+        assert.deepEqual(spawns.map(card => card.context), tier === 1 ? [] : names.map(name => `${name} · child`));
+        const returns = entries.filter(card => card.title === 'Agent returned');
+        assert.deepEqual(returns.map(card => card.context), [`${names[0]} · child · complete`, `${names[1]} · child · blocked`]);
+        assert.deepEqual(returns.map(card => card.failed), [false, true]);
+        returns.forEach((card, i) => assert.match(card.body[0].html, new RegExp(`Child report ${i}`)));
+      }
       if (competing) assert.equal((await f.settled(competing.requestId)).status, 'completed');
     } finally {
       if (work) await writeFile(join(work, 'release-round'), '').catch(() => {});

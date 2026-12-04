@@ -14,6 +14,7 @@ export interface TranscriptFilters {
 const string = (value: unknown) => typeof value === "string" ? value : undefined;
 const array = (value: unknown) => Array.isArray(value) ? value as unknown[] : [];
 const failedStatus = (value: unknown) => value === "failed" || value === "blocked";
+const reportStatus = (value: unknown) => value === "complete" || failedStatus(value);
 const imageKind = /^image\/(?:png|jpeg|gif|webp)$/;
 const pageSize = 50;
 const modelLabel = (provider: unknown, model: unknown) => [string(provider), string(model)].filter(Boolean).join(" / ");
@@ -34,7 +35,7 @@ interface UsageView {
   stopReason?: string;
 }
 
-type Kind = "goal" | "report" | "prompt" | "answer" | "thinking" | "call" | "result" | "activity" | "error" | "usage";
+type Kind = "goal" | "report" | "spawn" | "prompt" | "answer" | "thinking" | "call" | "result" | "activity" | "error" | "usage";
 interface Card {
   kind: Kind;
   title: string;
@@ -110,29 +111,51 @@ function usageCard({ entry }: SessionRecord, { tier, usage: alwaysShow }: Transc
 
 // @relation(RF-SW-FLOOR-024, scope=range_end)
 
-// A report is a saved receipt, not prose or an attempted, rejected or off-branch tool call.
-function savedReports(branch: SessionRecord[], managed: ManagedSession | null) {
-  const reports = new Map<number, Card>();
-  if (!managed) return reports;
-  const calls = new Set<string>();
+// Project successful workflow receipts, not attempted, rejected or off-branch tool calls.
+function workflowReceipts(branch: SessionRecord[], managed: ManagedSession | null, tier: TranscriptFilters["tier"]) {
+  const receipts = new Map<number, Card>();
+  if (!managed) return receipts;
+  const calls = new Map<string, Entry>();
   for (const { line, entry } of branch) {
     if (entry.type !== "message") continue;
     const message = object(entry.message);
     if (message?.role === "assistant") {
       for (const value of array(message.content)) {
         const block = object(value);
-        if (block?.type === "toolCall" && block.name === "update_goal" && typeof block.id === "string") calls.add(block.id);
+        if (block?.type === "toolCall" && typeof block.id === "string" &&
+            (block.name === "update_goal" || (tier >= 2 && block.name === "spawn_agent"))) calls.set(block.id, block);
       }
     }
-    if (message?.role !== "toolResult" || message.toolName !== "update_goal" || message.isError ||
-        typeof message.toolCallId !== "string" || !calls.delete(message.toolCallId)) continue;
+    if (message?.role !== "toolResult" || typeof message.toolCallId !== "string") continue;
+    const call = calls.get(message.toolCallId);
+    if (!call || call.name !== message.toolName) continue;
+    calls.delete(message.toolCallId);
     const saved = object(message.details);
-    if (saved?.saved !== true || saved.instanceId !== managed.agentId || typeof saved.report !== "string" || !saved.report.trim()) continue;
-    const status = saved.status;
-    if (status !== "complete" && status !== "failed" && status !== "blocked") continue;
-    reports.set(line, { kind: "report", title: "Goal report", context: status, failed: failedStatus(status), body: [md(saved.report)] });
+    if (message.isError || !saved) continue;
+    if (call.name === "update_goal") {
+      const report = string(saved.report), status = string(saved.status);
+      if (saved.saved !== true || saved.instanceId !== managed.agentId || !report?.trim() || !reportStatus(status)) continue;
+      receipts.set(line, { kind: "report", title: "Goal report", context: status, failed: failedStatus(status), body: [md(report)] });
+    } else {
+      const args = object(call.arguments), goal = string(args?.goal), kind = string(args?.kind), title = string(saved.title);
+      if (saved.status !== "staged" || !string(saved.agentID)?.trim() || !goal?.trim() || !kind?.trim() || !title?.trim()) continue;
+      receipts.set(line, { kind: "spawn", title: "Agent spawned", context: `${title} · ${kind}`, body: [md(goal)] });
+    }
   }
-  return reports;
+  return receipts;
+}
+
+function* childReports(customType: string | undefined, details: Entry | null): Generator<Card> {
+  if (customType !== "refainery-child-result" || details?.source !== "harness-event" || details.event !== "spawnFinished") return;
+  const result = object(details.result);
+  if (result?.event !== "spawnFinished") return;
+  for (const value of Array.isArray(result.children) ? result.children : [result]) {
+    const child = object(value), report = string(child?.report), status = string(child?.status);
+    const title = string(child?.title), agent = string(child?.agent);
+    if (!report?.trim() || !reportStatus(status) || !title?.trim() || !agent?.trim()) continue;
+    yield { kind: "report", title: "Agent returned", context: `${title} · ${agent} · ${status}`,
+      failed: failedStatus(status), body: [md(report)] };
+  }
 }
 
 // @relation(RF-SW-FLOOR-023, scope=range_start, role=Implementation)
@@ -176,7 +199,7 @@ function* assistant(message: Entry, { tier, errors }: TranscriptFilters): Genera
 
 // @relation(RF-SW-FLOOR-023, scope=range_end)
 
-function harnessErrors(details: Entry | null): Piece[] {
+function harnessErrors(details: Entry | null, showResult: boolean): Piece[] {
   if (!details) return [];
   const lifecycle = object(details.lifecycle) ?? details;
   const result = object(lifecycle.result);
@@ -185,14 +208,14 @@ function harnessErrors(details: Entry | null): Piece[] {
       const call = object(value);
       return call?.isError === true ? [plain(`Configured ${string(call.name) ?? "tool"} call failed.`), ...json(call.result ?? undefined)] : [];
     }),
-    ...(failedStatus(result?.status) ? [plain(`Delegated assignment ${result?.status}: ${string(result?.title) || "untitled"}`),
+    ...(showResult && failedStatus(result?.status) ? [plain(`Delegated assignment ${result?.status}: ${string(result?.title) || "untitled"}`),
       ...visibleContent(result?.report, true)] : []),
     ...(details.isError === true ? [plain(string(details.error) || "Pi recorded an extension error.")] : []),
   ];
 }
 
 // @relation(RF-SW-FLOOR-023, scope=range_start, role=Implementation)
-function* cards(record: SessionRecord, filters: TranscriptFilters, goal: number | undefined, report?: Card): Generator<Card> {
+function* cards(record: SessionRecord, filters: TranscriptFilters, goal: number | undefined, managed: boolean, receipt?: Card): Generator<Card> {
   const { entry, line } = record, { tier, errors } = filters;
   const message = entry.type === "message" ? object(entry.message) : null;
   if (message?.role === "user") {
@@ -203,7 +226,7 @@ function* cards(record: SessionRecord, filters: TranscriptFilters, goal: number 
     return;
   }
   if (message?.role === "assistant") { yield* assistant(message, filters); return; }
-  if (report) yield report;
+  if (receipt) yield receipt;
   if (message?.role === "toolResult") {
     if (tier < 3 && !errors) return;
     const context = string(message.toolName);
@@ -231,10 +254,12 @@ function* cards(record: SessionRecord, filters: TranscriptFilters, goal: number 
     return;
   }
   if (entry.type === "custom_message" || message?.role === "custom") {
-    const custom = message ?? entry, context = string(custom.customType);
+    const custom = message ?? entry, context = string(custom.customType), details = object(custom.details);
+    const results = managed ? [...childReports(context, object(details?.lifecycle) ?? details)] : [];
+    yield* results;
     if (tier >= 3) yield { kind: "activity", title: "Harness message", context, body: visibleContent(custom.content, true) };
     if (tier >= 3 || errors) {
-      const body = harnessErrors(object(custom.details));
+      const body = harnessErrors(details, !results.length);
       if (body.length) yield { kind: "error", title: "Harness failure", context, failed: true, body };
     }
     return;
@@ -278,7 +303,7 @@ function cardBody(piece: Piece) {
 /** Walk persisted records in the chosen order before slicing. Only render bodies on this page. */
 export function transcriptPage(branch: SessionRecord[], managed: ManagedSession | null, goal: number | undefined,
   filters: TranscriptFilters, offset: number, afterLine?: number) {
-  const reports = savedReports(branch, managed);
+  const receipts = workflowReceipts(branch, managed, filters.tier);
   const entries = [];
   let seen = 0, nextOffset: number | null = null;
   // Catch up oldest-first across batches; each batch still displays in the
@@ -290,7 +315,7 @@ export function transcriptPage(branch: SessionRecord[], managed: ManagedSession 
     const record = branch[index];
     if (live && record.line <= afterLine) continue;
     // @relation(RF-SW-FLOOR-042, scope=line, role=Implementation)
-    const scoped = [...cards(record, filters, goal, reports.get(record.line))];
+    const scoped = [...cards(record, filters, goal, managed !== null, receipts.get(record.line))];
     // @relation(RF-SW-FLOOR-024, scope=range_start, role=Implementation)
     const usage = usageCard(record, filters);
     if (usage) {
