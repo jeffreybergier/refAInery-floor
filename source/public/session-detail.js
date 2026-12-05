@@ -124,16 +124,16 @@ function recordedSpan(ms) {
 
 function costMetric(usage) {
   const { recorded: count } = usage.metrics.cost;
-  const label = !count ? 'Cost' : usage.providerCostRecords === count ? 'Reported cost'
-    : usage.providerCostRecords ? 'Reported + estimated cost' : 'Estimated cost';
+  const label = !count ? 'Cost' : usage.providerCostRecords === count ? 'Reported Cost'
+    : usage.providerCostRecords ? 'Reported + Estimated Cost' : 'Estimated Cost';
   return [label, recorded(usage, 'cost', value => dollars.format(value))];
 }
 
 function tokenBreakdown(usage) {
   return [
-    ['Uncached input', recorded(usage, 'input')], ['Output', recorded(usage, 'output')],
-    ['Reasoning (as recorded)', recorded(usage, 'reasoning')], ['Cache read', recorded(usage, 'cacheRead')],
-    ['Cache write', recorded(usage, 'cacheWrite')], costMetric(usage),
+    ['Uncached Input', recorded(usage, 'input')], ['Output', recorded(usage, 'output')],
+    ['Reasoning (as Recorded)', recorded(usage, 'reasoning')], ['Cache Read', recorded(usage, 'cacheRead')],
+    ['Cache Write', recorded(usage, 'cacheWrite')], costMetric(usage),
   ];
 }
 
@@ -173,9 +173,9 @@ const activityDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: '
 const compactNumber = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
 const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 });
 
-const activityBars = [['responses', 'Assistant responses', 'cyan'], ['toolCalls', 'Tool requests', 'amber']];
-const activityMarkers = [['toolErrors', 'Tool errors', 'rose'], ['compactions', 'Compactions', 'violet']];
-const delegationEvents = [['subagentSpawns', 'Subagent spawns', 'mint'], ['subagentReturns', 'Subagent returns', 'blue']];
+const activityBars = [['responses', 'Assistant Responses', 'cyan'], ['toolCalls', 'Tool Requests', 'amber']];
+const activityMarkers = [['toolErrors', 'Tool Errors', 'rose'], ['compactions', 'Compactions', 'violet']];
+const delegationEvents = [['subagentSpawns', 'Subagent Spawns', 'mint'], ['subagentReturns', 'Subagent Returns', 'blue']];
 const activityLabel = (label, value) => `${label}: ${statsNumber(value)}`;
 
 function delegationChart(spans, first, width) {
@@ -275,7 +275,7 @@ function activityChart({ activity, firstActivity, lastActivity }) {
 }
 
 function tokenChart(usage) {
-  const fields = [['Uncached input', usage.metrics.input, 'violet'], ['Output', usage.tokenMix.output, 'amber'],
+  const fields = [['Uncached Input', usage.metrics.input, 'violet'], ['Output', usage.tokenMix.output, 'amber'],
     ['Reasoning', usage.tokenMix.reasoning, 'cyan']];
   const total = fields.reduce((sum, [, { value }]) => sum + (value ?? 0), 0);
   const body = element('div');
@@ -313,7 +313,7 @@ function tokenChart(usage) {
     ? ` · ${statsNumber(cacheRecords)} of ${statsNumber(usage.records)} records` : '';
   const totalInput = usage.totalInput.value === null ? 'Not recorded' : statsNumber(usage.totalInput.value) +
     (cacheRecords < usage.records ? ' · partial' : '');
-  body.append(layout, metrics([['Total input tokens', totalInput], ['Input Token Cache Rate', rate + coverage]]));
+  body.append(layout, metrics([['Total Input Tokens', totalInput], ['Input Token Cache Rate', rate + coverage]]));
   return body;
 }
 
@@ -321,7 +321,8 @@ function renderStatistics(data) {
   const { usage, assistantUsage, otherUsage } = data;
   const cost = usage.metrics.cost;
   const [costLabel] = costMetric(usage);
-  const headlineCostLabel = costLabel === 'Estimated cost' ? 'Estimated real cost' : costLabel;
+  const headlineCostLabel = ({ 'Estimated Cost': 'Estimated real cost', 'Reported Cost': 'Reported cost',
+    'Reported + Estimated Cost': 'Reported + estimated cost' })[costLabel] ?? costLabel;
   const costNote = cost.value === null ? 'Cost unavailable' : headlineCostLabel + (cost.recorded < usage.records
     ? ` · ${statsNumber(cost.recorded)} of ${statsNumber(usage.records)} records` : '');
   const baseline = data.baseline;
@@ -334,8 +335,8 @@ function renderStatistics(data) {
     }
   } else notes.push(baseline?.fetchedAt ? 'No saved usage could be priced' : 'Catalog unavailable');
   const cards = statCards([
-    ['Recorded span', recordedSpan(data.spanMs), 'First to last saved activity', 'violet'],
-    ['Total cost', cost.value === null ? '—' : dollars.format(cost.value), costNote, 'mint'],
+    ['Recorded Span', recordedSpan(data.spanMs), 'First to last saved activity', 'violet'],
+    ['Total Cost', cost.value === null ? '—' : dollars.format(cost.value), costNote, 'mint'],
     ['OpenRouter Baseline', baseline?.value == null ? '—' : dollarsAndCents.format(baseline.value), 'Estimated price if run on OpenRouter', 'cyan'],
   ]);
   if (baseline?.fetchedAt) notes.push(`OpenRouter prices fetched ${displayDate(baseline.fetchedAt)}`);
@@ -344,15 +345,15 @@ function renderStatistics(data) {
   byId('statistics-activity-plot').replaceChildren(activityChart(data));
   byId('statistics-token-mix').replaceChildren(tokenChart(usage));
   byId('statistics-usage').replaceChildren(metrics([
-    ['First recorded', data.firstActivity ? displayDate(data.firstActivity) : 'Not recorded'],
-    ['Last recorded', data.lastActivity ? displayDate(data.lastActivity) : 'Not recorded'],
-    ['Assistant tokens', recorded(assistantUsage, 'totalTokens')], ['Other recorded tokens', recorded(otherUsage, 'totalTokens')],
+    ['First Recorded', data.firstActivity ? displayDate(data.firstActivity) : 'Not recorded'],
+    ['Last Recorded', data.lastActivity ? displayDate(data.lastActivity) : 'Not recorded'],
+    ['Assistant Tokens', recorded(assistantUsage, 'totalTokens')], ['Other Recorded Tokens', recorded(otherUsage, 'totalTokens')],
     ...tokenBreakdown(usage),
   ]));
   const models = document.createDocumentFragment();
   for (const model of data.byModel) {
     models.append(element('h3', `${model.provider ?? 'Unknown provider'} / ${model.model ?? 'Unknown model'}`),
-      metrics([['Recorded tokens', recorded(model.usage, 'totalTokens')], ...tokenBreakdown(model.usage)]));
+      metrics([['Recorded Tokens', recorded(model.usage, 'totalTokens')], ...tokenBreakdown(model.usage)]));
   }
   byId('statistics-models').replaceChildren(models.childNodes.length ? models : element('p', 'No model usage recorded.', 'statistics-note'));
   byId('statistics-tools').replaceChildren(data.byTool.length ? metrics(data.byTool.map(({ name, calls }) =>
@@ -375,7 +376,7 @@ function renderStatisticsScope() {
   if (!combined) return;
   const table = element('table', null, 'statistics-agent-table');
   const headings = table.createTHead().insertRow();
-  for (const name of ['Agent', 'Status', 'Recorded tokens', 'Recorded cost']) {
+  for (const name of ['Agent', 'Status', 'Recorded Tokens', 'Recorded Cost']) {
     const cell = element('th', name);
     cell.scope = 'col';
     headings.append(cell);
