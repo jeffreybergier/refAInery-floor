@@ -9,12 +9,13 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { connect } from 'node:net';
 import { WebSocket, WebSocketServer } from 'ws';
-import { access, chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, appendFile, chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { writeCatalog } from './helpers/catalog.mjs';
+import { entry, jsonl, message, piSessionsFixture, transcriptEntries } from './helpers/pi-sessions.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const nocRoot = join(repoRoot, '..', 'refAInery-noc');
@@ -40,6 +41,14 @@ async function fakePi(t) {
     reasoning: false, input: ['text'] };
   await writeFile(executable, `#!/usr/bin/env node
 import { createInterface } from 'node:readline';
+import { readFileSync } from 'node:fs';
+import { createConnection } from 'node:net';
+if (process.env.REFAINERY_PROBE_FILE) {
+  const { socket } = JSON.parse(readFileSync(process.env.REFAINERY_PROBE_FILE));
+  const client = createConnection(socket, () => client.write(JSON.stringify({ type: 'catalog',
+    tools: [{ name: 'fixture_tool', description: 'Offline fixture', parameters: { type: 'object' } }], commands: [] }) + '\\n'));
+  client.resume();
+}
 const argv = process.argv.slice(2);
 if (argv.includes('--version') && !argv.includes('rpc')) { console.log('1.7.3'); process.exit(0); }
 if (argv[0] !== '--mode' || argv[1] !== 'rpc') process.exit(1);
@@ -80,6 +89,7 @@ function startFloor(t, sandbox, keyFile, port) {
     env: { ...process.env, HOME: sandbox.root, PATH: '/usr/bin:/bin', TMPDIR: join(sandbox.root, 'tmp'),
       REFAINERY_CONFIG_DIR: sandbox.config, REFAINERY_STATE_DIR: join(sandbox.root, 'state'),
       REFAINERY_CACHE_DIR: join(sandbox.root, 'cache'), PI_CODING_AGENT_DIR: join(sandbox.root, 'pi'),
+      PI_CODING_AGENT_SESSION_DIR: join(sandbox.root, 'sessions'),
       REFAINERY_PI_BIN: sandbox.pi, REFAINERY_FLOOR_MODULE_KEY_FILE: keyFile,
       REFAINERY_NOC_MODULE_PORT: String(port), PI_OFFLINE: '1', XDG_RUNTIME_DIR: join(sandbox.root, 'run') },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -171,8 +181,104 @@ async function clients(t, sandbox, hub) {
     headers: { ...headers, Origin: base, 'X-refAInery-Request': type, 'Content-Type': 'application/json' } });
   const submit = params => post('/api/requests', 'submit', params);
   const cancel = (id, operationId) => post(`/api/requests/${id}/cancel`, 'cancel', { operationId });
-  return { read, submit, cancel, cli };
+  return { base, pat, read, post, submit, cancel, cli };
 }
+
+test('NOC serves filtered transcripts, inline media, configuration, and durable read receipts through FLOOR', { skip, timeout: 20000 }, async t => {
+  const { hub, sandbox, keyFile } = await deployment(t);
+  const files = await piSessionsFixture(sandbox.root);
+  const [mixed] = transcriptEntries();
+  const image = { type: 'image', mimeType: 'image/png',
+    data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=' };
+  await appendFile(files.managed, jsonl(mixed, entry('message', 'media', 'mixed', { message: { role: 'user', content: [image] } })));
+  let floor = startFloor(t, sandbox, keyFile, hub.port);
+  const connected = () => poll('FLOOR readiness', async () => (await hub.status()).enabled);
+  await connected();
+  const { read, post, base, pat } = await clients(t, sandbox, hub);
+  const list = async () => (await (await read('/api/pi-sessions')).json()).sessions;
+  const sessions = await list();
+  assert.equal(sessions.length, 2);
+  assert(sessions.every(session => session.unread && !('revision' in session)));
+  const managed = sessions.find(session => session.managed), ordinary = sessions.find(session => !session.managed);
+  const path = `/api/pi-sessions/${managed.key}`;
+  assert.match(await (await read('/sessions')).text(), /Pi sessions/);
+  assert.equal((await read(`/sessions/${managed.key}`)).status, 200);
+  assert.match((await read(`/sessions/${managed.key}`)).headers.get('content-security-policy'), /img-src 'self' data:/);
+  assert.equal((await read('/assets/bootstrap.min.css')).status, 200);
+  const basic = await (await read(`${path}?tier=2&errors=0`)).json(), deep = await (await read(`${path}?tier=4`)).json();
+  assert.match(JSON.stringify(basic.entries), /Formatted reply/);
+  assert(basic.entries.some(item => item.body.some(block => block.format === 'image' && block.data === image.data)));
+  assert.doesNotMatch(JSON.stringify(basic), /Activity arguments|do-not-display-redacted-text/);
+  assert.match(JSON.stringify(deep.entries), /Activity arguments/);
+  assert.equal((await read(`${path}?after=wrong`)).status, 400);
+  assert.equal((await read(`${path}/statistics/responses?offset=0`)).status, 200);
+  assert.equal((await post(`${path}/prompt`, 'submit', { prompt: 'managed cannot resume' })).status, 409);
+  const config = await (await read('/api/config?refresh=1')).json();
+  assert.equal(config.rootAgent, 'orchestrator');
+  assert.equal(config.pi.version, '1.7.3');
+  assert.equal(config.tools[0].name, 'fixture_tool');
+  assert.equal((await post(`${path}/read`, 'wrong')).status, 403);
+  assert.equal((await post(`${path}/read`, 'read')).status, 200);
+  assert.equal((await list()).find(s => s.key === ordinary.key).unread, true);
+  assert.equal((await post('/api/pi-sessions/read', 'read')).status, 200);
+  assert((await list()).every(s => !s.unread));
+
+  await floor.stop();
+  assert.equal((await read(path)).status, 503);
+  await rm(join(sandbox.root, 'cache'), { recursive: true });
+  floor = startFloor(t, sandbox, keyFile, hub.port);
+  await connected();
+  assert((await list()).every(s => !s.unread));
+  const live = await read(`/api/pi-sessions/events?key=${managed.key}`);
+  const reader = live.body.pipeThrough(new TextDecoderStream()).getReader();
+  t.after(() => reader.cancel().catch(() => {}));
+  assert.match((await reader.read()).value, /event: session/);
+  await appendFile(files.managed, jsonl(message('assistant', 'later', 'media', 'Saved during the live stream')));
+  let frame = '';
+  while (!frame.includes('event: session')) {
+    const next = await reader.read();
+    assert(!next.done, 'live detail stream ended before the saved update');
+    frame += next.value;
+  }
+  await reader.cancel();
+  assert.deepEqual((await list()).filter(s => s.unread).map(s => s.key), [managed.key]);
+
+  if (process.env.REFAINERY_TEST_CHROMIUM) {
+    const { chromium } = await import('playwright-core');
+    const browser = await chromium.launch({ executablePath: process.env.REFAINERY_TEST_CHROMIUM, headless: true });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 375, height: 820 } });
+    const errors = [], external = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('request', request => { if (request.url().startsWith('https://example.org/')) external.push(request.url()); });
+    await page.goto(base);
+    await page.getByLabel('Personal access token').fill(pat);
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await page.getByRole('link', { name: 'Pi sessions and settings' }).click();
+    await page.getByRole('button', { name: 'Active configuration' }).click();
+    await page.getByRole('dialog').getByText('orchestrator', { exact: true }).first().waitFor();
+    await page.getByRole('button', { name: 'Close' }).click();
+    await page.getByRole('link', { name: /Managed conversation/ }).click();
+    await page.getByRole('heading', { name: 'Managed conversation' }).waitFor();
+    await page.getByText('Formatted reply', { exact: true }).waitFor();
+    await page.waitForFunction(() => document.querySelector('#session-entries img')?.naturalWidth === 1);
+    assert.equal(await page.evaluate(() => !!window.pwned), false);
+    assert.deepEqual(external, []);
+    assert.deepEqual(errors, []);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+
+    const events = (status, response) => response.url().includes('/api/pi-sessions/events?key=') && response.status() === status;
+    const unavailable = page.waitForResponse(response => events(503, response), { timeout: 8000 });
+    await floor.stop();
+    await unavailable;
+    const reconnected = page.waitForResponse(response => events(200, response), { timeout: 8000 });
+    floor = startFloor(t, sandbox, keyFile, hub.port);
+    await connected();
+    await reconnected;
+    await appendFile(files.managed, jsonl(message('assistant', 'reconnected', 'later', 'Saved after browser reconnected')));
+    await page.getByText('Saved after browser reconnected', { exact: true }).waitFor({ timeout: 5000 });
+  }
+});
 
 test('NOC web and CLI submit to the same real headless FLOOR with no available provider seat', { skip }, async t => {
   const { hub, sandbox, keyFile } = await deployment(t);

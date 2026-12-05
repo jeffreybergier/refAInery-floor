@@ -125,9 +125,15 @@ control socket. It opens one JSON-RPC 2.0 connection to NOC over
 `refainery.module.v2` subprotocol. Upgrade headless FLOOR and NOC together;
 version 1 cannot provide the new durable receipts. FLOOR serves readiness,
 eligible roots, active request summaries and authoritative per-request state
-(including terminal states). It recovers queued work exactly like the normal
-entry point, and a NOC restart only drops the connection: accepted work keeps
-running and the next status read is authoritative.
+(including terminal states). Headless FLOOR also owns native session indexing,
+transcript filtering and statistics, read receipts, read-only Pi settings, and
+web follow-up execution. NOC requests this data through the module interface;
+it does not read FLOOR storage. A NOC restart only drops the connection:
+accepted work keeps running and the next status read is authoritative.
+
+For a preview alongside the legacy server, use separate coordinator state,
+cache, and Pi profile/session directories. Do not run two coordinators against
+the production database or let a preview write production transcripts.
 
 ```sh
 install -m 600 /dev/null ~/.config/secrets/refainery/floor-module.key   # then paste 64 hex chars

@@ -1,0 +1,168 @@
+import { createHash } from 'node:crypto';
+import { watch, type FSWatcher } from 'node:fs';
+import { configRoot, cacheRoot, piSessionsRoot } from '../environment.ts';
+import { loadOpenRouterProxies, OpenRouterPricing } from './openrouter-baseline.ts';
+import { selectableRootCatalog } from './agent-config.ts';
+import { PiCatalogCache, readPiCatalog } from './pi-catalog.ts';
+import { listProfileSkills } from './pi-skills.ts';
+import { cursorPattern, PiSessionError, PiSessionIndex, type SessionSummary } from './pi-session-index.ts';
+import { SessionFollowups } from './session-followup.ts';
+import type { SessionRead } from './session-read-state.ts';
+import { requireText } from './storage.ts';
+import type { RequestDispatcher } from './web-dispatch.ts';
+
+function view({ revision, ...session }: SessionSummary, receipt?: SessionRead) {
+  return { ...session, readAt: receipt?.readAt ?? null, unread: receipt?.revision !== revision };
+}
+
+const keyPattern = /^[a-f0-9]{64}$/;
+const invalid = () => new PiSessionError(400, 'Invalid session operation.');
+const unavailable = () => new PiSessionError(503, 'Pi sessions are unavailable.');
+
+/** All access to native session files, the index, Pi, and durable read state stays in FLOOR. */
+export async function openNocSessions(dispatch: RequestDispatcher, invalidate: () => void) {
+  const proxies = await loadOpenRouterProxies(configRoot);
+  const index = new PiSessionIndex(piSessionsRoot, cacheRoot, dispatch.workflow.bind(dispatch),
+    process.env.PI_OFFLINE === '1' ? undefined : new OpenRouterPricing(undefined, undefined, proxies));
+  const receiptsStore = dispatch.sessionReads();
+  if (!receiptsStore) throw unavailable();
+  const reads = receiptsStore;
+  const followups = new SessionFollowups(invalidate);
+  const catalogs = new PiCatalogCache(async () => {
+    const pi = dispatch.pi(), configuration = dispatch.agents();
+    if (!pi || !configuration) throw unavailable();
+    return readPiCatalog(pi, configRoot, {
+      allowedAgents: [...new Set(configuration.agents.flatMap(agent => agent.allowedAgents))],
+      descriptions: configuration.guidance?.toolDescriptions ?? {},
+    });
+  });
+
+  let watcher: FSWatcher | undefined, changed: NodeJS.Timeout | undefined, monitoring = false, closed = false;
+  function watchSessions() {
+    if (watcher || closed || !monitoring) return;
+    try {
+      const active = watcher = watch(piSessionsRoot, { recursive: true, persistent: false }, (event, path) => {
+        if (event === 'rename' || !path || path.endsWith('.jsonl')) {
+          changed ??= setTimeout(() => { changed = undefined; if (!closed) invalidate(); }, 100).unref();
+        }
+      });
+      active.on('error', () => active.close());
+      active.on('close', () => { if (watcher === active) watcher = undefined; });
+    } catch { /* Pi may create the session directory later; the next snapshot retries. */ }
+  }
+
+  async function snapshot() {
+    if (!dispatch.enabled()) throw unavailable();
+    watchSessions();
+    const sessions = await index.list();
+    const receipts = await reads.all();
+    const keys = new Set(sessions.map(session => session.key));
+    if ([...receipts.keys()].some(key => !keys.has(key))) await reads.prune(keys);
+    // Child changes also invalidate the parent's workflow rollup. The internal
+    // index revision itself is not exposed to clients.
+    const runs = new Map<string, string[][]>();
+    for (const { managed, key, revision } of sessions) if (managed) {
+      if (!runs.has(managed.runId)) runs.set(managed.runId, []);
+      runs.get(managed.runId)!.push([key, revision]);
+    }
+    const runRevisions = new Map([...runs].map(([id, rows]) => [id, createHash('sha256')
+      .update(JSON.stringify([rows, dispatch.workflow(id)])).digest('hex')]));
+    return { rows: sessions.map(session => {
+      const receipt = receipts.get(session.key), managed = session.managed;
+      const job = managed?.requestId ? dispatch.requestStatus(managed.requestId) : undefined;
+      return { session: view(session, receipt), revision: createHash('sha256').update(JSON.stringify([
+        session.revision, receipt, followups.revision(session.key), managed && runRevisions.get(managed.runId),
+        job?.status, job?.cancelRequested,
+      ])).digest('hex') };
+    }), requests: dispatch.activeRequests().map(item => {
+      const { id, prompt, rootAgent, priority } = item.request;
+      const { status, runId, cancelRequested } = item;
+      return { id, title: prompt.trim().replace(/\s+/g, ' ').slice(0, 180), rootAgent, priority, status, runId, cancelRequested };
+    }) };
+  }
+
+  async function operate(params: unknown) {
+    if (!dispatch.enabled()) throw unavailable();
+    const { op, key, query, prompt } = (params ?? {}) as { op?: string; key?: string; query?: string; prompt?: unknown };
+    if (key !== undefined && (typeof key !== 'string' || !keyPattern.test(key))) throw invalid();
+    if (query !== undefined && (typeof query !== 'string' || query.length > 4096)) throw invalid();
+    const p = new URLSearchParams(query);
+    if ([...p.keys()].some(name => p.getAll(name).length !== 1)) throw invalid();
+    if (op === 'config' && !key && [...p.keys()].every(name => name === 'refresh')) {
+      const configuration = dispatch.agents(), host = dispatch.pi();
+      if (!configuration || !host) throw unavailable();
+      const roots = new Set(selectableRootCatalog(configuration).agents.map(agent => agent.id));
+      const catalog = await catalogs.read(p.has('refresh'));
+      const skills = catalog?.skills.length ? catalog.skills : (await listProfileSkills().catch(() => []))
+        .map(skill => ({ name: skill.name, description: skill.description, invocation: `/skill:${skill.name}`,
+          source: 'profile', scope: 'unknown', origin: 'unknown' }));
+      return {
+        rootAgent: configuration.rootAgent, toolCatalogVersion: configuration.toolCatalogVersion,
+        pi: { version: host.version, catalog: catalog ? { probedAt: catalog.probedAt, piVersion: catalog.piVersion } : null },
+        agents: configuration.agents.map(({ id, name, model, availableTools, allowedAgents, skills: granted }) => ({
+          id, name, root: roots.has(id), model: typeof model === 'string' ? model : model ? `${model.provider}/${model.model}` : null,
+          availableTools, allowedAgents, skills: granted ?? null,
+        })),
+        tools: catalog ? catalog.tools.map(tool => ({ ...tool,
+          grantedBy: configuration.agents.filter(agent => agent.availableTools.includes(tool.name)).map(agent => agent.id) })) : null,
+        skills: skills.map(skill => ({ ...skill,
+          grantedBy: configuration.agents.filter(agent => agent.skills?.includes(skill.name)).map(agent => agent.id) })),
+      };
+    }
+    if (op === 'read' && !p.size) {
+      if (!key) {
+        const sessions = await index.list();
+        for (const session of sessions) await reads.record(session.key, session.revision);
+        invalidate();
+        return { marked: sessions.length };
+      }
+      const revision = await index.revision(key);
+      if (revision === null) throw new PiSessionError(404, 'Session not found.');
+      const { readAt } = await reads.record(key, revision);
+      invalidate();
+      return { marked: 1, readAt };
+    }
+    if (!key) throw invalid();
+    if (op === 'prompt' && !p.size) {
+      const pi = dispatch.followupPi();
+      if (!pi) throw unavailable();
+      let text: string;
+      try { text = requireText(prompt); } catch { throw invalid(); }
+      await followups.send(key, text, pi, () => index.followupTarget(key));
+      return { accepted: true };
+    }
+    if (op === 'statistics' && !p.size) return index.statistics(key);
+    if (op === 'responses' && (!p.size || (p.size === 1 && /^\d{1,9}$/.test(p.get('offset') ?? '')))) {
+      return index.responseUsage(key, Number(p.get('offset')));
+    }
+    if (op !== 'detail' || [...p.keys()].some(name => !['offset', 'tip', 'tier', 'order', 'errors', 'usage', 'after'].includes(name))) throw invalid();
+    const offset = p.get('offset') ?? '0', tip = p.get('tip'), tier = p.get('tier') ?? '2', order = p.get('order') ?? 'asc';
+    const errors = p.get('errors') ?? '1', usage = p.get('usage') ?? '0', after = p.get('after');
+    if (!/^\d{1,9}$/.test(offset) || (after !== null && (p.has('offset') || !cursorPattern.test(after))) ||
+        (tip !== null && !/^[1-9]\d{0,8}$/.test(tip)) || !/^[1-4]$/.test(tier) ||
+        (order !== 'asc' && order !== 'desc') || !/^[01]$/.test(errors) || !/^[01]$/.test(usage)) throw invalid();
+    const detail = await index.detail(key, tip === null ? null : Number(tip), Number(offset), {
+      tier: Number(tier) as 1 | 2 | 3 | 4, order, errors: errors === '1', usage: usage === '1',
+    }, after ?? undefined);
+    const id = detail.summary.managed?.requestId;
+    const item = id ? dispatch.requestStatus(id) : undefined;
+    return { ...detail, summary: view(detail.summary, await reads.get(key)),
+      job: item ? { status: item.status, cancelRequested: item.cancelRequested } : null,
+      followup: tip === null && !detail.summary.managed && dispatch.followupPi() ? followups.status(key) : null };
+  }
+  function monitor(active: boolean) {
+    monitoring = active;
+    if (active) watchSessions();
+    else {
+      clearTimeout(changed);
+      changed = undefined;
+      watcher?.close();
+      watcher = undefined;
+    }
+  }
+  return { snapshot, operate, monitor, async close() {
+    closed = true;
+    monitor(false);
+    await Promise.all([followups.close(), index.close()]);
+  } };
+}

@@ -1,6 +1,8 @@
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import WebSocket from 'ws';
+import { PiSessionError } from './backend/pi-session-index.ts';
+import { SubmissionError } from './backend/web-dispatch.ts';
 
 const protocol = 'refainery.module.v2';
 
@@ -28,14 +30,24 @@ interface FloorStatus { enabled: boolean; busy: boolean; halted: boolean }
 
 /** Reconnect without restarting or stopping FLOOR's coordinator. */
 export function connectToNoc({ key, port }: Awaited<ReturnType<typeof loadNocConfig>>, status: () => FloorStatus,
-  operations: Record<string, (params: unknown) => unknown> = {}) {
+  operations: Record<string, (params: unknown) => unknown> = {},
+  hooks: { onEvent?: (event: { from: string; name: string; data: unknown }) => void; onDisconnect?: () => void } = {}) {
   let stopped = false;
   let retry: NodeJS.Timeout | undefined;
   let socket: WebSocket | undefined;
+  let online = false, notifications = false, sequence = 0;
+  const pending = new Map<string, (reply: { result?: unknown; status?: number }) => void>();
+  function send(frame: object) {
+    if (!online || socket?.readyState !== WebSocket.OPEN || socket.bufferedAmount >= 512 * 1024) return false;
+    const wire = JSON.stringify({ jsonrpc: '2.0', ...frame });
+    if (Buffer.byteLength(wire) > 512 * 1024) return false;
+    socket.send(wire);
+    return true;
+  }
   function connect() {
     const peer = new WebSocket(`ws://127.0.0.1:${port}/modules/floor`, protocol, {
       headers: { Authorization: `Bearer ${key}` }, handshakeTimeout: 3000,
-      maxPayload: 512 * 1024, perMessageDeflate: false,
+      maxPayload: 32 * 1024 * 1024, perMessageDeflate: false,
     });
     socket = peer;
     let registered = false;
@@ -54,17 +66,35 @@ export function connectToNoc({ key, port }: Awaited<ReturnType<typeof loadNocCon
     peer.on('message', (raw, binary) => {
       let message;
       try { if (!binary) message = JSON.parse(raw.toString()); } catch { /* Reject malformed messages. */ }
-      if (!message || message.jsonrpc !== '2.0') { peer.terminate(); return; }
+      if (!message || message.jsonrpc !== '2.0' ||
+          (typeof message.method === 'string' && Buffer.isBuffer(raw) && raw.length > 512 * 1024)) {
+        peer.terminate(); return;
+      }
       if (!registered) {
         if (message.id !== 'floor-register' || message.result?.registered !== true) { peer.terminate(); return; }
-        registered = true;
+        registered = online = true;
+        notifications = message.result.notifications === true;
         clearTimeout(handshake);
         return;
       }
-      if (typeof message.id !== 'string' || typeof message.method !== 'string') { peer.terminate(); return; }
+      if (!Object.hasOwn(message, 'id') && message.method === 'noc.event') {
+        const { from, name, data } = message.params ?? {};
+        if (typeof from !== 'string' || typeof name !== 'string') { peer.terminate(); return; }
+        hooks.onEvent?.({ from, name, data });
+        return;
+      }
+      if (typeof message.id !== 'string') { peer.terminate(); return; }
+      if (typeof message.method !== 'string') {
+        const finish = pending.get(message.id);
+        if (finish) finish('result' in message ? { result: message.result } : { status: message.error?.data?.status ?? 502 });
+        return;
+      }
       const reply = { jsonrpc: '2.0', id: message.id };
       const send = (body: object) => {
-        if (peer.readyState === WebSocket.OPEN) peer.send(JSON.stringify({ ...reply, ...body }));
+        if (peer.readyState !== WebSocket.OPEN) return;
+        const frame = JSON.stringify({ ...reply, ...body });
+        peer.send(Buffer.byteLength(frame) <= 32 * 1024 * 1024 ? frame : JSON.stringify({ ...reply,
+          error: { code: -32000, message: 'FLOOR response is too large', data: { status: 503 } } }));
       };
       if (message.method === 'floor.status') {
         send(Object.hasOwn(message, 'params') ? { error: { code: -32602, message: 'Invalid params' } } : { result: status() });
@@ -74,8 +104,10 @@ export function connectToNoc({ key, port }: Awaited<ReturnType<typeof loadNocCon
         const operation = operations[message.method]!;
         void Promise.resolve().then(() => operation(message.params)).then(result => send({ result }), (error: unknown) => {
           const status = typeof error === 'object' && error && 'status' in error ? error.status : 500;
+          const detail = message.method === 'floor.sessionOperation' &&
+            (error instanceof PiSessionError || error instanceof SubmissionError) ? error.message : undefined;
           send({ error: { code: status === 400 ? -32602 : -32000, message: 'FLOOR operation failed',
-            data: { status: [400, 404, 409, 503, 504].includes(Number(status)) ? status : 500 } } });
+            data: { status: [400, 404, 409, 503, 504].includes(Number(status)) ? status : 500, detail } } });
         });
       }
     });
@@ -83,13 +115,36 @@ export function connectToNoc({ key, port }: Awaited<ReturnType<typeof loadNocCon
       clearTimeout(handshake);
       clearTimeout(heartbeat);
       socket = undefined;
+      online = notifications = false;
+      if (registered) hooks.onDisconnect?.();
+      for (const finish of pending.values()) finish({ status: 504 });
       if (!stopped) retry = setTimeout(connect, 1000);
     });
   }
   connect();
-  return () => {
+  return Object.assign(() => {
     stopped = true;
+    online = false;
     clearTimeout(retry);
     socket?.terminate();
-  };
+  }, {
+    invalidateSessions() { if (notifications) send({ method: 'floor.sessionsChanged' }); },
+    publish(to: string, name: string, data: unknown) {
+      return notifications && send({ method: 'noc.publish', params: { to, name, data } });
+    },
+    request(to: string, method: string, params?: unknown) {
+      if (pending.size >= 64) return Promise.resolve({ status: 503 });
+      return new Promise<{ result?: unknown; status?: number }>(resolve => {
+        const id = `floor-${++sequence}`;
+        const finish = (reply: { result?: unknown; status?: number }) => {
+          clearTimeout(timer);
+          pending.delete(id);
+          resolve(reply);
+        };
+        const timer = setTimeout(() => finish({ status: 504 }), 16000).unref();
+        pending.set(id, finish);
+        if (!send({ id, method: 'noc.call', params: { to, method, params } })) finish({ status: 503 });
+      });
+    },
+  });
 }

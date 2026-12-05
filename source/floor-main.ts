@@ -1,6 +1,7 @@
 import { RequestDispatcher, SubmissionError } from './backend/web-dispatch.ts';
 import { connectToNoc, loadNocConfig } from './noc-connection.ts';
 import { priorities, type Priority } from './backend/scheduler.ts';
+import { openNocSessions } from './backend/noc-sessions.ts';
 
 const operationId = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(value);
@@ -10,19 +11,34 @@ async function main() {
   const config = await loadNocConfig();
   const dispatcher = new RequestDispatcher();
   let stopping = false;
-  let disconnect: (() => void) | undefined;
-  function stop() {
+  let disconnect: ReturnType<typeof connectToNoc> | undefined;
+  let sessions: Awaited<ReturnType<typeof openNocSessions>> | undefined;
+  let unsubscribe: (() => void) | undefined;
+  async function stop() {
+    if (stopping) return;
     stopping = true;
+    unsubscribe?.();
     disconnect?.();
-    void dispatcher.stop().catch(() => { process.exitCode = 1; });
+    try { await sessions?.close(); } finally { await dispatcher.stop(); }
   }
   await dispatcher.start();
   try {
-    process.once('SIGINT', stop);
-    process.once('SIGTERM', stop);
+    const invalidate = () => disconnect?.invalidateSessions();
+    sessions = await openNocSessions(dispatcher, invalidate);
+    for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => {
+      void stop().catch(() => { process.exitCode = 1; });
+    });
+    unsubscribe = dispatcher.onQueueChange(invalidate);
     dispatcher.resumeQueue();
     disconnect = connectToNoc(config, () => ({ enabled: !stopping && dispatcher.enabled(),
       busy: dispatcher.busy(), halted: dispatcher.halted() }), {
+      'floor.sessionSnapshot': sessions.snapshot,
+      'floor.sessionOperation': sessions.operate,
+      'floor.sessionMonitor': active => {
+        if (typeof active !== 'boolean') throw new SubmissionError(400, 'Invalid monitoring state.');
+        sessions?.monitor(active);
+        return { monitoring: active };
+      },
       'floor.roots': () => {
         const catalog = dispatcher.catalog();
         if (!dispatcher.enabled() || !catalog) throw new SubmissionError(503, 'FLOOR is unavailable.');
@@ -57,10 +73,10 @@ async function main() {
         return rows.map(({ request, status, runId }) => ({ id: request.id, root: request.rootAgent,
           priority: request.priority, status, runId, title: request.prompt.trim().replace(/\s+/g, ' ').slice(0, 180) }));
       },
-    });
+    }, { onDisconnect: () => sessions?.monitor(false) });
     console.log('refAInery FLOOR: coordinator started in headless mode');
   } catch (error) {
-    await dispatcher.stop();
+    await stop();
     throw error;
   }
 }

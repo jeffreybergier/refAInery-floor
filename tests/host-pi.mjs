@@ -187,6 +187,22 @@ exec "$REFAINERY_WRAPPED_PI" "$@"
 const nocHubPath = fileURLToPath(new URL('../../refAInery-noc/source/floor-hub.js', import.meta.url));
 const nocSkip = await access(nocHubPath).then(() => false, () => 'refAInery-noc is not checked out beside this repository');
 
+async function nocWeb(t, hub) {
+  const { createPatStore } = await import(new URL('../../refAInery-noc/source/pats.js', import.meta.url));
+  const { listenForWeb } = await import(new URL('../../refAInery-noc/source/web.js', import.meta.url));
+  const pat = `rfn_${'e'.repeat(64)}`;
+  const pats = createPatStore(() => [pat]);
+  await pats.refresh();
+  const web = await listenForWeb({ hub, pats, port: 0 });
+  const close = async () => { await web.close(); pats.close(); };
+  t.after(close);
+  const url = `http://127.0.0.1:${web.port}`;
+  const headers = { Authorization: `Bearer ${pat}` };
+  return { url, close, get: path => fetch(url + path, { headers }),
+    post: (path, data, origin = url) => fetch(url + path, { method: 'POST',
+      headers: { ...headers, origin, 'content-type': 'application/json', 'x-refainery-request': 'submit' }, body: JSON.stringify(data) }) };
+}
+
 test('FLOOR completes a running goal while NOC is stopped and reconciles its terminal state', { skip: nocSkip, timeout: 30_000 }, async t => {
   const { listenForFloor } = await import(nocHubPath);
   const settled = Promise.withResolvers();
@@ -196,16 +212,20 @@ test('FLOOR completes a running goal while NOC is stopped and reconciles its ter
   await writeFile(keyFile, `${key}\n`, { mode: 0o600 });
   const hub = await listenForFloor({ port: 0, key });
   const { port } = hub;
+  const web = await nocWeb(t, hub);
   let online = hub;
   t.after(async () => { await online?.close(); });
   await f.start({ REFAINERY_NOC_MODULE_PORT: String(port), REFAINERY_FLOOR_MODULE_KEY_FILE: keyFile }, hub);
   const { result: accepted } = await hub.call('floor.submit', { goal: 'Complete during NOC outage', source: 'web', operationId: 'outage' });
   const id = accepted.requestId;
   await until(() => f.calls.length === 1);
-  const running = (await hub.call('floor.requestState', { id })).result;
+  const path = `/api/request-state/${id}`;
+  const running = await (await web.get(path)).json();
   assert.equal(running.status, 'running');
   await hub.close();
   online = undefined;
+  assert.equal((await web.get(path)).status, 503);
+  await web.close();
   settled.resolve(complete('Completed offline.'));
   await until(() => {
     const db = new DatabaseSync(f.database, { readOnly: true });
@@ -213,7 +233,12 @@ test('FLOOR completes a running goal while NOC is stopped and reconciles its ter
     finally { db.close(); }
   });
   online = await listenForFloor({ port, key });
-  const current = await until(async () => (await online.call('floor.requestState', { id })).result);
+  const replacement = await nocWeb(t, online);
+  const current = await until(async () => {
+    const response = await replacement.get(path);
+    const body = await response.json();
+    return response.ok && body;
+  });
   assert.deepEqual(current, { id, status: 'completed', runId: running.runId, cancelRequested: false });
   assert.equal(f.calls.length, 1);
   assert.deepEqual(f.fixtureErrors, []);
@@ -222,7 +247,10 @@ test('FLOOR completes a running goal while NOC is stopped and reconciles its ter
 function toolNames(call) { return call.body.tools.map(tool => tool.function.name).sort(); }
 
 // @relation(RF-SWT-FLOOR-031, RF-SWT-FLOOR-032, scope=line, role=Test)
-test('web follow-up resumes one ordinary Pi transcript and guards concurrent sends', { timeout: 30_000 }, async t => {
+test('web follow-up resumes one ordinary Pi transcript and guards concurrent sends', { timeout: 30_000 }, t => followupScenario(t, false));
+test('NOC follow-up resumes the same transcript through headless FLOOR', { skip: nocSkip, timeout: 30_000 }, t => followupScenario(t, true));
+
+async function followupScenario(t, useNoc) {
   let release;
   const replying = new Promise(resolve => { release = resolve; });
   const f = await fixture(t, async (call, n) => {
@@ -247,19 +275,31 @@ test('web follow-up resumes one ordinary Pi transcript and guards concurrent sen
     { env: f.env, cwd: f.workspace, timeout: 10_000 });
   seed.child.stdin.end();
   await seed;
-  await f.start();
-  const list = async () => (await fetch(f.url + '/api/pi-sessions').then(r => r.json())).sessions;
+  let web;
+  if (useNoc) {
+    const { listenForFloor } = await import(nocHubPath);
+    const key = 'a'.repeat(64), keyFile = join(f.root, 'module.key');
+    await writeFile(keyFile, `${key}\n`, { mode: 0o600 });
+    const hub = await listenForFloor({ port: 0, key });
+    t.after(() => hub.close());
+    web = await nocWeb(t, hub);
+    await f.start({ REFAINERY_NOC_MODULE_PORT: String(hub.port), REFAINERY_FLOOR_MODULE_KEY_FILE: keyFile }, hub);
+  } else {
+    await f.start();
+    web = { get: path => fetch(f.url + path), post: (path, data, origin) => f.post(path, data, f.url, origin) };
+  }
+  const list = async () => (await web.get('/api/pi-sessions').then(r => r.json())).sessions;
   const [session] = await list();
   assert.equal(session.cwd, f.workspace);
   assert.equal(session.managed, null);
   const path = `/api/pi-sessions/${session.key}`;
-  const detail = () => fetch(f.url + path).then(r => r.json());
-  const post = data => f.post(path + '/prompt', data);
+  const detail = () => web.get(path).then(r => r.json());
+  const post = data => web.post(path + '/prompt', data);
   assert.equal((await detail()).followup, 'idle');
-  assert.equal((await f.post(path + '/prompt', { prompt }, f.url, 'http://other.example')).status, 403);
+  assert.equal((await web.post(path + '/prompt', { prompt }, 'http://other.example')).status, 403);
   assert.equal((await post({ prompt: '  ' })).status, 400);
   assert.equal((await post({ prompt, cwd: '/tmp' })).status, 400);
-  assert.equal((await f.post(`/api/pi-sessions/${'0'.repeat(64)}/prompt`, { prompt })).status, 404);
+  assert.equal((await web.post(`/api/pi-sessions/${'0'.repeat(64)}/prompt`, { prompt })).status, 404);
   try {
     assert.equal((await post({ prompt })).status, 202);
     assert.equal((await detail()).followup, 'running');
@@ -277,7 +317,7 @@ test('web follow-up resumes one ordinary Pi transcript and guards concurrent sen
   assert.equal((await post({ prompt })).status, 503);
   await until(async () => (await detail()).followup === 'failed');
   assert.equal(f.calls.length, 3);
-});
+}
 
 // @relation(RF-SWT-FLOOR-025, RF-SWT-FLOOR-026, RF-SWT-FLOOR-028, RF-SWT-FLOOR-044, RF-SWT-FLOOR-062, RF-SWT-FLOOR-063, RF-SYST-014, scope=line, role=Test)
 test('host process delegates, reacts, saves native sessions, and allows interactive takeover', { timeout: 30_000 }, async t => {
