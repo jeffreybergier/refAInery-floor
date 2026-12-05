@@ -69,6 +69,57 @@ export function workflowTree(run: WorkflowCheckpoint, transcripts: Iterable<Mana
   };
 }
 
+export interface ManagedRunView {
+  parentKey: string | null;
+  isRoot: boolean;
+  /** Orchestrator nesting depth: 0 for the root agent, 1+ for spawned transcripts. */
+  depth: number;
+  /** Coordinator-reported agent state, when a checkpoint describes this session's agent. */
+  status?: string;
+}
+
+/** Grouping hints for session lists: each managed session names its parent row inside the
+ * same run so spawned transcripts can nest under their orchestrator. Coordinator checkpoints
+ * provide exact relationships; older or checkpoint-less runs fall back to the root agent
+ * convention, keeping spawned rows flat when no root row exists. */
+export function managedRunViews(sessions: ManagedTranscript[], workflow?: WorkflowLookup) {
+  const groups = new Map<string, ManagedTranscript[]>();
+  for (const session of sessions) if (session.managed) {
+    const id = `${session.managed.runId}\u0000${session.managed.requestId ?? ""}`;
+    (groups.get(id) ?? groups.set(id, []).get(id)!).push(session);
+  }
+  const views = new Map<string, ManagedRunView>();
+  for (const group of groups.values()) {
+    const run = workflow?.(group[0]!.managed!.runId);
+    const agentOf = (managed: ManagedSession) =>
+      run && managed.requestId === run.requestId ? run.agents.find(agent => agent.id === managed.agentId) : undefined;
+    const byAgent = new Map(group.flatMap(session => {
+      const managed = session.managed!;
+      return agentOf(managed) ? [[managed.agentId, session.key] as const] : [];
+    }));
+    const fallbackRoot = group.find(session => session.managed!.agentId === "agent-001")?.key;
+    for (const session of group) {
+      const managed = session.managed!;
+      const agent = agentOf(managed);
+      const isRoot = agent ? !agent.parentId : managed.agentId === "agent-001";
+      let parentKey: string | null = null;
+      if (!isRoot) {
+        if (agent?.parentId) parentKey = byAgent.get(agent.parentId) ?? null;
+        else if (!agent) parentKey = fallbackRoot ?? null;
+      }
+      const seen = new Set<string>();
+      let depth = 0;
+      for (let parent = agent?.parentId; parent && !seen.has(parent); depth++) {
+        seen.add(parent);
+        parent = run?.agents.find(candidate => candidate.id === parent)?.parentId;
+      }
+      views.set(session.key, { parentKey, isRoot, depth: isRoot ? 0 : Math.max(depth, 1),
+        ...(agent && { status: agent.result?.status ?? (run!.status === "interrupted" ? "interrupted" : agent.status) }) });
+    }
+  }
+  return views;
+}
+
 export function rollupRevision(delegations: Delegation[], rootStatus?: string) {
   return createHash("sha256").update(JSON.stringify([rootStatus, delegations])).digest("base64url");
 }

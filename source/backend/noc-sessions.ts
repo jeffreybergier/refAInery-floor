@@ -10,9 +10,12 @@ import { SessionFollowups } from './session-followup.ts';
 import type { SessionRead } from './session-read-state.ts';
 import { requireText } from './storage.ts';
 import type { RequestDispatcher } from './web-dispatch.ts';
+import { managedRunViews, type ManagedRunView } from './session-rollup.ts';
 
-function view({ revision, ...session }: SessionSummary, receipt?: SessionRead) {
-  return { ...session, readAt: receipt?.readAt ?? null, unread: receipt?.revision !== revision };
+function view({ revision, ...session }: SessionSummary, receipt?: SessionRead, run?: ManagedRunView) {
+  return { ...session,
+    managed: session.managed && { ...session.managed, ...run },
+    readAt: receipt?.readAt ?? null, unread: receipt?.revision !== revision };
 }
 
 const keyPattern = /^[a-f0-9]{64}$/;
@@ -67,10 +70,11 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     }
     const runRevisions = new Map([...runs].map(([id, rows]) => [id, createHash('sha256')
       .update(JSON.stringify([rows, dispatch.workflow(id)])).digest('hex')]));
+    const runViews = managedRunViews(sessions, id => dispatch.workflow(id));
     return { rows: sessions.map(session => {
       const receipt = receipts.get(session.key), managed = session.managed;
       const job = managed?.requestId ? dispatch.requestStatus(managed.requestId) : undefined;
-      return { session: view(session, receipt), revision: createHash('sha256').update(JSON.stringify([
+      return { session: view(session, receipt, runViews.get(session.key)), revision: createHash('sha256').update(JSON.stringify([
         session.revision, receipt, followups.revision(session.key), managed && runRevisions.get(managed.runId),
         job?.status, job?.cancelRequested,
       ])).digest('hex') };
@@ -146,7 +150,9 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     }, after ?? undefined);
     const id = detail.summary.managed?.requestId;
     const item = id ? dispatch.requestStatus(id) : undefined;
-    return { ...detail, summary: view(detail.summary, await reads.get(key)),
+    // Detail summaries stay byte-identical to their list rows, including run grouping hints.
+    const runViews = managedRunViews(await index.list(), runId => dispatch.workflow(runId));
+    return { ...detail, summary: view(detail.summary, await reads.get(key), runViews.get(key)),
       job: item ? { status: item.status, cancelRequested: item.cancelRequested } : null,
       followup: tip === null && !detail.summary.managed && dispatch.followupPi() ? followups.status(key) : null };
   }

@@ -18,6 +18,50 @@ function sessionBadge(managed) {
   return element('span', managed ? 'Managed' : 'Pi', `badge session-kind${managed ? ' session-kind-managed' : ''}`);
 }
 
+// @relation(RF-SW-FLOOR-085, scope=range_start, role=Implementation)
+const rootAgentId = 'agent-001';
+const jobStatusLabels = { staged: 'Staged', ready: 'Queued', running: 'Running', waiting: 'Waiting on subagents', complete: 'Completed' };
+const sessionSearchable = (item, query) => `${item.title} ${item.cwd}`.toLowerCase().includes(query);
+const isRootSession = item => !!item.managed && (item.managed.isRoot ?? item.managed.agentId === rootAgentId);
+const isChildSession = item => !!item.managed && !isRootSession(item);
+const agentLabel = item => item.managed.agentId === rootAgentId ? 'Orchestrator' : item.managed.agentId;
+
+// Managed sessions sharing a run form one unit: the orchestrator card owns the spawned
+// transcripts as visual children. Children whose orchestrator row is absent stay flat.
+const expandedRuns = new Set();
+
+function runUnits(items, query) {
+  const flat = item => ({ id: `session:${item.key}`, item, children: [], modified: item.modified });
+  const groupID = item => `run:${item.managed.runId}:${item.managed.requestId ?? ''}`;
+  const units = [], orphans = [], roots = new Map();
+  for (const item of items) {
+    if (item.managed && isRootSession(item)) {
+      const id = groupID(item);
+      // Duplicate roots within one run are anomalies; the first keeps the card, extras stay flat.
+      if (roots.has(id)) { units.push(flat(item)); continue; }
+      const unit = { id, item, children: [], modified: item.modified };
+      roots.set(id, unit);
+      units.push(unit);
+    } else if (isChildSession(item)) orphans.push(item);
+    else units.push(flat(item));
+  }
+  for (const item of orphans) {
+    const unit = roots.get(groupID(item));
+    if (unit) unit.children.push(item);
+    else units.push(flat(item));
+  }
+  for (const unit of units) {
+    if (!unit.children.length) continue;
+    unit.children.sort((a, b) => (a.managed.depth ?? 1) - (b.managed.depth ?? 1) ||
+      a.managed.agentId.localeCompare(b.managed.agentId) || b.modified - a.modified);
+    unit.modified = Math.max(unit.item.modified, ...unit.children.map(child => child.modified));
+    // A search that matches a child opens its run; otherwise the toggle remembers.
+    unit.open = query ? unit.children.some(child => sessionSearchable(child, query)) : expandedRuns.has(unit.id);
+  }
+  return units.sort((a, b) => b.modified - a.modified || a.id.localeCompare(b.id));
+}
+// @relation(RF-SW-FLOOR-085, scope=range_end)
+
 function modifiedTime(value) {
   const time = element('time', displayDate(value), 'text-body-secondary small');
   if (time.textContent) time.dateTime = new Date(value).toISOString();
@@ -81,9 +125,9 @@ function unreadBadge() {
   return element('span', 'Unread', 'badge session-unread');
 }
 
-function statusText(sessions, visible) {
+function statusText(sessions, visible, shown = visible.length) {
   if (!sessions.length) return 'No saved Pi sessions.';
   if (!visible.length) return 'No matching sessions.';
   const unread = visible.filter(item => item.unread).length;
-  return `${visible.length} of ${sessions.length} sessions${unread ? ` · ${unread} unread` : ''}`;
+  return `${shown} of ${sessions.length} sessions${unread ? ` · ${unread} unread` : ''}`;
 }

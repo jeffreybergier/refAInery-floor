@@ -33,3 +33,29 @@
 .session-kind { background: var(--bs-tertiary-bg); color: var(--bs-secondary-color); border: 1px solid var(--bs-border-color); }
 .session-kind-managed { background: #30221b; color: var(--bs-link-color); border-color: #594032; }
 .session-unread { background: var(--furnace); color: #17110d; font-weight: 650; }
+/* @relation(RF-SW-FLOOR-085, scope=range_start, role=Implementation) */
+.session-run { display: grid; gap: .45rem; min-width: 0; }
+.session-row--run {
+  padding: 1.15rem 1.35rem; border-color: #594032;
+  background: linear-gradient(180deg, #241a14, #191616 60%);
+  box-shadow: inset 4px 0 0 var(--furnace), 0 1px 0 #ff9a5514;
+}
+.session-row--run:hover, .session-row--run:has(.session-link:focus-visible) {
+  border-color: var(--furnace);
+  box-shadow: inset 4px 0 0 var(--furnace), 0 0 0 1px #ff9a5538, 0 10px 28px -18px #ff9a5580;
+}
+.session-children { --child-indent: 2.25rem; display: grid; gap: .4rem; margin-left: 1.1rem; padding-left: .9rem; border-left: 2px solid #3b3028; }
+.session-row--child {
+  gap: .35rem 1rem; padding: .55rem .9rem; background: #141516; border-color: #2c2b2c; border-radius: .5rem;
+}
+.session-row--child:hover, .session-row--child:has(.session-link:focus-visible) { background: #1d1a19; }
+.session-row--child .session-link { color: var(--bs-secondary-color); font-size: .95rem; }
+.session-row--child:hover .session-link { color: var(--bs-body-color); }
+.session-children-toggle { flex: none; }
+.session-status { background: var(--bs-tertiary-bg); color: var(--bs-secondary-color); border: 1px solid var(--bs-border-color); font-weight: 550; }
+.session-status-running, .session-status-waiting { background: #30221b; color: var(--bs-link-color); border-color: #594032; }
+.session-status-live { display: inline-flex; align-items: center; gap: .4rem; }
+.session-status-live::before { content: ""; width: .5rem; height: .5rem; border-radius: 50%; background: currentColor; animation: session-pulse 1.6s ease-in-out infinite; }
+@keyframes session-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .session-status-live::before { animation: none; } }
+/* @relation(RF-SW-FLOOR-085, scope=range_end) */

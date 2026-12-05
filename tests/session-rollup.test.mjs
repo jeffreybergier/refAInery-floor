@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { PiSessionIndex } from '../source/backend/pi-session-index.ts';
+import { managedRunViews } from '../source/backend/session-rollup.ts';
 import { jsonl, piSessionsFixture } from './helpers/pi-sessions.mjs';
 import { delegationFixture, fixtureResponse } from './helpers/session-rollup.mjs';
 
@@ -68,3 +69,29 @@ test('managed rollup counts saved subtrees once and anchors inline sessions to t
   assert.equal(missing.missing, 1);
   assert.equal(missing.agents.find(agent => agent.id === 'agent-003').key, null);
 });
+
+// @relation(RF-SWT-FLOOR-069, scope=range_start, role=Test)
+test('run views nest spawned sessions under the orchestrator and survive a missing checkpoint', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'floor-run-views-'));
+  const files = await piSessionsFixture(dir);
+  const f = await delegationFixture(files.directory);
+  const index = new PiSessionIndex(files.sessions, files.cache, id => id === f.workflow.runId ? f.workflow : undefined);
+  t.after(async () => { await index.close(); await rm(dir, { recursive: true, force: true }); });
+  const sessions = await index.list();
+  const key = sessionId => sessions.find(session => session.sessionId === sessionId).key;
+  const views = managedRunViews(sessions, id => id === f.workflow.runId ? f.workflow : undefined);
+  const rootKey = key('rollup-root');
+  assert.deepEqual(views.get(rootKey), { parentKey: null, isRoot: true, depth: 0, status: 'waiting' });
+  assert.deepEqual(views.get(key('rollup-child')), { parentKey: rootKey, isRoot: false, depth: 1, status: 'running' });
+  assert.deepEqual(views.get(key('rollup-grandchild')), { parentKey: key('rollup-child'), isRoot: false, depth: 2, status: 'running' });
+  assert.ok(!views.has(sessions.find(session => !session.managed).key));
+
+  const offline = managedRunViews(sessions, () => undefined);
+  assert.equal(offline.get(rootKey).isRoot, true);
+  assert.equal(offline.get(rootKey).status, undefined);
+  for (const orphan of ['rollup-child', 'rollup-grandchild']) {
+    assert.equal(offline.get(key(orphan)).parentKey, rootKey);
+    assert.equal(offline.get(key(orphan)).depth, 1);
+  }
+});
+// @relation(RF-SWT-FLOOR-069, scope=range_end)

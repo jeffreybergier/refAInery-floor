@@ -16,7 +16,7 @@ import { cursorPattern, PiSessionError, PiSessionIndex, type SessionSummary } fr
 import { SessionLive } from "./backend/session-live.ts";
 import { SessionReadState, type SessionRead } from "./backend/session-read-state.ts";
 import { SessionFollowups } from "./backend/session-followup.ts";
-import { rollupRevision, workflowTree, type ManagedTranscript } from "./backend/session-rollup.ts";
+import { managedRunViews, rollupRevision, workflowTree, type ManagedRunView, type ManagedTranscript } from "./backend/session-rollup.ts";
 
 // @relation(RF-SW-FLOOR-079, scope=range_start, role=Implementation)
 const assets = new Map([
@@ -35,6 +35,8 @@ const assets = new Map([
 
 /** The transcript revision stays server-side; readers only get the derived state. */
 type SessionView = Omit<SessionSummary, "revision"> & { readAt: number | null; unread: boolean };
+type RunSessionView = Omit<SessionView, "managed"> &
+  { managed: (NonNullable<SessionView["managed"]> & Partial<ManagedRunView>) | null };
 
 // @relation(RF-SW-FLOOR-026, scope=range_start, role=Implementation)
 function withReadState({ revision, ...session }: SessionSummary, receipt?: SessionRead) {
@@ -43,6 +45,14 @@ function withReadState({ revision, ...session }: SessionSummary, receipt?: Sessi
 }
 
 // @relation(RF-SW-FLOOR-026, scope=range_end)
+// @relation(RF-SW-FLOOR-085, scope=range_start, role=Implementation)
+/** Adds run grouping hints (parent row key, root flag) to a managed list view. */
+function withRunView(view: SessionView, run?: ManagedRunView): RunSessionView {
+  return view.managed && run ? { ...view, managed: { ...view.managed, ...run } }
+    : { ...view, managed: view.managed ?? null };
+}
+
+// @relation(RF-SW-FLOOR-085, scope=range_end)
 // @relation(RF-SW-FLOOR-007, scope=range_start, role=Implementation)
 function requestSummary(item: QueueItem) {
   const { id, prompt, rootAgent, priority } = item.request;
@@ -68,9 +78,11 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
     async load() {
       const sessions = await piSessions.list();
       const receipts = await reads.all();
+      const runViews = managedRunViews(sessions, workflow);
       return sessions.map(session => {
-        const view = withReadState(session, receipts.get(session.key));
-        return { key: session.key, view, revision: JSON.stringify([session.revision, view.readAt, view.unread]),
+        const view = withRunView(withReadState(session, receipts.get(session.key)), runViews.get(session.key));
+        return { key: session.key, view, revision: JSON.stringify([session.revision, view.readAt, view.unread,
+          view.managed && { parentKey: view.managed.parentKey ?? null, isRoot: view.managed.isRoot ?? null }]),
           requestId: session.managed?.requestId, transcript: session.managed ? session : undefined };
       });
     },
@@ -262,7 +274,10 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           const receipts = await reads.all();
           // @relation(RF-SW-FLOOR-080, scope=line, role=Implementation)
           await reads.prune(new Set(sessions.map(session => session.key)));
-          sendJSON(200, { sessions: sessions.map(session => withReadState(session, receipts.get(session.key))) });
+          const runViews = managedRunViews(sessions, workflow);
+          // @relation(RF-SW-FLOOR-085, scope=line, role=Implementation)
+          sendJSON(200, { sessions: sessions.map(session =>
+            withRunView(withReadState(session, receipts.get(session.key)), runViews.get(session.key))) });
         // @relation(RF-SW-FLOOR-021, scope=range_end)
         } else {
           const statistics = /^\/api\/pi-sessions\/([a-f0-9]{64})\/statistics(\/responses)?$/.exec(pathname);
@@ -289,7 +304,9 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           const detail = await piSessions.detail(key, tip === null ? null : Number(tip), Number(offset),
             { tier: Number(tier) as 1 | 2 | 3 | 4, order, errors: errors === "1", usage: usage === "1" }, after ?? undefined);
           const item = job(detail.summary.managed?.requestId);
-          sendJSON(200, { ...detail, summary: withReadState(detail.summary, await reads.get(key)),
+          // @relation(RF-SW-FLOOR-085, scope=line, role=Implementation)
+          const runViews = managedRunViews(await piSessions.list(), workflow);
+          sendJSON(200, { ...detail, summary: withRunView(withReadState(detail.summary, await reads.get(key)), runViews.get(key)),
             job: item ? { status: item.status, cancelRequested: item.cancelRequested } : null,
             followup: tip === null && !detail.summary.managed && dispatch?.followupPi?.() ? followups.status(key) : null });
         }
