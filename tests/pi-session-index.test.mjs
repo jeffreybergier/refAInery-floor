@@ -135,7 +135,9 @@ test('statistics account for saved branches and background usage without assumin
   assert.deepEqual(stats.activity.buckets.flatMap(({ responses, toolCalls }, i) => responses ? [[i, responses, toolCalls]] : []),
     [[1, 1, 1], [2, 1, 1], [4, 1, 2]]);
   assert.equal(stats.activity.buckets.length, 9);
-  assert.deepEqual(stats.activity.undated, { responses: 0, toolCalls: 0 });
+  assert.equal(stats.activity.buckets[8].compactions, 1);
+  const emptyBucket = { responses: 0, toolCalls: 0, toolErrors: 0, compactions: 0, subagentSpawns: 0, subagentReturns: 0 };
+  assert.deepEqual(stats.activity.undated, emptyBucket);
   assert.equal(stats.usage.records, 4);
   assert.deepEqual(stats.usage.metrics.totalTokens, { value: 108, recorded: 3 });
   assert.deepEqual(stats.usage.metrics.reasoning, { value: 4, recorded: 1 });
@@ -162,8 +164,8 @@ test('statistics account for saved branches and background usage without assumin
   const appended = await index.statistics(key);
   assert.equal(appended.assistantResponses, 5);
   assert.equal(appended.activity.buckets.length, 20);
-  assert.deepEqual(appended.activity.buckets.at(-1), { responses: 1, toolCalls: 0 });
-  assert.deepEqual(appended.activity.undated, { responses: 1, toolCalls: 1 });
+  assert.deepEqual(appended.activity.buckets.at(-1), { ...emptyBucket, responses: 1 });
+  assert.deepEqual(appended.activity.undated, { ...emptyBucket, responses: 1, toolCalls: 1 });
 });
 
 test('statistics endpoints return metadata only and page saved responses', async t => {

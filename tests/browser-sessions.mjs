@@ -124,10 +124,11 @@ try {
   const stats = page.getByRole('region', { name: 'Session statistics' });
   const responseCount = count => stats.locator('#statistics-headline').getByText(String(count), { exact: true });
   await responseCount(57).waitFor();
-  await stats.locator('#statistics-headline').getByText('1 of 57 records').waitFor();
-  const activityChart = stats.getByRole('img', { name: /^Responses and tool requests per/ });
+  await stats.locator('#statistics-headline').getByText('Reported cost · 1 of 57 records').waitFor();
+  const activityChart = stats.getByRole('img', { name: /^Saved activity per/ });
   await activityChart.waitFor();
-  assert.match(await activityChart.locator('g title').first().textContent(), /57 responses/);
+  assert.match(await activityChart.locator('g title').first().textContent(), /Assistant responses: 57.*Tool errors: 1/);
+  assert.equal(await activityChart.locator('.statistics-rose').count(), 1);
   const tokenMix = stats.getByRole('figure', { name: 'Token mix' });
   assert.equal(await tokenMix.locator('circle.statistics-stroke').count(), 4);
   await tokenMix.getByText(/18,000 ·/).waitFor();
@@ -196,7 +197,7 @@ try {
   const liveTail = page.getByRole('region', { name: 'Live entries after unloaded history' });
   await liveTail.getByText('Saved live reply', { exact: true }).waitFor();
   await responseCount(58).waitFor();
-  assert.match(await activityChart.locator('g title').first().textContent(), /58 responses/);
+  assert.match(await activityChart.locator('g title').first().textContent(), /Assistant responses: 58/);
   await page.getByRole('button', { name: 'New messages' }).waitFor();
   assert.equal(await existingCard.evaluate(node => node.isConnected), true);
   assert.equal(await collapse.getAttribute('aria-expanded'), 'true');
@@ -408,14 +409,17 @@ try {
   await page.goto(`${origin}/sessions/${rootKey}`);
   const scope = page.getByLabel('Statistics scope');
   const total = value => stats.locator('#statistics-headline').getByText(String(value), { exact: true });
-  await total(87).waitFor();
+  await total('$0.087').waitFor();
+  await stats.getByText('Subagent spawns: 3', { exact: true }).waitFor();
+  await stats.getByText('Subagent returns: 1', { exact: true }).waitFor();
   assert.equal(await scope.inputValue(), 'tree');
   await stats.getByText('By agent', { exact: true }).click();
   await stats.getByRole('row').filter({ hasText: 'Inspect the index' }).getByRole('link').waitFor();
   await scope.selectOption('session');
-  await total(30).waitFor();
+  await total('$0.03').waitFor();
+  await stats.getByText('Subagent spawns: 2', { exact: true }).waitFor();
   await scope.selectOption('tree');
-  await total(87).waitFor();
+  await total('$0.087').waitFor();
 
   const childCard = timeline.locator('[data-delegation="agent-002"]');
   await childCard.getByText('Child reply 0', { exact: true }).waitFor();
@@ -433,7 +437,7 @@ try {
   const nested = childCard.locator('[data-delegation="agent-003"]');
   await nested.getByText('Grandchild reply', { exact: true }).waitFor();
   await appendFile(rollup.childPath, jsonl(fixtureResponse('live-child', 'reply-51', 'Child-only live reply', 8, 14)));
-  await total(95).waitFor();
+  await total('$0.095').waitFor();
   await actions.getByRole('button', { name: 'Refresh child transcript' }).click();
   await moreChild.click();
   await childCard.getByText('Child reply 48', { exact: true }).waitFor();
@@ -444,7 +448,7 @@ try {
   await alternate.selectOption({ index: 1 });
   await timeline.locator('[data-delegation="agent-004"]').getByText('No saved child transcript available.').waitFor();
   assert.equal(await childCard.count(), 0);
-  await total(95).waitFor();
+  await total('$0.095').waitFor();
   assert.deepEqual(errors, []);
   console.log('Browser session checks passed.');
 } finally {

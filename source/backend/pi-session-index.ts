@@ -95,9 +95,10 @@ function parseTranscript(content: string, key: string, modified: number, revisio
     (typeof record.entry.id === "string" && !parents.has(record.entry.id))) : [];
   const complete = content.slice(0, content.lastIndexOf("\n") + 1);
   const fingerprint = cursorHash(complete);
+  const description = describe(header, entries, key, modified, revision);
   let statistics: ReturnType<typeof sessionStatistics> | undefined;
-  return { ...describe(header, entries, key, modified, revision), entries, byId, latest, tips, unreadable, complete, fingerprint,
-    statistics: () => statistics ??= sessionStatistics(header, entries, unreadable) };
+  return { ...description, entries, byId, latest, tips, unreadable, complete, fingerprint,
+    statistics: () => statistics ??= sessionStatistics(header, entries, unreadable, !!description.summary.managed) };
 }
 
 const cursorHash = (value: string) => createHash("sha256").update(value).digest("base64url");

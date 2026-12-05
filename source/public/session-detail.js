@@ -172,33 +172,52 @@ const activityDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: '
 const compactNumber = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
 const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 });
 
+const activityBars = [['responses', 'Assistant responses', 'cyan'], ['toolCalls', 'Tool requests', 'amber']];
+const activityMarkers = [['toolErrors', 'Tool errors', 'rose'], ['compactions', 'Compactions', 'violet'],
+  ['subagentSpawns', 'Subagent spawns', 'mint'], ['subagentReturns', 'Subagent returns', 'blue']];
+const activityLabel = (label, value) => `${label}: ${statsNumber(value)}`;
+
 function activityChart({ activity, firstActivity, lastActivity }) {
   if (!activity) return element('p', 'Activity chart data is unavailable.', 'statistics-note statistics-empty');
   const { widthMs, buckets, undated } = activity;
+  const all = [...activityBars, ...activityMarkers];
+  const totals = all.map(([field, label, color]) => [field, label, color, buckets.reduce((sum, bucket) => sum + (bucket[field] ?? 0), 0)]);
+  const missing = all.filter(([field]) => undated[field]).map(([field, label]) => activityLabel(label, undated[field]));
+  const unplotted = missing.length ? `Not plotted (no timestamp): ${missing.join(' · ')}` : '';
+  if (!totals.some(([, , , count]) => count)) return element('p', unplotted || 'No saved activity to plot.', 'statistics-note statistics-empty');
+
   const peak = Math.max(0, ...buckets.map(bucket => Math.max(bucket.responses, bucket.toolCalls)));
-  if (!peak) return element('p', undated.responses ? 'Saved responses have no timestamps to plot.' : 'No saved responses to plot.', 'statistics-note statistics-empty');
+  const markers = totals.slice(activityBars.length).filter(([, , , count]) => count);
+  const barHeight = peak ? 100 : 0, laneHeight = 18, chartHeight = barHeight + markers.length * laneHeight;
   const legend = element('div', null, 'statistics-legend');
-  legend.append(legendLabel('Assistant responses', 'cyan'), legendLabel('Tool requests', 'amber'));
-  const chart = chartNode('svg', { viewBox: '0 0 420 100', preserveAspectRatio: 'none', role: 'img',
-    'aria-label': `Responses and tool requests per ${recordedSpan(widthMs)} bucket; counts range from 0 to ${statsNumber(peak)}.` });
-  for (const y of [1, 50, 99]) chart.append(chartNode('line', { x1: 0, x2: 420, y1: y, y2: y, class: 'statistics-gridline' }));
+  for (const [, label, color, count] of totals) if (count) legend.append(legendLabel(activityLabel(label, count), color));
+  const chart = chartNode('svg', { viewBox: `0 0 420 ${chartHeight}`, height: `${chartHeight * .056}rem`, preserveAspectRatio: 'none', role: 'img',
+    'aria-label': `Saved activity per ${recordedSpan(widthMs)} bucket. Bars show counts; markers show which buckets contain each event.` });
+  if (peak) for (const y of [1, 50, 99]) chart.append(chartNode('line', { x1: 0, x2: 420, y1: y, y2: y, class: 'statistics-gridline' }));
   const slot = 420 / buckets.length, barWidth = Math.min(16, slot * .34);
   for (const [index, bucket] of buckets.entries()) {
     const group = chartNode('g', { class: 'statistics-bucket' });
     const start = new Date(Date.parse(firstActivity) + index * widthMs);
-    chartTitle(group, `${activityDate.format(start)} · ${statsNumber(bucket.responses)} responses · ${statsNumber(bucket.toolCalls)} tool requests`);
+    const counts = totals.filter(([field]) => bucket[field]).map(([field, label]) => activityLabel(label, bucket[field]));
+    chartTitle(group, `${activityDate.format(start)} · ${counts.join(' · ') || 'No plotted activity'}`);
     const center = (index + .5) * slot;
-    for (const [value, x, color] of [[bucket.responses, center - barWidth - 1, 'cyan'], [bucket.toolCalls, center + 1, 'amber']]) {
-      if (!value) continue;
-      const height = 98 * value / peak;
+    for (const [series, [field, , color]] of activityBars.entries()) {
+      if (!bucket[field]) continue;
+      const height = 98 * bucket[field] / peak, x = series ? center + 1 : center - barWidth - 1;
       group.append(chartNode('rect', { x, y: 99 - height, width: barWidth, height, class: `statistics-${color} statistics-fill` }));
     }
-    group.append(chartNode('rect', { x: index * slot, y: 0, width: slot, height: 100, class: 'statistics-hit-area' }));
+    for (const [lane, [field, , color]] of markers.entries()) {
+      if (!bucket[field]) continue;
+      const y = barHeight + (lane + .5) * laneHeight;
+      group.append(chartNode('rect', { x: center - 5, y: y - 5, width: 10, height: 10, rx: 3,
+        class: `statistics-${color} statistics-fill` }));
+    }
+    group.append(chartNode('rect', { x: index * slot, y: 0, width: slot, height: chartHeight, class: 'statistics-hit-area' }));
     chart.append(group);
   }
   const scale = element('div', null, 'statistics-scale');
   scale.setAttribute('aria-hidden', 'true');
-  scale.append(element('span', compactNumber.format(peak)), element('span', '0'));
+  if (peak) scale.append(element('span', compactNumber.format(peak)), element('span', '0'));
   const layout = element('div', null, 'statistics-plot');
   layout.append(scale, chart);
   const bounds = element('div', null, 'statistics-times');
@@ -210,7 +229,7 @@ function activityChart({ activity, firstActivity, lastActivity }) {
   bounds.append(time(firstActivity));
   if (lastActivity !== firstActivity) bounds.append(time(lastActivity));
   const caption = `${statsNumber(buckets.length)} ${buckets.length === 1 ? 'bucket' : 'buckets'} · Up to ${recordedSpan(widthMs)} each · Local time` +
-    (undated.responses ? ` · ${statsNumber(undated.responses)} undated responses and ${statsNumber(undated.toolCalls)} associated tool requests not plotted` : '');
+    (markers.length ? ' · Markers show presence; hover for counts' : '') + (unplotted ? ` · ${unplotted}` : '');
   const body = element('div');
   body.append(legend, layout, bounds, element('p', caption, 'statistics-note'));
   return body;
@@ -256,14 +275,15 @@ function tokenChart(usage) {
 
 function renderStatistics(data) {
   const { usage, assistantUsage, otherUsage } = data;
-  const total = usage.metrics.totalTokens;
-  const tokenNote = total.value === null ? 'Usage unavailable' : total.recorded < usage.records
-    ? `${statsNumber(total.recorded)} of ${statsNumber(usage.records)} records` : 'Includes other saved usage';
+  const cost = usage.metrics.cost;
+  const [costLabel] = costMetric(usage);
+  const costNote = cost.value === null ? 'Cost unavailable' : costLabel + (cost.recorded < usage.records
+    ? ` · ${statsNumber(cost.recorded)} of ${statsNumber(usage.records)} records` : '');
   byId('statistics-headline').replaceChildren(statCards([
     ['Recorded span', recordedSpan(data.spanMs), 'First to last saved activity', 'violet'],
     ['Assistant responses', statsNumber(data.assistantResponses), 'All saved branches', 'cyan'],
     ['Tool requests', statsNumber(data.toolCalls), 'Requests, not executions', 'amber'],
-    ['Recorded tokens', total.value === null ? '—' : statsNumber(total.value), tokenNote, 'mint'],
+    ['Total cost', cost.value === null ? '—' : dollars.format(cost.value), costNote, 'mint'],
   ]));
   byId('statistics-activity-plot').replaceChildren(activityChart(data));
   byId('statistics-token-mix').replaceChildren(tokenChart(usage));

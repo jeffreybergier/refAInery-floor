@@ -1,4 +1,4 @@
-import { object, readUsage, type Entry, type SessionRecord, type UsageView } from "./session-transcript.ts";
+import { object, readUsage, returnedAgents, stagedSpawn, type Entry, type SessionRecord, type UsageView } from "./session-transcript.ts";
 
 const tokenFields = ["input", "output", "cacheRead", "cacheWrite", "totalTokens", "reasoning"] as const;
 const usageFields = [...tokenFields, "cost"] as const;
@@ -48,28 +48,30 @@ interface ResponseUsage {
   usage: RecordedUsage | null;
 }
 
-function activityBuckets(first: number | undefined, last: number | undefined, responses: [number | undefined, number][]) {
+const activityCounts = () => ({ responses: 0, toolCalls: 0, toolErrors: 0, compactions: 0, subagentSpawns: 0, subagentReturns: 0 });
+type Activity = [timestamp: number | undefined, kind: keyof ReturnType<typeof activityCounts>, count: number];
+
+function activityBuckets(first: number | undefined, last: number | undefined, events: Activity[]) {
   const widthMs = first === undefined || last === undefined ? null : Math.max(1000, Math.ceil((last - first + 1) / 20));
   const buckets = widthMs === null || first === undefined || last === undefined ? []
-    : Array.from({ length: Math.floor((last - first) / widthMs) + 1 }, () => ({ responses: 0, toolCalls: 0 }));
-  const undated = { responses: 0, toolCalls: 0 };
-  for (const [timestamp, calls] of responses) {
+    : Array.from({ length: Math.floor((last - first) / widthMs) + 1 }, activityCounts);
+  const undated = activityCounts();
+  for (const [timestamp, kind, count] of events) {
     const bucket = timestamp === undefined || first === undefined || widthMs === null
       ? undated : buckets[Math.floor((timestamp - first) / widthMs)];
-    bucket.responses++;
-    bucket.toolCalls += calls;
+    bucket[kind] += count;
   }
   return { widthMs, buckets, undated };
 }
 
 /** Project the saved session, not any one branch or the transcript filters. */
-export function sessionStatistics(header: Entry, entries: SessionRecord[], unreadable: number) {
+export function sessionStatistics(header: Entry, entries: SessionRecord[], unreadable: number, managed: boolean) {
   let first = time(header.timestamp), last = first;
   let toolCalls = 0;
   const seen = new Set<string>();
   const usage = usageTotals(), assistantUsage = usageTotals(), otherUsage = usageTotals();
   const responses: ResponseUsage[] = [];
-  const responseActivity: [number | undefined, number][] = [];
+  const events: Activity[] = [];
   const models = new Map<string, ModelUsage>();
   const tools = new Map<string | null, number>();
   for (const { line, entry } of entries) {
@@ -95,8 +97,19 @@ export function sessionStatistics(header: Entry, entries: SessionRecord[], unrea
       }
     }
     if (assistant) {
+      events.push([timestamp, 'responses', 1]);
+      if (calls) events.push([timestamp, 'toolCalls', calls]);
       toolCalls += calls;
-      responseActivity.push([timestamp, calls]);
+    }
+    if (message?.role === "toolResult" && message.isError === true) events.push([timestamp, 'toolErrors', 1]);
+    if (entry.type === "compaction" || message?.role === "compactionSummary") events.push([timestamp, 'compactions', 1]);
+    if (managed) {
+      if (message && stagedSpawn(message)) events.push([timestamp, 'subagentSpawns', 1]);
+      const custom = entry.type === "custom_message" ? entry : message?.role === "custom" ? message : null;
+      if (custom) {
+        const count = [...returnedAgents(custom)].length;
+        if (count) events.push([timestamp, 'subagentReturns', count]);
+      }
     }
     const source = assistant || (message?.role === "toolResult" && "usage" in message) ? message
       : entry.type === "usage" || entry.type === "compaction" || entry.type === "branch_summary" ? entry : null;
@@ -112,12 +125,12 @@ export function sessionStatistics(header: Entry, entries: SessionRecord[], unrea
     if (!group) models.set(key, group = { provider, model, usage: usageTotals() });
     addUsage(group.usage, recorded);
   }
-  return { responses, responseActivity, summary: {
+  return { responses, events, summary: {
     firstActivity: first === undefined ? null : new Date(first).toISOString(),
     lastActivity: last === undefined ? null : new Date(last).toISOString(),
     spanMs: first === undefined || last === undefined ? null : last - first,
     assistantResponses: responses.length, toolCalls, unreadable, usage, assistantUsage, otherUsage,
-    activity: activityBuckets(first, last, responseActivity),
+    activity: activityBuckets(first, last, events),
     byModel: [...models.values()],
     byTool: [...tools].map(([name, calls]) => ({ name, calls })).sort((a, b) => b.calls - a.calls),
   } };
@@ -163,7 +176,7 @@ export function combineStatistics(sessions: SessionStatistics[]) {
     lastActivity: last === undefined ? null : new Date(last).toISOString(),
     spanMs: first === undefined || last === undefined ? null : last - first,
     assistantResponses, toolCalls, unreadable, usage, assistantUsage, otherUsage,
-    activity: activityBuckets(first, last, sessions.flatMap(session => session.responseActivity)),
+    activity: activityBuckets(first, last, sessions.flatMap(session => session.events)),
     byModel: [...models.values()],
     byTool: [...tools].map(([name, calls]) => ({ name, calls })).sort((a, b) => b.calls - a.calls),
   };

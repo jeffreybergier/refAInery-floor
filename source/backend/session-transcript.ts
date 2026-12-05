@@ -118,6 +118,13 @@ function usageCard({ entry }: SessionRecord, { tier, usage: alwaysShow }: Transc
 
 // @relation(RF-SW-FLOOR-024, scope=range_end)
 
+export function stagedSpawn(message: Entry) {
+  const saved = object(message.details);
+  const agentId = string(saved?.agentID), title = string(saved?.title);
+  if (message.role === "toolResult" && message.toolName === "spawn_agent" && !message.isError &&
+      saved?.status === "staged" && agentId?.trim() && title?.trim()) return { agentId, title };
+}
+
 // Project successful workflow receipts, not attempted, rejected or off-branch tool calls.
 export function workflowReceipts(branch: SessionRecord[], managed: ManagedSession | null,
   delegations?: ReadonlyMap<string, string>) {
@@ -145,9 +152,10 @@ export function workflowReceipts(branch: SessionRecord[], managed: ManagedSessio
       if (saved.saved !== true || saved.instanceId !== managed.agentId || !report?.trim() || !reportStatus(status)) continue;
       receipts.set(line, { kind: "report", title: "Goal report", context: status, failed: failedStatus(status), body: [md(report)] });
     } else {
-      const args = object(call.arguments), goal = string(args?.goal), kind = string(args?.kind), title = string(saved.title);
-      const agentId = string(saved.agentID);
-      if (saved.status !== "staged" || !agentId?.trim() || !goal?.trim() || !kind?.trim() || !title?.trim()) continue;
+      const args = object(call.arguments), goal = string(args?.goal), kind = string(args?.kind);
+      const spawn = stagedSpawn(message);
+      if (!spawn || !goal?.trim() || !kind?.trim()) continue;
+      const { agentId, title } = spawn;
       const delegationId = delegations?.get(message.toolCallId) === agentId ? agentId : undefined;
       receipts.set(line, { kind: "spawn", title: "Agent spawned", context: `${title} · ${kind}`, body: [md(goal)], delegationId });
     }
@@ -178,11 +186,18 @@ export function delegationReports(branch: SessionRecord[], linked: ReadonlySet<s
   return previews;
 }
 
-function* childReports(customType: string | undefined, details: Entry | null): Generator<Card> {
-  for (const child of childResults(customType, details)) {
+export function* returnedAgents(custom: Entry) {
+  const details = object(custom.details);
+  for (const child of childResults(string(custom.customType), object(details?.lifecycle) ?? details)) {
     const report = string(child?.report), status = string(child?.status);
     const title = string(child?.title), agent = string(child?.agent);
     if (!report?.trim() || !reportStatus(status) || !title?.trim() || !agent?.trim()) continue;
+    yield { report, status, title, agent };
+  }
+}
+
+function* childReports(custom: Entry): Generator<Card> {
+  for (const { report, status, title, agent } of returnedAgents(custom)) {
     yield { kind: "report", title: "Agent returned", context: `${title} · ${agent} · ${status}`,
       failed: failedStatus(status), body: [md(report)] };
   }
@@ -285,7 +300,7 @@ function* cards(record: SessionRecord, filters: TranscriptFilters, goal: number 
   }
   if (entry.type === "custom_message" || message?.role === "custom") {
     const custom = message ?? entry, context = string(custom.customType), details = object(custom.details);
-    const results = managed ? [...childReports(context, object(details?.lifecycle) ?? details)] : [];
+    const results = managed ? [...childReports(custom)] : [];
     yield* results;
     if (tier >= 3) yield { kind: "activity", title: "Harness message", context, body: visibleContent(custom.content, true) };
     if (tier >= 3 || errors) {

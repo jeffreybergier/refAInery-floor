@@ -29,7 +29,11 @@ export async function delegationFixture(directory) {
     return path;
   };
   await write(root, 'Rollup root', fixtureResponse('before', 'goal', 'Reply before delegation', 10),
-    ...spawn(root, sibling, 'before'), ...spawn(root, child, 'before'), fixtureResponse('after', `ack-${child.id}`, 'Root reply', 20, 10));
+    ...spawn(root, sibling, 'before'), ...spawn(root, child, 'before'),
+    entry('custom_message', 'returned', `ack-${child.id}`, { timestamp: '2026-11-29T16:03:09Z', customType: 'refainery-child-result',
+      details: { source: 'harness-event', event: 'spawnFinished', result: { event: 'spawnFinished',
+        agentInstanceId: child.id, title: child.title, agent: child.agent, status: 'complete', report: 'Work finished' } } }),
+    fixtureResponse('after', 'returned', 'Root reply', 20, 10));
   const childPath = await write(child, 'Rollup child', ...spawn(child, grandchild, 'goal'),
     ...Array.from({ length: 52 }, (_, i) => fixtureResponse(`reply-${i}`, i ? `reply-${i - 1}` : `ack-${grandchild.id}`,
       `Child reply ${i}`, 1, 5)));
