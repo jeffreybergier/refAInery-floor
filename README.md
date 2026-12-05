@@ -71,6 +71,14 @@ attributes totals only to recorded
 providers and models, and groups tool requests by name. Recorded costs are not
 confirmed charges.
 
+**OpenRouter Baseline** reprices saved usage at the public OpenRouter model catalog's
+list rates, assuming the same cache behavior. It follows the statistics scope and
+marks partial estimates when usage, matching models, or required rates are missing.
+Local models without an exact catalog match are not priced. This is a comparison,
+not a quote for a particular route or a bill. FLOOR fetches only the public catalog,
+never sending session data or making inference calls. The server caches prices for
+an hour, refreshes them on demand, and labels older cached rates as such.
+
 `GET /api/pi-sessions/:key/statistics` returns the summary and breakdowns;
 `GET /api/pi-sessions/:key/statistics/responses?offset=0` pages through the
 response-level usage in saved order without returning transcript text or tool

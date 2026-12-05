@@ -1,5 +1,7 @@
 import { object, readUsage, returnedAgents, stagedSpawn, type Entry, type SessionRecord, type UsageView } from "./session-transcript.ts";
 
+import type { BaselineRecord } from "./openrouter-baseline.ts";
+
 const tokenFields = ["input", "output", "cacheRead", "cacheWrite", "totalTokens", "reasoning"] as const;
 const usageFields = [...tokenFields, "cost"] as const;
 const mixFields = ["output", "reasoning"] as const;
@@ -106,6 +108,7 @@ export function sessionStatistics(header: Entry, entries: SessionRecord[], unrea
   const seen = new Set<string>();
   const usage = usageTotals(), assistantUsage = usageTotals(), otherUsage = usageTotals();
   const responses: ResponseUsage[] = [];
+  const pricingRecords: BaselineRecord[] = [];
   const events: Activity[] = [];
   const delegations = new Map<string, DelegationSpan>();
   const models = new Map<string, ModelUsage>();
@@ -159,6 +162,7 @@ export function sessionStatistics(header: Entry, entries: SessionRecord[], unrea
     if (!source) continue;
     const provider = attribution(source.provider), model = attribution(source.responseModel) ?? attribution(source.model);
     const recorded = readUsage(source);
+    if (recorded) pricingRecords.push({ provider, model, tokens: recorded.tokens });
     if (assistant) responses.push({ line, timestamp: timestamp === undefined ? null : new Date(timestamp).toISOString(),
       provider, model, usage: recorded ?? null });
     addUsage(usage, recorded);
@@ -168,7 +172,7 @@ export function sessionStatistics(header: Entry, entries: SessionRecord[], unrea
     if (!group) models.set(key, group = { provider, model, usage: usageTotals() });
     addUsage(group.usage, recorded);
   }
-  return { responses, events, summary: {
+  return { responses, events, pricingRecords, summary: {
     firstActivity: first === undefined ? null : new Date(first).toISOString(),
     lastActivity: last === undefined ? null : new Date(last).toISOString(),
     spanMs: first === undefined || last === undefined ? null : last - first,

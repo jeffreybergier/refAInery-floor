@@ -322,10 +322,21 @@ function renderStatistics(data) {
   const [costLabel] = costMetric(usage);
   const costNote = cost.value === null ? 'Cost unavailable' : costLabel + (cost.recorded < usage.records
     ? ` · ${statsNumber(cost.recorded)} of ${statsNumber(usage.records)} records` : '');
-  byId('statistics-headline').replaceChildren(statCards([
+  const baseline = data.baseline;
+  const notes = [];
+  if (baseline?.value != null) {
+    notes.push(baseline.stale ? 'Estimated at cached list rates' : 'Estimated at current list rates');
+    if (baseline.priced < baseline.totalRecords || data.missing || data.unreadable) {
+      notes.push(`Partial · ${statsNumber(baseline.priced)} of ${statsNumber(baseline.totalRecords)} saved usage records priced`);
+    }
+  } else notes.push(baseline?.fetchedAt ? 'No saved usage could be priced' : 'Catalog unavailable');
+  const cards = statCards([
     ['Recorded span', recordedSpan(data.spanMs), 'First to last saved activity', 'violet'],
     ['Total cost', cost.value === null ? '—' : dollars.format(cost.value), costNote, 'mint'],
-  ]));
+    ['OpenRouter Baseline', baseline?.value == null ? '—' : dollars.format(baseline.value), notes.join(' · '), 'cyan'],
+  ]);
+  if (baseline?.fetchedAt) cards.lastElementChild.title = `OpenRouter prices fetched ${displayDate(baseline.fetchedAt)}`;
+  byId('statistics-headline').replaceChildren(cards);
   byId('statistics-activity-plot').replaceChildren(activityChart(data));
   byId('statistics-token-mix').replaceChildren(tokenChart(usage));
   byId('statistics-usage').replaceChildren(metrics([

@@ -1,0 +1,109 @@
+import { object, type UsageView } from "./session-transcript.ts";
+
+const catalogURL = "https://openrouter.ai/api/v1/models";
+const hour = 60 * 60 * 1000;
+const minute = 60 * 1000;
+const aliases = new Map([
+  ["anthropic/claude-sonnet-4-5-20250929", "anthropic/claude-sonnet-4.5"],
+  ["anthropic/claude-opus-4-5-20251101", "anthropic/claude-opus-4.5"],
+  ["anthropic/claude-sonnet-4-6", "anthropic/claude-sonnet-4.6"],
+  ["anthropic/claude-opus-4-6", "anthropic/claude-opus-4.6"],
+]);
+const rateKeys = ["prompt", "completion", "input_cache_read", "input_cache_write", "input_cache_write_1h", "internal_reasoning", "request"] as const;
+type Rates = Partial<Record<typeof rateKeys[number], number>>;
+type Catalog = Map<string, Rates>;
+export interface BaselineRecord { provider: string | null; model: string | null; tokens?: UsageView["tokens"] }
+
+function parseCatalog(payload: unknown): Catalog {
+  const rows = object(payload)?.data;
+  if (!Array.isArray(rows)) throw new Error("Invalid OpenRouter model catalog");
+  const models: Catalog = new Map(), canonical = new Map<string, Rates | null>();
+  for (const row of rows) {
+    const model = object(row), pricing = object(model?.pricing);
+    if (typeof model?.id !== "string" || !pricing) continue;
+    const rates: Rates = {};
+    for (const key of rateKeys) {
+      const raw = pricing[key];
+      if (typeof raw !== "number" && (typeof raw !== "string" || !raw.trim())) continue;
+      const value = Number(raw);
+      if (Number.isFinite(value) && value >= 0) rates[key] = value;
+    }
+    if (rates.prompt === undefined || rates.completion === undefined) continue;
+    models.set(model.id, rates);
+    // Batch/free/other variants can share a canonical slug with the regular model.
+    if (typeof model.canonical_slug === "string" && !model.id.includes(":")) {
+      canonical.set(model.canonical_slug, canonical.has(model.canonical_slug) ? null : rates);
+    }
+  }
+  if (!models.size) throw new Error("Empty OpenRouter model catalog");
+  for (const [slug, rates] of canonical) if (rates && !models.has(slug)) models.set(slug, rates);
+  return models;
+}
+
+function recordCost(catalog: Catalog, { provider, model, tokens }: BaselineRecord) {
+  if (!provider || !model || !tokens) return;
+  const publisher = provider === "openai-codex" ? "openai" : provider;
+  if (provider !== "openrouter" && model.includes("/") && !model.startsWith(`${publisher}/`)) return;
+  const key = model.includes("/") ? model : `${publisher}/${model}`;
+  const rates = catalog.get(key) ?? catalog.get(aliases.get(key) ?? "");
+  if (!rates) return;
+  const { input, output, cacheRead, cacheWrite, cacheWrite1h = 0, reasoning, imageOutput = 0 } = tokens;
+  if (input === undefined || output === undefined || cacheRead === undefined || cacheWrite === undefined ||
+      cacheWrite1h > cacheWrite || imageOutput > 0 || (reasoning !== undefined && reasoning > output)) return;
+  if ((cacheRead && rates.input_cache_read === undefined) ||
+      (cacheWrite > cacheWrite1h && rates.input_cache_write === undefined) ||
+      (cacheWrite1h && rates.input_cache_write_1h === undefined)) return;
+  const completion = rates.completion!;
+  if (rates.internal_reasoning !== undefined && rates.internal_reasoning !== completion && reasoning === undefined && output > 0) return;
+  const cost = input * rates.prompt! + (output - (reasoning ?? 0)) * completion +
+    (reasoning ?? 0) * (rates.internal_reasoning ?? completion) + cacheRead * (rates.input_cache_read ?? 0) +
+    (cacheWrite - cacheWrite1h) * (rates.input_cache_write ?? 0) + cacheWrite1h * (rates.input_cache_write_1h ?? 0) + (rates.request ?? 0);
+  if (Number.isFinite(cost)) return cost;
+}
+
+export class OpenRouterPricing {
+  private snapshot?: { catalog: Catalog; fetchedAt: number };
+  private pending?: Promise<void>;
+  private refreshAt = -Infinity;
+
+  private readonly request: typeof fetch;
+  private readonly now: () => number;
+
+  constructor(request = fetch, now = Date.now) {
+    this.request = request;
+    this.now = now;
+  }
+
+  async load() {
+    if (!this.pending && this.now() >= this.refreshAt) {
+      this.pending = this.refresh().finally(() => { this.pending = undefined; });
+    }
+    // A cold load waits briefly; refreshes with a usable snapshot don't block the viewer.
+    if (!this.snapshot) await this.pending;
+    const snapshot = this.snapshot;
+    const stale = !!snapshot && this.now() - snapshot.fetchedAt >= hour;
+    return (records: Iterable<BaselineRecord>, totalRecords: number) => {
+      let value: number | null = null, priced = 0;
+      if (snapshot) for (const record of records) {
+        const cost = recordCost(snapshot.catalog, record);
+        if (cost === undefined) continue;
+        value = (value ?? 0) + cost;
+        priced++;
+      }
+      return { value, priced, totalRecords, fetchedAt: snapshot ? new Date(snapshot.fetchedAt).toISOString() : null, stale };
+    };
+  }
+
+  private async refresh() {
+    try {
+      const response = await this.request(catalogURL, { signal: AbortSignal.timeout(2500), redirect: "error" });
+      if (!response.ok) throw new Error("OpenRouter model catalog unavailable");
+      const catalog = parseCatalog(await response.json());
+      const fetchedAt = this.now();
+      this.snapshot = { catalog, fetchedAt };
+      this.refreshAt = fetchedAt + hour;
+    } catch {
+      this.refreshAt = this.now() + minute;
+    }
+  }
+}

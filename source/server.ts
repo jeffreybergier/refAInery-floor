@@ -8,6 +8,7 @@ import type { QueueItem } from "./backend/coordinator-state.ts";
 import { loadAgentConfiguration, selectableRootCatalog } from "./backend/agent-config.ts";
 import { listProfileSkills } from "./backend/pi-skills.ts";
 import { PiCatalogCache, readPiCatalog } from "./backend/pi-catalog.ts";
+import type { OpenRouterPricing } from "./backend/openrouter-baseline.ts";
 import { configRoot } from "./environment.ts";
 import { AssetResponses, sendBytes } from "./assets.ts";
 import { priorities, type Priority } from "./backend/scheduler.ts";
@@ -52,10 +53,10 @@ function requestSummary(item: QueueItem) {
 // @relation(RF-SW-FLOOR-007, scope=range_end)
 
 export function createAppServer(dispatch?: WebDispatch, configurationRoot = configRoot,
-  cacheDirectory?: string, piSessionsDirectory?: string, readStateDirectory?: string) {
+  cacheDirectory?: string, piSessionsDirectory?: string, readStateDirectory?: string, pricing?: OpenRouterPricing) {
   const network = process.env.REFAINERY_BIND === "0.0.0.0";
   const workflow = dispatch?.workflow?.bind(dispatch);
-  const piSessions = piSessionsDirectory ? new PiSessionIndex(piSessionsDirectory, cacheDirectory, workflow) : undefined;
+  const piSessions = piSessionsDirectory ? new PiSessionIndex(piSessionsDirectory, cacheDirectory, workflow, pricing) : undefined;
   // Read receipts are user data: they live in the coordinator database, never in the
   // disposable session index cache. Without a coordinator or a state directory the
   // viewer still works, only forgetting unread state when the process stops.

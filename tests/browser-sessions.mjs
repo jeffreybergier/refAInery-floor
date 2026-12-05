@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { createAppServer } from '../source/server.ts';
+import { OpenRouterPricing } from '../source/backend/openrouter-baseline.ts';
 import { SubmissionError } from '../source/backend/web-dispatch.ts';
 import { entry, header, jsonl, marker, message, piSessionsFixture, sampleUsage, transcriptEntries } from './helpers/pi-sessions.mjs';
 
@@ -17,7 +18,7 @@ let browser, server;
 try {
   const f = await piSessionsFixture(root);
   const [mixed, ...events] = transcriptEntries();
-  Object.assign(mixed.message, { usage: sampleUsage, durationMs: 2750 });
+  Object.assign(mixed.message, { usage: { ...sampleUsage, imageOutput: 0 }, durationMs: 2750 });
   mixed.message.content[1].text += '\n\nExtra preview paragraph.'.repeat(12) + '\n\n[End of reply](https://example.org/end)';
   events[0].message.content[0].text += '\nMore tool output.'.repeat(30);
   const thinking = entry('message', 'thinking-only', 'saved', { message: { role: 'assistant', provider: 'fixture', model: 'thinker',
@@ -43,7 +44,9 @@ try {
         message('user', 'request', 'mark', prompt)));
       return { requestId: 'request-fixture', runId: null, status: 'queued' };
     },
-  }, undefined, f.cache, f.sessions, f.state);
+  }, undefined, f.cache, f.sessions, f.state, new OpenRouterPricing(async () => Response.json({ data: [
+    { id: 'fixture/test-model', pricing: { prompt: '0.000001', completion: '0.000002', input_cache_read: '0.0000001', input_cache_write: '0.000001', input_cache_write_1h: '0.000002' } },
+  ] })));
   server.listen(0, '0.0.0.0'); await once(server, 'listening');
   const origin = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ executablePath: process.env.REFAINERY_TEST_CHROMIUM, headless: true, args: ['--no-proxy-server'] });
@@ -124,7 +127,9 @@ try {
   const stats = page.getByRole('region', { name: 'Session statistics' });
   const headline = stats.locator('#statistics-headline');
   await headline.getByText('Reported cost · 1 of 57 records').waitFor();
-  assert.deepEqual(await headline.locator('dt').allTextContents(), ['Recorded span', 'Total cost']);
+  assert.deepEqual(await headline.locator('dt').allTextContents(), ['Recorded span', 'Total cost', 'OpenRouter Baseline']);
+  await headline.getByText('$0.00785', { exact: true }).waitFor();
+  await headline.getByText(/Partial · 1 of 57 saved usage records priced/).waitFor();
   const activityChart = stats.getByRole('img', { name: /^Saved activity per/ });
   await activityChart.waitFor();
   assert.match(await activityChart.locator('g title').first().textContent(), /Assistant responses: 57.*Tool errors: 1/);
@@ -418,6 +423,7 @@ try {
   const scope = page.getByLabel('Statistics scope');
   const total = value => stats.locator('#statistics-headline').getByText(String(value), { exact: true });
   await total('$0.087').waitFor();
+  await headline.getByText('No saved usage could be priced').waitFor();
   const subagents = stats.getByRole('img', { name: /^Subagents:/ });
   await subagents.waitFor();
   assert.equal(await subagents.locator('g').count(), 3);

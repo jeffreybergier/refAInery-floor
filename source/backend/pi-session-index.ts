@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { managedEntryType, type ManagedSession } from "../pi-session-marker.ts";
 import { delegationReports, object, transcriptPage, workflowReceipts, type Entry, type SessionRecord, type TranscriptFilters } from "./session-transcript.ts";
 import { combineStatistics, sessionStatistics } from "./session-statistics.ts";
+import type { OpenRouterPricing } from "./openrouter-baseline.ts";
 import { rollupRevision, workflowTree, type WorkflowLookup } from "./session-rollup.ts";
 
 export interface SessionSummary {
@@ -114,7 +115,10 @@ export class PiSessionIndex {
   private root: string;
   private cacheDirectory?: string;
   private workflow?: WorkflowLookup;
-  constructor(root: string, cacheDirectory?: string, workflow?: WorkflowLookup) {
+  private readonly pricing?: OpenRouterPricing;
+
+  constructor(root: string, cacheDirectory?: string, workflow?: WorkflowLookup, pricing?: OpenRouterPricing) {
+    this.pricing = pricing;
     this.root = root; this.cacheDirectory = cacheDirectory; this.workflow = workflow;
   }
 
@@ -286,7 +290,9 @@ export class PiSessionIndex {
     const managed = snapshot.summary.managed;
     const tree = await this.rollup(managed);
     const revision = this.statisticsRevision(snapshot.fingerprint, tree);
-    if (!tree) return { revision, ...root.summary };
+    const estimate = await this.pricing?.load();
+    const baseline = estimate?.(root.pricingRecords, root.summary.usage.records);
+    if (!tree) return { revision, ...root.summary, baseline };
 
     const included = [root];
     const keys = new Set([key]);
@@ -313,7 +319,9 @@ export class PiSessionIndex {
       agents.push({ id: child.id, title: child.title, agent: child.agent, depth: child.depth,
         key: stats ? childKey! : null, status: child.status, usage: stats?.summary.usage ?? null });
     }
-    return { revision, ...root.summary, rollup: { ...combineStatistics(included), agents, missing } };
+    const combined = combineStatistics(included);
+    return { revision, ...root.summary, baseline, rollup: { ...combined, agents, missing,
+      baseline: estimate?.(included.flatMap(session => session.pricingRecords), combined.usage.records) } };
   }
 
   async responseUsage(key: string, offset: number) {
