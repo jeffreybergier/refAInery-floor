@@ -56,9 +56,10 @@ in output.
 **Session statistics** summarizes all saved branches, regardless of transcript
 filters, for both managed and unmanaged sessions. The dashboard above the filters
 shows total recorded cost, the mix of recorded token categories, and activity over
-time. Response and tool-request counts are bars; saved tool errors, compactions,
-accepted subagent spawns, and subagent reports received by the parent are event
-markers. The spawn marker is the saved acceptance, not the child's start time.
+time. Response and tool-request counts are bars; saved tool errors and compactions
+are event markers. A strip below the chart links accepted subagent spawns to reports
+received by the parent, stacking overlaps and showing lone endpoints when only one
+is saved. The spawn timestamp is the saved acceptance, not the child's start time.
 Batched returns are counted per report. Recorded span uses the Pi session header
 and saved entry timestamps; it is not active execution time. Tool requests
 include calls that never executed. Recorded tokens include assistant responses

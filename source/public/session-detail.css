@@ -64,6 +64,10 @@
 .statistics-swatch { width: .59rem; height: .59rem; border-radius: .16rem; background: var(--stats-accent); flex: none; }
 .statistics-plot { display: grid; grid-template-columns: 2.2rem minmax(0, 1fr); align-items: stretch; }
 .statistics-plot svg { width: 100%; display: block; }
+.statistics-delegations { grid-column: 2; border-top: 1px solid var(--stats-line); margin-top: .3rem; }
+.statistics-delegations svg { overflow: visible; }
+.statistics-delegations line, .statistics-return-dot { stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.statistics-return-dot { fill: none; }
 .statistics-gridline { stroke: var(--stats-line); vector-effect: non-scaling-stroke; }
 .statistics-fill { fill: var(--stats-accent); }
 .statistics-stroke { stroke: var(--stats-accent); }

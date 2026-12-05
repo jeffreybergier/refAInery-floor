@@ -76,6 +76,15 @@ interface ResponseUsage {
 
 const activityCounts = () => ({ responses: 0, toolCalls: 0, toolErrors: 0, compactions: 0, subagentSpawns: 0, subagentReturns: 0 });
 type Activity = [timestamp: number | undefined, kind: keyof ReturnType<typeof activityCounts>, count: number];
+interface DelegationSpan { title: string; startMs: number | null; endMs: number | null }
+
+function saveEndpoint(spans: Map<string, DelegationSpan>, agentId: string, title: string,
+  endpoint: "startMs" | "endMs", timestamp: number | undefined) {
+  if (timestamp === undefined) return;
+  let span = spans.get(agentId);
+  if (!span) spans.set(agentId, span = { title, startMs: null, endMs: null });
+  span[endpoint] ??= timestamp;
+}
 
 function activityBuckets(first: number | undefined, last: number | undefined, events: Activity[]) {
   const widthMs = first === undefined || last === undefined ? null : Math.max(1000, Math.ceil((last - first + 1) / 20));
@@ -98,6 +107,7 @@ export function sessionStatistics(header: Entry, entries: SessionRecord[], unrea
   const usage = usageTotals(), assistantUsage = usageTotals(), otherUsage = usageTotals();
   const responses: ResponseUsage[] = [];
   const events: Activity[] = [];
+  const delegations = new Map<string, DelegationSpan>();
   const models = new Map<string, ModelUsage>();
   const tools = new Map<string | null, number>();
   for (const { line, entry } of entries) {
@@ -130,11 +140,18 @@ export function sessionStatistics(header: Entry, entries: SessionRecord[], unrea
     if (message?.role === "toolResult" && message.isError === true) events.push([timestamp, 'toolErrors', 1]);
     if (entry.type === "compaction" || message?.role === "compactionSummary") events.push([timestamp, 'compactions', 1]);
     if (managed) {
-      if (message && stagedSpawn(message)) events.push([timestamp, 'subagentSpawns', 1]);
+      const spawn = message && stagedSpawn(message);
+      if (spawn) {
+        events.push([timestamp, 'subagentSpawns', 1]);
+        saveEndpoint(delegations, spawn.agentId, spawn.title, "startMs", timestamp);
+      }
       const custom = entry.type === "custom_message" ? entry : message?.role === "custom" ? message : null;
       if (custom) {
-        const count = [...returnedAgents(custom)].length;
-        if (count) events.push([timestamp, 'subagentReturns', count]);
+        const returned = [...returnedAgents(custom)];
+        if (returned.length) events.push([timestamp, 'subagentReturns', returned.length]);
+        for (const { agentId, title } of returned) {
+          if (agentId) saveEndpoint(delegations, agentId, title, "endMs", timestamp);
+        }
       }
     }
     const source = assistant || (message?.role === "toolResult" && "usage" in message) ? message
@@ -156,7 +173,7 @@ export function sessionStatistics(header: Entry, entries: SessionRecord[], unrea
     lastActivity: last === undefined ? null : new Date(last).toISOString(),
     spanMs: first === undefined || last === undefined ? null : last - first,
     assistantResponses: responses.length, toolCalls, unreadable, usage, assistantUsage, otherUsage,
-    activity: activityBuckets(first, last, events),
+    activity: { ...activityBuckets(first, last, events), delegations: [...delegations.values()] },
     byModel: [...models.values()],
     byTool: [...tools].map(([name, calls]) => ({ name, calls })).sort((a, b) => b.calls - a.calls),
   } };
@@ -208,7 +225,8 @@ export function combineStatistics(sessions: SessionStatistics[]) {
     lastActivity: last === undefined ? null : new Date(last).toISOString(),
     spanMs: first === undefined || last === undefined ? null : last - first,
     assistantResponses, toolCalls, unreadable, usage, assistantUsage, otherUsage,
-    activity: activityBuckets(first, last, sessions.flatMap(session => session.events)),
+    activity: { ...activityBuckets(first, last, sessions.flatMap(session => session.events)),
+      delegations: sessions.flatMap(session => session.summary.activity.delegations) },
     byModel: [...models.values()],
     byTool: [...tools].map(([name, calls]) => ({ name, calls })).sort((a, b) => b.calls - a.calls),
   };

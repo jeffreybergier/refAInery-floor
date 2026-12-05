@@ -41,6 +41,12 @@ test('managed rollup counts saved subtrees once and anchors inline sessions to t
   assert.equal(stats.activity.buckets[0].subagentSpawns, 2); // includes the alternate branch, not only the visible branch
   assert.equal(tree.activity.buckets[0].subagentSpawns, 3);
   assert.equal(tree.activity.buckets[9].subagentReturns, 1);
+  const startMs = Date.parse('2026-11-29T16:03:00Z');
+  assert.deepEqual(stats.activity.delegations, [
+    { title: 'Only on the other branch', startMs, endMs: null },
+    { title: 'Inspect the index', startMs, endMs: startMs + 9000 },
+  ]);
+  assert.deepEqual(tree.activity.delegations.slice(2), [{ title: 'Check a fixture', startMs, endMs: null }]);
   assert.deepEqual(tree.agents.map(agent => [agent.depth, agent.key]), [[0, root], [1, null], [1, child], [2, leaf]]);
   assert.equal(tree.missing, 0);
   assert.equal((await index.statistics(child)).rollup.usage.metrics.totalTokens.value, 57);

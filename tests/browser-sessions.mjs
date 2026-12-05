@@ -418,14 +418,17 @@ try {
   const scope = page.getByLabel('Statistics scope');
   const total = value => stats.locator('#statistics-headline').getByText(String(value), { exact: true });
   await total('$0.087').waitFor();
-  await stats.getByText('Subagent spawns: 3', { exact: true }).waitFor();
-  await stats.getByText('Subagent returns: 1', { exact: true }).waitFor();
+  const subagents = stats.getByRole('img', { name: /^Subagents:/ });
+  await subagents.waitFor();
+  assert.equal(await subagents.locator('g').count(), 3);
+  assert.equal(await subagents.locator('line').count(), 1);
+  assert.equal(new Set(await subagents.locator('.statistics-fill').evaluateAll(nodes => nodes.map(node => node.getAttribute('cy')))).size, 3);
   assert.equal(await scope.inputValue(), 'tree');
   await stats.getByText('By agent', { exact: true }).click();
   await stats.getByRole('row').filter({ hasText: 'Inspect the index' }).getByRole('link').waitFor();
   await scope.selectOption('session');
   await total('$0.03').waitFor();
-  await stats.getByText('Subagent spawns: 2', { exact: true }).waitFor();
+  assert.equal(await subagents.locator('g').count(), 2);
   await scope.selectOption('tree');
   await total('$0.087').waitFor();
 

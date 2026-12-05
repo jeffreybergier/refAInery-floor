@@ -192,7 +192,7 @@ export function* returnedAgents(custom: Entry) {
     const report = string(child?.report), status = string(child?.status);
     const title = string(child?.title), agent = string(child?.agent);
     if (!report?.trim() || !reportStatus(status) || !title?.trim() || !agent?.trim()) continue;
-    yield { report, status, title, agent };
+    yield { agentId: string(child?.agentInstanceId), report, status, title, agent };
   }
 }
 

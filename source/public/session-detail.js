@@ -173,24 +173,57 @@ const compactNumber = new Intl.NumberFormat(undefined, { notation: 'compact', ma
 const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 });
 
 const activityBars = [['responses', 'Assistant responses', 'cyan'], ['toolCalls', 'Tool requests', 'amber']];
-const activityMarkers = [['toolErrors', 'Tool errors', 'rose'], ['compactions', 'Compactions', 'violet'],
-  ['subagentSpawns', 'Subagent spawns', 'mint'], ['subagentReturns', 'Subagent returns', 'blue']];
+const activityMarkers = [['toolErrors', 'Tool errors', 'rose'], ['compactions', 'Compactions', 'violet']];
+const delegationEvents = [['subagentSpawns', 'Subagent spawns', 'mint'], ['subagentReturns', 'Subagent returns', 'blue']];
 const activityLabel = (label, value) => `${label}: ${statsNumber(value)}`;
+
+function delegationChart(spans, first, width) {
+  if (!spans.length) return null;
+  const laneEnds = [];
+  const start = span => Math.min(span.startMs ?? span.endMs, span.endMs ?? span.startMs);
+  const x = ms => 420 * (ms - first) / width;
+  const chart = chartNode('svg', { preserveAspectRatio: 'none', role: 'img',
+    'aria-label': 'Subagents: accepted spawns and reports received' });
+  for (const { title, startMs, endMs } of [...spans].sort((a, b) => start(a) - start(b))) {
+    const left = start({ startMs, endMs });
+    let lane = laneEnds.findIndex(end => x(left) - x(end) > 8);
+    if (lane < 0) lane = laneEnds.length;
+    laneEnds[lane] = Math.max(startMs ?? endMs, endMs ?? startMs);
+    const y = lane * 15 + 8;
+    const group = chartNode('g');
+    const timestamp = ms => ms === null ? 'not plotted' : activityDate.format(new Date(ms));
+    chartTitle(group, `${title} · Spawn: ${timestamp(startMs)} · Return: ${timestamp(endMs)}`);
+    if (startMs !== null && endMs !== null && startMs <= endMs) {
+      group.append(chartNode('line', { x1: x(startMs), x2: x(endMs), y1: y, y2: y, class: 'statistics-stroke' }));
+    }
+    if (endMs !== null) group.append(chartNode('circle', { cx: x(endMs), cy: y, r: 4, class: 'statistics-stroke statistics-return-dot' }));
+    if (startMs !== null) group.append(chartNode('circle', { cx: x(startMs), cy: y, r: 2.6, class: 'statistics-fill' }));
+    chart.append(group);
+  }
+  const height = laneEnds.length * 15 + 1;
+  chart.setAttribute('viewBox', `0 0 420 ${height}`);
+  chart.setAttribute('height', `${height * .056}rem`);
+  const strip = element('div', null, 'statistics-delegations statistics-mint');
+  strip.append(element('p', 'Subagents · Spawn → Return', 'statistics-note'), chart);
+  return strip;
+}
 
 function activityChart({ activity, firstActivity, lastActivity }) {
   if (!activity) return element('p', 'Activity chart data is unavailable.', 'statistics-note statistics-empty');
-  const { widthMs, buckets, undated } = activity;
-  const all = [...activityBars, ...activityMarkers];
+  const { widthMs, buckets, undated, delegations = [] } = activity;
+  const all = [...activityBars, ...activityMarkers, ...delegationEvents];
   const totals = all.map(([field, label, color]) => [field, label, color, buckets.reduce((sum, bucket) => sum + (bucket[field] ?? 0), 0)]);
   const missing = all.filter(([field]) => undated[field]).map(([field, label]) => activityLabel(label, undated[field]));
   const unplotted = missing.length ? `Not plotted (no timestamp): ${missing.join(' · ')}` : '';
   if (!totals.some(([, , , count]) => count)) return element('p', unplotted || 'No saved activity to plot.', 'statistics-note statistics-empty');
 
   const peak = Math.max(0, ...buckets.map(bucket => Math.max(bucket.responses, bucket.toolCalls)));
-  const markers = totals.slice(activityBars.length).filter(([, , , count]) => count);
+  const markers = totals.slice(activityBars.length, activityBars.length + activityMarkers.length).filter(([, , , count]) => count);
   const barHeight = peak ? 100 : 0, laneHeight = 18, chartHeight = barHeight + markers.length * laneHeight;
   const legend = element('div', null, 'statistics-legend');
-  for (const [, label, color, count] of totals) if (count) legend.append(legendLabel(activityLabel(label, count), color));
+  for (const [, label, color, count] of [...totals.slice(0, activityBars.length), ...markers]) {
+    if (count) legend.append(legendLabel(activityLabel(label, count), color));
+  }
   const chart = chartNode('svg', { viewBox: `0 0 420 ${chartHeight}`, height: `${chartHeight * .056}rem`, preserveAspectRatio: 'none', role: 'img',
     'aria-label': `Saved activity per ${recordedSpan(widthMs)} bucket. Bars show counts; markers show which buckets contain each event.` });
   if (peak) for (const y of [1, 50, 99]) chart.append(chartNode('line', { x1: 0, x2: 420, y1: y, y2: y, class: 'statistics-gridline' }));
@@ -219,7 +252,9 @@ function activityChart({ activity, firstActivity, lastActivity }) {
   scale.setAttribute('aria-hidden', 'true');
   if (peak) scale.append(element('span', compactNumber.format(peak)), element('span', '0'));
   const layout = element('div', null, 'statistics-plot');
-  layout.append(scale, chart);
+  if (chartHeight) layout.append(scale, chart);
+  const strip = delegationChart(delegations, Date.parse(firstActivity), widthMs * buckets.length);
+  if (strip) layout.append(strip);
   const bounds = element('div', null, 'statistics-times');
   const time = iso => {
     const node = element('time', activityDate.format(new Date(iso)));
