@@ -112,6 +112,30 @@ and managed Pi transcripts and submit or cancel work without a login. Use it
 only on a trusted network. Shell-capable agents and user Pi extensions run
 with the service user's permissions. Tool grants are not a sandbox.
 
+## Headless mode for NOC (in progress)
+
+refAInery is being split: [refAInery-NOC](https://github.com/jeffreybergier/refAInery-noc)
+will host the web server, HTTP API, and CLI endpoint, and FLOOR will keep the
+queue, scheduler, and Pi execution behind an internal module connection. The
+existing listeners above are unchanged until that migration is finished.
+
+`npm run start:headless` starts the coordinator with no HTTP listener and no
+control socket. It opens one JSON-RPC 2.0 connection to NOC over
+`ws://127.0.0.1:$REFAINERY_NOC_MODULE_PORT/modules/floor`, versioned by the
+`refainery.module.v1` subprotocol, and answers `floor.status` with live
+readiness. It recovers queued work exactly like the normal entry point, and a
+NOC restart only drops the connection: accepted work keeps running and the next
+status read is authoritative.
+
+```sh
+install -m 600 /dev/null ~/.config/refainery/floor-module.key   # then paste 64 hex chars
+REFAINERY_FLOOR_MODULE_KEY_FILE=~/.config/refainery/floor-module.key npm run start:headless
+```
+
+The key file must be a regular file owned by the service user with no group or
+other access; a symlink is refused. The same file is NOC's copy of the secret.
+Only readiness is exposed today, and unknown methods are refused.
+
 ## Development
 
 ```sh
