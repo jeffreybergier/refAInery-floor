@@ -78,6 +78,10 @@ Local models without an exact catalog match are not priced. This is a comparison
 not a quote for a particular route or a bill. FLOOR fetches only the public catalog,
 never sending session data or making inference calls. The server caches prices for
 an hour, refreshes them on demand, and labels older cached rates as such.
+To price unmatched models against a benchmark, set `proxies` in the optional
+`~/.config/refainery/openrouter-baseline.json`, mapping saved `provider/model`
+keys to exact OpenRouter catalog IDs. Restart FLOOR after changing the file.
+The card names the proxies it used; they never affect request routing.
 
 `GET /api/pi-sessions/:key/statistics` returns the summary and breakdowns;
 `GET /api/pi-sessions/:key/statistics/responses?offset=0` pages through the

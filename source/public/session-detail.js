@@ -326,6 +326,7 @@ function renderStatistics(data) {
   const notes = [];
   if (baseline?.value != null) {
     notes.push(baseline.stale ? 'Estimated at cached list rates' : 'Estimated at current list rates');
+    if (baseline.proxiesUsed?.length) notes.push(`Proxy: ${baseline.proxiesUsed.join(', ')}`);
     if (baseline.priced < baseline.totalRecords || data.missing || data.unreadable) {
       notes.push(`Partial · ${statsNumber(baseline.priced)} of ${statsNumber(baseline.totalRecords)} saved usage records priced`);
     }

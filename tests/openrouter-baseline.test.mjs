@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { OpenRouterPricing } from '../source/backend/openrouter-baseline.ts';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadOpenRouterProxies, OpenRouterPricing } from '../source/backend/openrouter-baseline.ts';
 
 const rows = [
   { id: 'openai/example', canonical_slug: 'openai/example-dated', pricing: {
@@ -25,6 +28,19 @@ test('prices exact equivalents and preserves coverage without guessing missing p
   assert.equal(result.totalRecords, 5);
   assert.ok(Math.abs(result.value - 1.74) < 1e-12);
   assert.equal(result.fetchedAt, '1970-01-01T00:00:00.000Z');
+});
+
+test('loads configured proxy IDs and labels only proxies used in the estimate', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'floor-baseline-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  assert.equal((await loadOpenRouterProxies(root)).size, 0);
+  await writeFile(join(root, 'openrouter-baseline.json'), JSON.stringify({ proxies: { 'local/model': 'openai/example' } }));
+  const pricing = new OpenRouterPricing(async () => Response.json({ data: rows }), () => 0, await loadOpenRouterProxies(root));
+  const estimate = await pricing.load();
+  const result = estimate([{ ...record, provider: 'local', model: 'model' }, record], 2);
+  assert.equal(result.priced, 2);
+  assert.deepEqual(result.proxiesUsed, ['openai/example']);
+  assert.deepEqual(estimate([record], 1).proxiesUsed, []);
 });
 
 test('deduplicates refreshes, retains stale prices on failure, and retries after a cooldown', async () => {

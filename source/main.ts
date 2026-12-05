@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { RequestDispatcher, listenForControl } from "./backend/web-dispatch.ts";
 import { createAppServer } from "./server.ts";
-import { OpenRouterPricing } from "./backend/openrouter-baseline.ts";
+import { loadOpenRouterProxies, OpenRouterPricing } from "./backend/openrouter-baseline.ts";
 import { cacheRoot, configRoot, piSessionsRoot, stateRoot } from "./environment.ts";
 
 async function main() {
@@ -13,7 +13,9 @@ async function main() {
   }
   // @relation(RF-SW-FLOOR-038, scope=range_end)
   const dispatcher = new RequestDispatcher();
-  const server = createAppServer(dispatcher, configRoot, cacheRoot, piSessionsRoot, stateRoot, new OpenRouterPricing());
+  const proxies = await loadOpenRouterProxies(configRoot);
+  const server = createAppServer(dispatcher, configRoot, cacheRoot, piSessionsRoot, stateRoot,
+    new OpenRouterPricing(undefined, undefined, proxies));
   let control: Awaited<ReturnType<typeof listenForControl>> | undefined;
   const stop = () => {
     control?.close(); server.closeLive(); server.close();

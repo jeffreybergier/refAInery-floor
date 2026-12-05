@@ -1,4 +1,23 @@
 import { object, type UsageView } from "./session-transcript.ts";
+import { safeRead } from "./storage.ts";
+
+export async function loadOpenRouterProxies(configRoot: string) {
+  const proxies = new Map<string, string>();
+  try {
+    const config = object(JSON.parse(await safeRead(configRoot, "openrouter-baseline.json")));
+    const mappings = object(config?.proxies);
+    const id = /^[\w.~:-]+\/[\w.~/:-]+$/;
+    if (!config || Object.keys(config).some(key => key !== "proxies") || !mappings) throw new Error();
+    for (const [source, target] of Object.entries(mappings)) {
+      if (!id.test(source) || typeof target !== "string" || !id.test(target)) throw new Error();
+      proxies.set(source, target);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn("Ignoring invalid openrouter-baseline.json");
+    proxies.clear();
+  }
+  return proxies;
+}
 
 const catalogURL = "https://openrouter.ai/api/v1/models";
 const hour = 60 * 60 * 1000;
@@ -40,12 +59,13 @@ function parseCatalog(payload: unknown): Catalog {
   return models;
 }
 
-function recordCost(catalog: Catalog, { provider, model, tokens }: BaselineRecord) {
+function recordCost(catalog: Catalog, proxies: ReadonlyMap<string, string>, { provider, model, tokens }: BaselineRecord) {
   if (!provider || !model || !tokens) return;
   const publisher = provider === "openai-codex" ? "openai" : provider;
-  if (provider !== "openrouter" && model.includes("/") && !model.startsWith(`${publisher}/`)) return;
-  const key = model.includes("/") ? model : `${publisher}/${model}`;
-  const rates = catalog.get(key) ?? catalog.get(aliases.get(key) ?? "");
+  const proxy = proxies.get(`${provider}/${model}`);
+  if (!proxy && provider !== "openrouter" && model.includes("/") && !model.startsWith(`${publisher}/`)) return;
+  const key = proxy ?? (model.includes("/") ? model : `${publisher}/${model}`);
+  const rates = catalog.get(key) ?? (proxy ? undefined : catalog.get(aliases.get(key) ?? ""));
   if (!rates) return;
   const { input, output, cacheRead, cacheWrite, cacheWrite1h = 0, reasoning, imageOutput = 0 } = tokens;
   if (input === undefined || output === undefined || cacheRead === undefined || cacheWrite === undefined ||
@@ -58,7 +78,7 @@ function recordCost(catalog: Catalog, { provider, model, tokens }: BaselineRecor
   const cost = input * rates.prompt! + (output - (reasoning ?? 0)) * completion +
     (reasoning ?? 0) * (rates.internal_reasoning ?? completion) + cacheRead * (rates.input_cache_read ?? 0) +
     (cacheWrite - cacheWrite1h) * (rates.input_cache_write ?? 0) + cacheWrite1h * (rates.input_cache_write_1h ?? 0) + (rates.request ?? 0);
-  if (Number.isFinite(cost)) return cost;
+  if (Number.isFinite(cost)) return { cost, proxy };
 }
 
 export class OpenRouterPricing {
@@ -69,9 +89,12 @@ export class OpenRouterPricing {
   private readonly request: typeof fetch;
   private readonly now: () => number;
 
-  constructor(request = fetch, now = Date.now) {
+  private readonly proxies: ReadonlyMap<string, string>;
+
+  constructor(request = fetch, now = Date.now, proxies: ReadonlyMap<string, string> = new Map()) {
     this.request = request;
     this.now = now;
+    this.proxies = proxies;
   }
 
   async load() {
@@ -84,13 +107,16 @@ export class OpenRouterPricing {
     const stale = !!snapshot && this.now() - snapshot.fetchedAt >= hour;
     return (records: Iterable<BaselineRecord>, totalRecords: number) => {
       let value: number | null = null, priced = 0;
+      const proxiesUsed = new Set<string>();
       if (snapshot) for (const record of records) {
-        const cost = recordCost(snapshot.catalog, record);
-        if (cost === undefined) continue;
-        value = (value ?? 0) + cost;
+        const result = recordCost(snapshot.catalog, this.proxies, record);
+        if (!result) continue;
+        value = (value ?? 0) + result.cost;
+        if (result.proxy) proxiesUsed.add(result.proxy);
         priced++;
       }
-      return { value, priced, totalRecords, fetchedAt: snapshot ? new Date(snapshot.fetchedAt).toISOString() : null, stale };
+      return { value, priced, totalRecords, proxiesUsed: [...proxiesUsed].sort(),
+        fetchedAt: snapshot ? new Date(snapshot.fetchedAt).toISOString() : null, stale };
     };
   }
 
