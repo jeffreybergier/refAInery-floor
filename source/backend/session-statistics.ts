@@ -2,12 +2,16 @@ import { object, readUsage, returnedAgents, stagedSpawn, type Entry, type Sessio
 
 const tokenFields = ["input", "output", "cacheRead", "cacheWrite", "totalTokens", "reasoning"] as const;
 const usageFields = [...tokenFields, "cost"] as const;
+const mixFields = ["input", "output", "reasoning"] as const;
 type UsageField = typeof usageFields[number];
+type Metric = { value: number | null; recorded: number };
 
 export interface UsageTotals {
   /** Number of eligible saved records, including ones without usage. */
   records: number;
-  metrics: Record<UsageField, { value: number | null; recorded: number }>;
+  metrics: Record<UsageField, Metric>;
+  tokenMix: Record<typeof mixFields[number], Metric>;
+  inputCache: { read: number; total: number; recorded: number };
   providerCostRecords: number;
 }
 
@@ -17,23 +21,44 @@ function usageTotals(): UsageTotals {
     cacheRead: { value: null, recorded: 0 }, cacheWrite: { value: null, recorded: 0 },
     totalTokens: { value: null, recorded: 0 }, reasoning: { value: null, recorded: 0 },
     cost: { value: null, recorded: 0 },
-  }, providerCostRecords: 0 };
+  }, tokenMix: {
+    input: { value: null, recorded: 0 }, output: { value: null, recorded: 0 }, reasoning: { value: null, recorded: 0 },
+  }, inputCache: { read: 0, total: 0, recorded: 0 }, providerCostRecords: 0 };
 }
 
 type RecordedUsage = Pick<UsageView, "tokens" | "cost">;
+
+function addMetric(metric: Metric, value: number) {
+  metric.value = (metric.value ?? 0) + value;
+  metric.recorded++;
+}
 
 function addUsage(totals: UsageTotals, usage: RecordedUsage | undefined) {
   totals.records++;
   for (const field of usageFields) {
     const value = field === "cost" ? usage?.cost?.total : usage?.tokens[field];
     if (value === undefined) continue;
-    const metric = totals.metrics[field];
-    metric.value = (metric.value ?? 0) + value;
-    metric.recorded++;
+    addMetric(totals.metrics[field], value);
     if (field === "cost" && usage?.cost?.totalFromProvider) totals.providerCostRecords++;
   }
-  // totalTokens is Pi's recorded total, not a sum of categories: reasoning may
-  // already be in output, and Pi can record additional provider-specific fields.
+  if (!usage) return;
+  const { input, cacheRead, cacheWrite, output, reasoning } = usage.tokens;
+  if (input !== undefined || cacheRead !== undefined || cacheWrite !== undefined) {
+    addMetric(totals.tokenMix.input, (input ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0));
+  }
+  // Use only records with a complete input split for both sides of the rate.
+  if (input !== undefined && cacheRead !== undefined && cacheWrite !== undefined) {
+    totals.inputCache.read += cacheRead;
+    totals.inputCache.total += input + cacheRead + cacheWrite;
+    totals.inputCache.recorded++;
+  }
+  if (output !== undefined) {
+    // Pi includes reasoning in output. Split per record, so an invalid or
+    // unpaired reasoning count cannot subtract from a different response.
+    const split = reasoning !== undefined && reasoning <= output;
+    addMetric(totals.tokenMix.output, output - (split ? reasoning : 0));
+    if (split) addMetric(totals.tokenMix.reasoning, reasoning);
+  }
 }
 
 const attribution = (value: unknown) => typeof value === "string" && value.trim() ? value : null;
@@ -141,11 +166,16 @@ type SessionStatistics = ReturnType<typeof sessionStatistics>;
 function mergeUsage(target: UsageTotals, source: UsageTotals) {
   target.records += source.records;
   target.providerCostRecords += source.providerCostRecords;
-  for (const field of usageFields) {
-    const metric = source.metrics[field];
-    if (metric.value !== null) target.metrics[field].value = (target.metrics[field].value ?? 0) + metric.value;
-    target.metrics[field].recorded += metric.recorded;
-  }
+  for (const field of usageFields) mergeMetric(target.metrics[field], source.metrics[field]);
+  for (const field of mixFields) mergeMetric(target.tokenMix[field], source.tokenMix[field]);
+  target.inputCache.read += source.inputCache.read;
+  target.inputCache.total += source.inputCache.total;
+  target.inputCache.recorded += source.inputCache.recorded;
+}
+
+function mergeMetric(target: Metric, source: Metric) {
+  if (source.value !== null) target.value = (target.value ?? 0) + source.value;
+  target.recorded += source.recorded;
 }
 
 export function combineStatistics(sessions: SessionStatistics[]) {

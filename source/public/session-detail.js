@@ -236,9 +236,9 @@ function activityChart({ activity, firstActivity, lastActivity }) {
 }
 
 function tokenChart(usage) {
-  const fields = [['Uncached input', 'input', 'violet'], ['Output', 'output', 'amber'],
-    ['Cache read', 'cacheRead', 'cyan'], ['Cache write', 'cacheWrite', 'mint']];
-  const total = fields.reduce((sum, [, field]) => sum + (usage.metrics[field].value ?? 0), 0);
+  const fields = [['Input tokens', 'input', 'violet'], ['Output tokens', 'output', 'amber'],
+    ['Reasoning tokens', 'reasoning', 'cyan']];
+  const total = fields.reduce((sum, [, field]) => sum + (usage.tokenMix[field].value ?? 0), 0);
   const body = element('div');
   const layout = element('div', null, 'statistics-mix-layout');
   const ring = chartNode('svg', { viewBox: '0 0 120 120', class: 'statistics-ring', 'aria-hidden': 'true' });
@@ -247,7 +247,7 @@ function tokenChart(usage) {
   const legend = element('dl', null, 'statistics-mix-legend');
   let offset = 0;
   for (const [label, field, color] of fields) {
-    const { value, recorded } = usage.metrics[field];
+    const { value, recorded } = usage.tokenMix[field];
     const ratio = total && value ? value / total : 0;
     if (ratio) {
       const length = ratio * 100;
@@ -269,7 +269,12 @@ function tokenChart(usage) {
   center.append(element('strong', total ? compactNumber.format(total) : '—'), element('span', 'in mix'));
   dial.append(ring, center);
   layout.append(dial, legend);
-  body.append(layout, element('p', 'Shares use recorded categories only. Reasoning is not added again.', 'statistics-note'));
+  const { read, total: input, recorded: cacheRecords } = usage.inputCache;
+  const rate = input ? percent.format(read / input) : cacheRecords ? '—' : 'Not recorded';
+  const coverage = input && cacheRecords < usage.records
+    ? ` · ${statsNumber(cacheRecords)} of ${statsNumber(usage.records)} records` : '';
+  body.append(layout, metrics([['Input Token Cache Rate', rate + coverage]]),
+    element('p', 'Input includes cache reads and writes. Output excludes separately recorded reasoning. The cache rate is the share of input served from cache on records with a complete input breakdown.', 'statistics-note'));
   return body;
 }
 

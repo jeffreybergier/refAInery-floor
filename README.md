@@ -62,8 +62,11 @@ markers. The spawn marker is the saved acceptance, not the child's start time.
 Batched returns are counted per report. Recorded span uses the Pi session header
 and saved entry timestamps; it is not active execution time. Tool requests
 include calls that never executed. Recorded tokens include assistant responses
-and other saved usage such as compaction. The breakdown
-shows coverage for partially recorded fields, attributes totals only to recorded
+and other saved usage such as compaction. The token mix groups cache reads and
+writes into input and splits separately recorded reasoning out of output. Input
+Token Cache Rate is the share of input served from cache, using only records with
+all three input counts. The breakdown shows coverage for partially recorded fields,
+attributes totals only to recorded
 providers and models, and groups tool requests by name. Recorded costs are not
 confirmed charges.
 

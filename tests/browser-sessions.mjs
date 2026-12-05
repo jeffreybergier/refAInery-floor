@@ -130,8 +130,12 @@ try {
   assert.match(await activityChart.locator('g title').first().textContent(), /Assistant responses: 57.*Tool errors: 1/);
   assert.equal(await activityChart.locator('.statistics-rose').count(), 1);
   const tokenMix = stats.getByRole('figure', { name: 'Token mix' });
-  assert.equal(await tokenMix.locator('circle.statistics-stroke').count(), 4);
-  await tokenMix.getByText(/18,000 ·/).waitFor();
+  assert.equal(await tokenMix.locator('circle.statistics-stroke').count(), 3);
+  await tokenMix.getByText(/22,317 ·/).waitFor();
+  await tokenMix.getByText(/540 ·/).waitFor();
+  await tokenMix.getByText(/370 ·/).waitFor();
+  await tokenMix.getByText('Input Token Cache Rate', { exact: true }).waitFor();
+  await tokenMix.getByText('80.9% · 1 of 57 records', { exact: true }).waitFor();
   assert.ok(await stats.evaluate(node => node.compareDocumentPosition(document.querySelector('.transcript-controls')) & Node.DOCUMENT_POSITION_FOLLOWING));
   await stats.getByText('Exact figures and breakdowns', { exact: true }).click();
   await stats.getByText('By provider and model', { exact: true }).click();
