@@ -324,8 +324,6 @@ function renderStatistics(data) {
     ? ` · ${statsNumber(cost.recorded)} of ${statsNumber(usage.records)} records` : '');
   byId('statistics-headline').replaceChildren(statCards([
     ['Recorded span', recordedSpan(data.spanMs), 'First to last saved activity', 'violet'],
-    ['Assistant responses', statsNumber(data.assistantResponses), 'All saved branches', 'cyan'],
-    ['Tool requests', statsNumber(data.toolCalls), 'Requests, not executions', 'amber'],
     ['Total cost', cost.value === null ? '—' : dollars.format(cost.value), costNote, 'mint'],
   ]));
   byId('statistics-activity-plot').replaceChildren(activityChart(data));

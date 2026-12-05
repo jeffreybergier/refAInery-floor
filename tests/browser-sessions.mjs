@@ -122,9 +122,9 @@ try {
   assert.equal(await page.evaluate(() => window.pwned), undefined);
   assert.equal(await page.locator('#session-entries script').count(), 0);
   const stats = page.getByRole('region', { name: 'Session statistics' });
-  const responseCount = count => stats.locator('#statistics-headline').getByText(String(count), { exact: true });
-  await responseCount(57).waitFor();
-  await stats.locator('#statistics-headline').getByText('Reported cost · 1 of 57 records').waitFor();
+  const headline = stats.locator('#statistics-headline');
+  await headline.getByText('Reported cost · 1 of 57 records').waitFor();
+  assert.deepEqual(await headline.locator('dt').allTextContents(), ['Recorded span', 'Total cost']);
   const activityChart = stats.getByRole('img', { name: /^Saved activity per/ });
   await activityChart.waitFor();
   assert.match(await activityChart.locator('g title').first().textContent(), /Assistant responses: 57.*Tool errors: 1/);
@@ -204,7 +204,7 @@ try {
   await appendFile(f.managed, jsonl(message('assistant', 'live-reply', 'page-49', 'Saved live reply')));
   const liveTail = page.getByRole('region', { name: 'Live entries after unloaded history' });
   await liveTail.getByText('Saved live reply', { exact: true }).waitFor();
-  await responseCount(58).waitFor();
+  await headline.getByText('Reported cost · 1 of 58 records').waitFor();
   assert.match(await activityChart.locator('g title').first().textContent(), /Assistant responses: 58/);
   await page.getByRole('button', { name: 'New messages' }).waitFor();
   assert.equal(await existingCard.evaluate(node => node.isConnected), true);
@@ -271,7 +271,7 @@ try {
   const branch = page.getByRole('combobox', { name: 'Branch' });
   await branch.selectOption({ label: await branch.locator('option').filter({ hasText: '· old ·' }).textContent() });
   await page.getByText('Alternative reply', { exact: true }).waitFor();
-  await responseCount(59).waitFor();
+  await headline.getByText('Reported cost · 1 of 59 records').waitFor();
   assert.equal(await page.getByText('Latest reply', { exact: true }).count(), 0);
   await tier.selectOption('2');
   await timeline.getByText('Alternative reply', { exact: true }).waitFor();
