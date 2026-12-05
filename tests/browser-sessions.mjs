@@ -169,6 +169,13 @@ try {
   assert.equal(await alwaysUsage.isChecked(), false);
   assert.equal(await usageCards.count(), 1);
   assert.deepEqual(await kinds(mixedGroup), [['answer'], 'usage']);
+  const usageHasRoundedOutline = cards => cards.evaluateAll(nodes => nodes.every(node => {
+    const style = getComputedStyle(node);
+    return ['Top', 'Right', 'Bottom', 'Left'].every(side =>
+      style[`border${side}Color`] === 'rgb(64, 89, 111)' && style[`border${side}Style`] === 'solid') &&
+      ['TopLeft', 'TopRight', 'BottomLeft', 'BottomRight'].every(corner => parseFloat(style[`border${corner}Radius`]) > 0);
+  }));
+  assert.ok(await usageHasRoundedOutline(usageCards));
   await mixedGroup.getByText('1 linked card', { exact: true }).waitFor();
   assert.equal(await mixedGroup.locator('article [data-kind="usage"]').count(), 0);
   await mixedGroup.getByText('Reported cost').waitFor();
@@ -213,6 +220,7 @@ try {
   await page.getByRole('status').getByText('4 entries shown').waitFor();
   assert.equal(await usageCards.count(), 2);
   assert.equal(await timeline.locator('.transcript-scope').count(), 0);
+  assert.ok(await usageHasRoundedOutline(usageCards));
   assert.equal(await timeline.getByText('Only thinking').count(), 0);
   assert.equal(await timeline.getByText('Report was rejected').count(), 0);
   await alwaysUsage.uncheck();

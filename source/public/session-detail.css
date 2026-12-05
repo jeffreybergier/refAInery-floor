@@ -135,7 +135,7 @@
 .transcript-usage, .transcript-scope { --ink: #a7c9e9; --paper: #18222b; scroll-margin-top: 7rem; }
 .transcript-usage {
   position: relative; min-width: 0; padding: .39rem .65rem .46rem;
-  border: 1px solid transparent; border-block-color: #40596f;
+  border: 1px solid #40596f;
   border-radius: .22rem; background: var(--paper); overflow-wrap: anywhere;
 }
 .transcript-usage-count {
