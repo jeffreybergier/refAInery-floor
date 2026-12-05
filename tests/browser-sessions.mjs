@@ -131,7 +131,10 @@ try {
   assert.equal(await activityChart.locator('.statistics-rose').count(), 1);
   const tokenMix = stats.getByRole('figure', { name: 'Token mix' });
   assert.equal(await tokenMix.locator('circle.statistics-stroke').count(), 3);
-  await tokenMix.getByText(/22,317 ·/).waitFor();
+  await tokenMix.getByText('Uncached input tokens', { exact: true }).waitFor();
+  await tokenMix.getByText(/4,297 ·/).waitFor();
+  await tokenMix.getByText('Total input tokens', { exact: true }).waitFor();
+  await tokenMix.getByText('22,317 · partial', { exact: true }).waitFor();
   await tokenMix.getByText(/540 ·/).waitFor();
   await tokenMix.getByText(/370 ·/).waitFor();
   await tokenMix.getByText('Input Token Cache Rate', { exact: true }).waitFor();

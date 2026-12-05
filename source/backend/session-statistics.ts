@@ -2,7 +2,7 @@ import { object, readUsage, returnedAgents, stagedSpawn, type Entry, type Sessio
 
 const tokenFields = ["input", "output", "cacheRead", "cacheWrite", "totalTokens", "reasoning"] as const;
 const usageFields = [...tokenFields, "cost"] as const;
-const mixFields = ["input", "output", "reasoning"] as const;
+const mixFields = ["output", "reasoning"] as const;
 type UsageField = typeof usageFields[number];
 type Metric = { value: number | null; recorded: number };
 
@@ -11,6 +11,7 @@ export interface UsageTotals {
   records: number;
   metrics: Record<UsageField, Metric>;
   tokenMix: Record<typeof mixFields[number], Metric>;
+  totalInput: Metric;
   inputCache: { read: number; total: number; recorded: number };
   providerCostRecords: number;
 }
@@ -22,8 +23,8 @@ function usageTotals(): UsageTotals {
     totalTokens: { value: null, recorded: 0 }, reasoning: { value: null, recorded: 0 },
     cost: { value: null, recorded: 0 },
   }, tokenMix: {
-    input: { value: null, recorded: 0 }, output: { value: null, recorded: 0 }, reasoning: { value: null, recorded: 0 },
-  }, inputCache: { read: 0, total: 0, recorded: 0 }, providerCostRecords: 0 };
+    output: { value: null, recorded: 0 }, reasoning: { value: null, recorded: 0 },
+  }, totalInput: { value: null, recorded: 0 }, inputCache: { read: 0, total: 0, recorded: 0 }, providerCostRecords: 0 };
 }
 
 type RecordedUsage = Pick<UsageView, "tokens" | "cost">;
@@ -44,7 +45,7 @@ function addUsage(totals: UsageTotals, usage: RecordedUsage | undefined) {
   if (!usage) return;
   const { input, cacheRead, cacheWrite, output, reasoning } = usage.tokens;
   if (input !== undefined || cacheRead !== undefined || cacheWrite !== undefined) {
-    addMetric(totals.tokenMix.input, (input ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0));
+    addMetric(totals.totalInput, (input ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0));
   }
   // Use only records with a complete input split for both sides of the rate.
   if (input !== undefined && cacheRead !== undefined && cacheWrite !== undefined) {
@@ -168,6 +169,7 @@ function mergeUsage(target: UsageTotals, source: UsageTotals) {
   target.providerCostRecords += source.providerCostRecords;
   for (const field of usageFields) mergeMetric(target.metrics[field], source.metrics[field]);
   for (const field of mixFields) mergeMetric(target.tokenMix[field], source.tokenMix[field]);
+  mergeMetric(target.totalInput, source.totalInput);
   target.inputCache.read += source.inputCache.read;
   target.inputCache.total += source.inputCache.total;
   target.inputCache.recorded += source.inputCache.recorded;

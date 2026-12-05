@@ -236,9 +236,9 @@ function activityChart({ activity, firstActivity, lastActivity }) {
 }
 
 function tokenChart(usage) {
-  const fields = [['Input tokens', 'input', 'violet'], ['Output tokens', 'output', 'amber'],
-    ['Reasoning tokens', 'reasoning', 'cyan']];
-  const total = fields.reduce((sum, [, field]) => sum + (usage.tokenMix[field].value ?? 0), 0);
+  const fields = [['Uncached input tokens', usage.metrics.input, 'violet'], ['Output tokens', usage.tokenMix.output, 'amber'],
+    ['Reasoning tokens', usage.tokenMix.reasoning, 'cyan']];
+  const total = fields.reduce((sum, [, { value }]) => sum + (value ?? 0), 0);
   const body = element('div');
   const layout = element('div', null, 'statistics-mix-layout');
   const ring = chartNode('svg', { viewBox: '0 0 120 120', class: 'statistics-ring', 'aria-hidden': 'true' });
@@ -246,8 +246,7 @@ function tokenChart(usage) {
   ring.append(chartNode('circle', { ...circle, class: 'statistics-ring-track' }));
   const legend = element('dl', null, 'statistics-mix-legend');
   let offset = 0;
-  for (const [label, field, color] of fields) {
-    const { value, recorded } = usage.tokenMix[field];
+  for (const [label, { value, recorded }, color] of fields) {
     const ratio = total && value ? value / total : 0;
     if (ratio) {
       const length = ratio * 100;
@@ -273,8 +272,10 @@ function tokenChart(usage) {
   const rate = input ? percent.format(read / input) : cacheRecords ? '—' : 'Not recorded';
   const coverage = input && cacheRecords < usage.records
     ? ` · ${statsNumber(cacheRecords)} of ${statsNumber(usage.records)} records` : '';
-  body.append(layout, metrics([['Input Token Cache Rate', rate + coverage]]),
-    element('p', 'Input includes cache reads and writes. Output excludes separately recorded reasoning. The cache rate is the share of input served from cache on records with a complete input breakdown.', 'statistics-note'));
+  const totalInput = usage.totalInput.value === null ? 'Not recorded' : statsNumber(usage.totalInput.value) +
+    (cacheRecords < usage.records ? ' · partial' : '');
+  body.append(layout, metrics([['Total input tokens', totalInput], ['Input Token Cache Rate', rate + coverage]]),
+    element('p', 'The donut shows uncached input only; total input also includes cache reads and writes. Output excludes separately recorded reasoning. The cache rate uses records with a complete input breakdown.', 'statistics-note'));
   return body;
 }
 
