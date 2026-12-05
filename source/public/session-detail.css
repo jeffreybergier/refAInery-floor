@@ -75,7 +75,7 @@
 .statistics-times { margin: .25rem 0 .4rem 2.2rem; gap: .4rem; }
 .statistics-times time:last-child:not(:first-child) { text-align: end; }
 .statistics-empty { padding-block: 1rem; }
-.statistics-mix-layout { display: grid; grid-template-columns: minmax(4rem, 6.5rem) minmax(0, 1fr); align-items: center; gap: .65rem; margin-bottom: .3rem; }
+.statistics-mix-layout { display: grid; grid-template-columns: min(10rem, 50%) minmax(0, 1fr); align-items: center; gap: .65rem; margin-bottom: .3rem; }
 .statistics-dial { position: relative; }
 .statistics-ring { width: 100%; display: block; }
 .statistics-ring-track { stroke: var(--stats-line); }

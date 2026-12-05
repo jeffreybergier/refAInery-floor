@@ -236,8 +236,8 @@ function activityChart({ activity, firstActivity, lastActivity }) {
 }
 
 function tokenChart(usage) {
-  const fields = [['Uncached input tokens', usage.metrics.input, 'violet'], ['Output tokens', usage.tokenMix.output, 'amber'],
-    ['Reasoning tokens', usage.tokenMix.reasoning, 'cyan']];
+  const fields = [['Uncached input', usage.metrics.input, 'violet'], ['Output', usage.tokenMix.output, 'amber'],
+    ['Reasoning', usage.tokenMix.reasoning, 'cyan']];
   const total = fields.reduce((sum, [, { value }]) => sum + (value ?? 0), 0);
   const body = element('div');
   const layout = element('div', null, 'statistics-mix-layout');
@@ -274,8 +274,7 @@ function tokenChart(usage) {
     ? ` · ${statsNumber(cacheRecords)} of ${statsNumber(usage.records)} records` : '';
   const totalInput = usage.totalInput.value === null ? 'Not recorded' : statsNumber(usage.totalInput.value) +
     (cacheRecords < usage.records ? ' · partial' : '');
-  body.append(layout, metrics([['Total input tokens', totalInput], ['Input Token Cache Rate', rate + coverage]]),
-    element('p', 'The donut shows uncached input only; total input also includes cache reads and writes. Output excludes separately recorded reasoning. The cache rate uses records with a complete input breakdown.', 'statistics-note'));
+  body.append(layout, metrics([['Total input tokens', totalInput], ['Input Token Cache Rate', rate + coverage]]));
   return body;
 }
 

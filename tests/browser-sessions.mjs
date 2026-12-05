@@ -129,9 +129,10 @@ try {
   await activityChart.waitFor();
   assert.match(await activityChart.locator('g title').first().textContent(), /Assistant responses: 57.*Tool errors: 1/);
   assert.equal(await activityChart.locator('.statistics-rose').count(), 1);
-  const tokenMix = stats.getByRole('figure', { name: 'Token mix' });
+  const tokenMix = stats.getByRole('figure', { name: 'Tokens' });
   assert.equal(await tokenMix.locator('circle.statistics-stroke').count(), 3);
-  await tokenMix.getByText('Uncached input tokens', { exact: true }).waitFor();
+  assert.deepEqual(await tokenMix.locator('.statistics-mix-legend .statistics-key').allTextContents(), ['Uncached input', 'Output', 'Reasoning']);
+  assert.equal(await tokenMix.getByText('The donut shows uncached input only', { exact: false }).count(), 0);
   await tokenMix.getByText(/4,297 ·/).waitFor();
   await tokenMix.getByText('Total input tokens', { exact: true }).waitFor();
   await tokenMix.getByText('22,317 · partial', { exact: true }).waitFor();
