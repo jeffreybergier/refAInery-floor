@@ -128,12 +128,14 @@ NOC restart only drops the connection: accepted work keeps running and the next
 status read is authoritative.
 
 ```sh
-install -m 600 /dev/null ~/.config/refainery/floor-module.key   # then paste 64 hex chars
-REFAINERY_FLOOR_MODULE_KEY_FILE=~/.config/refainery/floor-module.key npm run start:headless
+install -m 600 /dev/null ~/.config/secrets/refainery/floor-module.key   # then paste 64 hex chars
+REFAINERY_FLOOR_MODULE_KEY_FILE=~/.config/secrets/refainery/floor-module.key npm run start:headless
 ```
 
 The key file must be a regular file owned by the service user with no group or
-other access; a symlink is refused. The same file is NOC's copy of the secret.
+other access; a symlink is refused. The same file is NOC's copy of the secret. It
+lives under `~/.config/secrets/` rather than `~/.config/refainery/` so no dotfile
+sync can ever carry it.
 Only readiness is exposed today, and unknown methods are refused.
 
 ## Development
