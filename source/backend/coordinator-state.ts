@@ -17,6 +17,11 @@ export interface QueueItem {
   cancelRequested: boolean;
 }
 export class IntakeConflict extends Error {}
+export type CommandKey = { id: string; fingerprint: string };
+export type CommandReceipts = {
+  submit: { requestId: string; runId: null; status: "queued" };
+  cancel: { requestId: string; cancellationAccepted: true };
+};
 export const activeStatus = (status: QueueStatus) => status === "queued" || status === "starting" || status === "running";
 
 interface RequestRow {
@@ -36,6 +41,10 @@ const sessionReadsTable = `CREATE TABLE IF NOT EXISTS session_reads (
   key TEXT PRIMARY KEY, revision TEXT NOT NULL, read_at INTEGER NOT NULL
 ) STRICT;`;
 
+const commandReceiptsTable = `CREATE TABLE command_receipts (
+  operation_id TEXT PRIMARY KEY, method TEXT NOT NULL, fingerprint TEXT NOT NULL, receipt TEXT NOT NULL
+) STRICT;`;
+
 const schema = `
 CREATE TABLE requests (
   id TEXT PRIMARY KEY, prompt TEXT NOT NULL, received_at TEXT NOT NULL, source TEXT NOT NULL,
@@ -50,7 +59,8 @@ CREATE TABLE runs (
   status TEXT NOT NULL, checkpoint TEXT NOT NULL
 ) STRICT;
 ${sessionReadsTable}
-PRAGMA user_version = 2;`;
+${commandReceiptsTable}
+PRAGMA user_version = 3;`;
 
 /** A lock file is only a name the OS can hand to one process at a time, so it is a
  * 0-byte PID file, not a database: Node has no flock()/fcntl() binding, and SQLite
@@ -154,8 +164,9 @@ export class CoordinatorState {
       db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;");
       const version = db.prepare("PRAGMA user_version").get()?.user_version;
       if (version === 0) db.exec(`BEGIN; ${schema} COMMIT;`);
-      else if (version === 1) db.exec(`BEGIN; ${sessionReadsTable} PRAGMA user_version = 2; COMMIT;`);
-      else if (version !== 2) throw new Error("Unsupported coordinator database version");
+      else if (version === 1 || version === 2) {
+        db.exec(`BEGIN; ${sessionReadsTable} ${commandReceiptsTable} PRAGMA user_version = 3; COMMIT;`);
+      } else if (version !== 3) throw new Error("Unsupported coordinator database version");
       await syncDirectory(root);
       if (firstCreated) {
         for (let directory = root; directory !== firstCreated; directory = dirname(directory)) {
@@ -219,7 +230,30 @@ export class CoordinatorState {
       .map(row => item(row)!);
   }
 
-  submit(input: { prompt: string; rootAgent: string; source: string; priority?: Priority; sourceRequestId?: string }): QueueItem {
+  /** Single writer, synchronous lookup through commit: no other command can claim the key in between. */
+  replayCommand<K extends keyof CommandReceipts>(method: K, key: CommandKey): CommandReceipts[K] | undefined {
+    const saved = this.db.prepare("SELECT method, fingerprint, receipt FROM command_receipts WHERE operation_id = ?")
+      .get(key.id);
+    if (saved) {
+      if (saved.method !== method || saved.fingerprint !== key.fingerprint) {
+        throw new IntakeConflict("Operation ID was already used for different work");
+      }
+      return JSON.parse(String(saved.receipt)) as CommandReceipts[K];
+    }
+    // A pre-ledger submission may have succeeded. Its exact wire input is not
+    // recoverable; reserve the old ID rather than risk applying it again.
+    if (this.db.prepare("SELECT 1 FROM requests WHERE source IN ('web', 'cli') AND source_key = ?").get(key.id)) {
+      throw new IntakeConflict("Operation ID belongs to an earlier submission without a durable receipt");
+    }
+  }
+
+  private saveCommand<K extends keyof CommandReceipts>(method: K, key: CommandKey, receipt: CommandReceipts[K]) {
+    this.db.prepare("INSERT INTO command_receipts VALUES (?, ?, ?, ?)")
+      .run(key.id, method, key.fingerprint, JSON.stringify(receipt));
+  }
+
+  submit(input: { prompt: string; rootAgent: string; source: string; priority?: Priority; sourceRequestId?: string },
+    command?: CommandKey): QueueItem {
     // @relation(RF-SW-FLOOR-050, scope=line, role=Implementation)
     const prompt = requireText(input.prompt), priority = input.priority ?? "user-initiated";
     if (!priorities.includes(priority) || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(input.rootAgent) ||
@@ -239,9 +273,13 @@ export class CoordinatorState {
     // @relation(RF-SW-FLOOR-006, scope=range_end)
     const at = now(), id = requestIdentity();
     // @relation(RF-SW-FLOOR-004, RF-SW-FLOOR-030, scope=range_start, role=Implementation)
-    this.transaction(() => this.db.prepare(`INSERT INTO requests
-      (id, prompt, received_at, source, root_agent, priority, source_key, status, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)`).run(id, prompt, at, input.source, input.rootAgent, priority, input.sourceRequestId ?? null, at));
+    this.transaction(() => {
+      this.db.prepare(`INSERT INTO requests
+        (id, prompt, received_at, source, root_agent, priority, source_key, status, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)`).run(id, prompt, at, input.source, input.rootAgent, priority,
+          command?.id ?? input.sourceRequestId ?? null, at);
+      if (command) this.saveCommand("submit", command, { requestId: id, runId: null, status: "queued" });
+    });
     // @relation(RF-SW-FLOOR-004, RF-SW-FLOOR-030, scope=range_end)
     // @relation(RF-SW-FLOOR-030, scope=line, role=Implementation)
     return this.get(id)!;
@@ -253,10 +291,14 @@ export class CoordinatorState {
   }
 
   // @relation(RF-SW-FLOOR-008, RF-SW-FLOOR-031, scope=range_start, role=Implementation)
-  cancel(id: string) {
-    return this.transaction(() => this.db.prepare(`UPDATE requests
-      SET status = CASE status WHEN 'queued' THEN 'cancelled' ELSE status END, cancel_requested = 1, updated_at = ?
-      WHERE id = ? AND status IN ('queued', 'starting', 'running')`).run(now(), id).changes === 1);
+  cancel(id: string, command?: CommandKey) {
+    return this.transaction(() => {
+      const changed = this.db.prepare(`UPDATE requests
+        SET status = CASE status WHEN 'queued' THEN 'cancelled' ELSE status END, cancel_requested = 1, updated_at = ?
+        WHERE id = ? AND status IN ('queued', 'starting', 'running')`).run(now(), id).changes === 1;
+      if (changed && command) this.saveCommand("cancel", command, { requestId: id, cancellationAccepted: true });
+      return changed;
+    });
   }
 
   // @relation(RF-SW-FLOOR-008, RF-SW-FLOOR-031, scope=range_end)

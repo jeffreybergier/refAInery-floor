@@ -40,6 +40,31 @@ test('acknowledged intake and cancelled queued work survive reopen with scoped i
   } finally { db.close(); }
 });
 
+test('upgrading a v2 coordinator preserves requests and reserves legacy operation IDs', async t => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const root = await directory(t);
+  const current = await CoordinatorState.open(root);
+  const id = current.submit(input).request.id;
+  const file = current.stateFile;
+  current.close();
+  const old = new DatabaseSync(file);
+  old.exec("DROP TABLE command_receipts; PRAGMA user_version = 2; INSERT INTO session_reads VALUES ('old', 'rev', 1)");
+  old.close();
+
+  const upgraded = await CoordinatorState.open(root);
+  try {
+    assert.equal(upgraded.get(id).request.prompt, input.prompt);
+    assert.throws(() => upgraded.replayCommand('submit', { id: input.sourceRequestId, fingerprint: 'digest' }), IntakeConflict);
+    const key = { id: 'new', fingerprint: 'digest' };
+    assert.equal(upgraded.replayCommand('cancel', key), undefined);
+    assert.equal(upgraded.cancel(id, key), true);
+    assert.deepEqual(upgraded.replayCommand('cancel', key), { requestId: id, cancellationAccepted: true });
+    const inspect = new DatabaseSync(file, { readOnly: true });
+    try { assert.equal(inspect.prepare('SELECT revision FROM session_reads WHERE key = ?').get('old').revision, 'rev'); }
+    finally { inspect.close(); }
+  } finally { upgraded.close(); }
+});
+
 // @relation(RF-SWT-FLOOR-040, scope=line, role=Test)
 test('the owner claim is a PID file, not a database, and a lock left by a dead PID is reclaimed', async t => {
   const { DatabaseSync } = await import('node:sqlite');

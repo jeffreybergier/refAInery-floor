@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { WebSocketServer } from 'ws';
 import { connectToNoc, loadNocConfig } from '../source/noc-connection.ts';
 
-const protocol = 'refainery.module.v1';
+const protocol = 'refainery.module.v2';
 const key = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
 async function keyFile(t, contents, mode = 0o600) {

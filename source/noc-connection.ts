@@ -2,7 +2,7 @@ import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import WebSocket from 'ws';
 
-const protocol = 'refainery.module.v1';
+const protocol = 'refainery.module.v2';
 
 export async function loadNocConfig(env = process.env) {
   const path = env.REFAINERY_FLOOR_MODULE_KEY_FILE;
@@ -75,7 +75,7 @@ export function connectToNoc({ key, port }: Awaited<ReturnType<typeof loadNocCon
         void Promise.resolve().then(() => operation(message.params)).then(result => send({ result }), (error: unknown) => {
           const status = typeof error === 'object' && error && 'status' in error ? error.status : 500;
           send({ error: { code: status === 400 ? -32602 : -32000, message: 'FLOOR operation failed',
-            data: { status: [400, 404, 409, 503].includes(Number(status)) ? status : 500 } } });
+            data: { status: [400, 404, 409, 503, 504].includes(Number(status)) ? status : 500 } } });
         });
       }
     });

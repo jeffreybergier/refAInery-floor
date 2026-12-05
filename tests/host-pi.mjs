@@ -7,6 +7,7 @@ import { access, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:f
 import { once } from 'node:events';
 import { join, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { stringify } from 'yaml';
@@ -152,9 +153,10 @@ exec "$REFAINERY_WRAPPED_PI" "$@"
     cleanOrphan();
     child = undefined;
   };
-  const start = async (extraEnv = {}) => {
+  const start = async (extraEnv = {}, hub) => {
     const cwd = resolve('.'), settings = { ...env, ...extraEnv }, stdio = ['ignore', 'pipe', 'pipe'];
-    if (systemd && !direct) {
+    if (hub) child = spawn(process.execPath, ['source/floor-main.ts'], { cwd, env: settings, stdio });
+    else if (systemd && !direct) {
       unit = `refainery-test-${root.split('-').at(-1)}-${++sequence}.service`;
       child = spawn('/usr/bin/systemd-run', ['--user', '--wait', '--pipe', '--quiet', '--collect', `--unit=${unit}`,
         `--working-directory=${cwd}`, '--property=KillMode=mixed', '--property=TimeoutStopSec=15s', '/usr/bin/env', '-i',
@@ -163,6 +165,7 @@ exec "$REFAINERY_WRAPPED_PI" "$@"
     child.stderr.on('data', data => { diagnostics += data; }); child.stdout.resume();
     await until(async () => {
       if (child.exitCode !== null) throw new Error(diagnostics);
+      if (hub) return (await hub.status()).enabled;
       return await Promise.all([access(socket), fetch(url + '/api/status').then(async r => {
         assert.equal(r.status, 200);
         const status = await r.json();
@@ -180,6 +183,41 @@ exec "$REFAINERY_WRAPPED_PI" "$@"
   return { root, profile, workspace, storage, config, env, calls, fixtureErrors, url, networkUrl, control, start, stop, submit, item, settled, post,
     fixtureKey, fixtureURL, database, crashEnv, trackWorker, expectCrash };
 }
+
+const nocHubPath = fileURLToPath(new URL('../../refAInery-noc/source/floor-hub.js', import.meta.url));
+const nocSkip = await access(nocHubPath).then(() => false, () => 'refAInery-noc is not checked out beside this repository');
+
+test('FLOOR completes a running goal while NOC is stopped and reconciles its terminal state', { skip: nocSkip, timeout: 30_000 }, async t => {
+  const { listenForFloor } = await import(nocHubPath);
+  const settled = Promise.withResolvers();
+  const f = await fixture(t, () => settled.promise);
+  t.after(() => settled.resolve(complete('Completed offline.')));
+  const key = 'a'.repeat(64), keyFile = join(f.root, 'module.key');
+  await writeFile(keyFile, `${key}\n`, { mode: 0o600 });
+  const hub = await listenForFloor({ port: 0, key });
+  const { port } = hub;
+  let online = hub;
+  t.after(async () => { await online?.close(); });
+  await f.start({ REFAINERY_NOC_MODULE_PORT: String(port), REFAINERY_FLOOR_MODULE_KEY_FILE: keyFile }, hub);
+  const { result: accepted } = await hub.call('floor.submit', { goal: 'Complete during NOC outage', source: 'web', operationId: 'outage' });
+  const id = accepted.requestId;
+  await until(() => f.calls.length === 1);
+  const running = (await hub.call('floor.requestState', { id })).result;
+  assert.equal(running.status, 'running');
+  await hub.close();
+  online = undefined;
+  settled.resolve(complete('Completed offline.'));
+  await until(() => {
+    const db = new DatabaseSync(f.database, { readOnly: true });
+    try { return db.prepare('SELECT status FROM requests WHERE id = ?').get(id)?.status === 'completed'; }
+    finally { db.close(); }
+  });
+  online = await listenForFloor({ port, key });
+  const current = await until(async () => (await online.call('floor.requestState', { id })).result);
+  assert.deepEqual(current, { id, status: 'completed', runId: running.runId, cancelRequested: false });
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.fixtureErrors, []);
+});
 
 function toolNames(call) { return call.body.tools.map(tool => tool.function.name).sort(); }
 

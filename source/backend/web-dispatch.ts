@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { createServer, connect } from "node:net";
 import { chmod, rm, lstat, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { once } from "node:events";
-import { CoordinatorState, IntakeConflict, activeStatus, type QueueItem, type QueueStatus } from "./coordinator-state.ts";
+import { CoordinatorState, IntakeConflict, activeStatus, type CommandKey, type CommandReceipts,
+  type QueueItem, type QueueStatus } from "./coordinator-state.ts";
 import { ProviderScheduler, priorityRank, type Priority } from "./scheduler.ts";
 import { modelBinding, type FrozenModel } from "./models.ts";
 import { loadAgentConfiguration, selectableRootCatalog, type AgentConfiguration } from "./agent-config.ts";
@@ -103,7 +105,21 @@ export class RequestDispatcher implements WebDispatch {
     for (const task of this.active.values()) task.controller.abort();
   }
   // @relation(RF-SW-FLOOR-036, scope=range_end)
-  async submit(prompt: string, rootAgent?: string, options: SubmitOptions = {}): Promise<Acceptance> {
+  private commandKey(id: string, content: unknown[]): CommandKey {
+    return { id, fingerprint: createHash("sha256").update(JSON.stringify(content)).digest("hex") };
+  }
+  private replay<K extends keyof CommandReceipts>(method: K, key: CommandKey) {
+    try { return this.runtime?.db.replayCommand(method, key); }
+    catch (error) {
+      if (error instanceof IntakeConflict) throw new SubmissionError(409, error.message);
+      throw error;
+    }
+  }
+  async submitCommand(goal: string, root: string | undefined, priority: Priority | undefined, source: string, id: string) {
+    const key = this.commandKey(id, [goal, root, priority]);
+    return this.replay("submit", key) ?? this.submit(goal, root, { priority, source }, key);
+  }
+  async submit(prompt: string, rootAgent?: string, options: SubmitOptions = {}, command?: CommandKey): Promise<Acceptance> {
     // @relation(RF-SW-FLOOR-036, scope=line, role=Implementation)
     if (!this.enabled()) throw new SubmissionError(503, "The coordinator is not ready to accept submissions.");
     const catalog = this.catalog()!;
@@ -117,7 +133,7 @@ export class RequestDispatcher implements WebDispatch {
     try {
       // @relation(RF-SW-FLOOR-004, RF-SW-FLOOR-030, scope=range_start, role=Implementation)
       const item = db.submit({ prompt, rootAgent, source: options.source ?? "web",
-        priority: options.priority, sourceRequestId: options.sourceRequestId });
+        priority: options.priority, sourceRequestId: options.sourceRequestId }, command);
       // @relation(RF-SW-FLOOR-004, RF-SW-FLOOR-030, scope=range_end)
       if (item.status === "queued") this.launch(item);
       // @relation(RF-SW-FLOOR-030, scope=line, role=Implementation)
@@ -126,7 +142,9 @@ export class RequestDispatcher implements WebDispatch {
       // @relation(RF-SW-FLOOR-006, scope=line, role=Implementation)
       if (error instanceof IntakeConflict) throw new SubmissionError(409, error.message);
       // @relation(RF-SW-FLOOR-036, scope=line, role=Implementation)
-      if (db.degraded) throw new SubmissionError(503, "Coordinator state write failed. Execution halted; inspect state before retrying.");
+      if (db.degraded) throw new SubmissionError(command ? 504 : 503,
+        "Coordinator state write failed. Execution halted; inspect state before retrying.");
+      if (command) throw error; // The module validates durable input before entering the dispatcher.
       throw new SubmissionError(400, "Invalid request, priority, or source request ID.");
     }
   }
@@ -164,16 +182,27 @@ export class RequestDispatcher implements WebDispatch {
     // @relation(RF-SW-FLOOR-037, scope=line, role=Implementation)
     } finally { slot?.close(); }
   }
-  async cancel(requestId: string) {
+  async cancelCommand(requestId: string, id: string): Promise<CommandReceipts["cancel"]> {
+    const key = this.commandKey(id, [requestId]);
+    const original = this.replay("cancel", key);
+    if (original) return original;
+    this.recordCancellation(requestId, key);
+    return { requestId, cancellationAccepted: true };
+  }
+  async cancel(requestId: string) { this.recordCancellation(requestId); }
+  private recordCancellation(requestId: string, command?: CommandKey) {
     if (!this.enabled()) throw new SubmissionError(503, "The coordinator is not ready to cancel jobs.");
     const { db } = this.runtime!;
     const item = this.requestStatus(requestId);
     if (!item) throw new SubmissionError(404, "Unknown request.");
-    if (item.status === "cancelled") return;
+    if (!command && item.status === "cancelled") return;
     if (!activeStatus(item.status)) throw new SubmissionError(409, "Request is no longer active.");
     // @relation(RF-SW-FLOOR-031, scope=range_start, role=Implementation)
-    try { db.cancel(requestId); }
-    catch { throw new SubmissionError(503, "Could not durably record cancellation."); }
+    let changed;
+    try { changed = db.cancel(requestId, command); }
+    catch { throw new SubmissionError(command ? 504 : 503,
+      command ? "Could not confirm durable cancellation." : "Could not durably record cancellation."); }
+    if (!changed) throw new SubmissionError(409, "Request is no longer active.");
     this.active.get(requestId)?.controller.abort();
     // @relation(RF-SW-FLOOR-031, scope=range_end)
   }

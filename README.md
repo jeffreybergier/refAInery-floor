@@ -122,10 +122,12 @@ existing listeners above are unchanged until that migration is finished.
 `npm run start:headless` starts the coordinator with no HTTP listener and no
 control socket. It opens one JSON-RPC 2.0 connection to NOC over
 `ws://127.0.0.1:$REFAINERY_NOC_MODULE_PORT/modules/floor`, versioned by the
-`refainery.module.v1` subprotocol, and answers `floor.status` with live
-readiness. It recovers queued work exactly like the normal entry point, and a
-NOC restart only drops the connection: accepted work keeps running and the next
-status read is authoritative.
+`refainery.module.v2` subprotocol. Upgrade headless FLOOR and NOC together;
+version 1 cannot provide the new durable receipts. FLOOR serves readiness,
+eligible roots, active request summaries and authoritative per-request state
+(including terminal states). It recovers queued work exactly like the normal
+entry point, and a NOC restart only drops the connection: accepted work keeps
+running and the next status read is authoritative.
 
 ```sh
 install -m 600 /dev/null ~/.config/secrets/refainery/floor-module.key   # then paste 64 hex chars
@@ -136,7 +138,13 @@ The key file must be a regular file owned by the service user with no group or
 other access; a symlink is refused. The same file is NOC's copy of the secret. It
 lives under `~/.config/secrets/` rather than `~/.config/refainery/` so no dotfile
 sync can ever carry it.
-Only readiness is exposed today, and unknown methods are refused.
+Headless submission and cancellation write their original acceptance receipts in
+the same transaction as the command. Retry with an unchanged operation ID and
+payload to recover the original receipt without applying the command again. See
+NOC's module contract for the retry window and client commands. The coordinator
+migrates existing databases to schema 3 on startup, preserving the queue and read
+receipts. Older FLOOR builds cannot open schema 3; do not roll the executable
+back against an upgraded database.
 
 ## Development
 

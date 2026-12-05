@@ -1,5 +1,10 @@
 import { RequestDispatcher, SubmissionError } from './backend/web-dispatch.ts';
 import { connectToNoc, loadNocConfig } from './noc-connection.ts';
+import { priorities, type Priority } from './backend/scheduler.ts';
+
+const operationId = (value: unknown): value is string =>
+  typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(value);
+const requestId = (value: unknown): value is string => typeof value === 'string' && /^request-[\w-]+$/.test(value);
 
 async function main() {
   const config = await loadNocConfig();
@@ -24,12 +29,25 @@ async function main() {
         return { defaultRoot: catalog.rootAgent, roots: catalog.agents.map(({ id }) => id) };
       },
       'floor.submit': params => {
-        const p = params as { goal?: string; root?: string; priority?: import('./backend/scheduler.ts').Priority;
-          operationId?: string; source?: string } | null;
-        if (!p || typeof p.goal !== 'string' || (p.root !== undefined && typeof p.root !== 'string') ||
-            typeof p.operationId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(p.operationId) ||
+        const p = params as { goal?: string; root?: string; priority?: Priority; operationId?: string; source?: string } | null;
+        if (!p || typeof p.goal !== 'string' || !p.goal.trim() || p.goal.length > 65536 ||
+            (p.root !== undefined && (typeof p.root !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(p.root))) ||
+            (p.priority !== undefined && !priorities.includes(p.priority)) || !operationId(p.operationId) ||
             (p.source !== 'web' && p.source !== 'cli')) throw new SubmissionError(400, 'Invalid submission.');
-        return dispatcher.submit(p.goal, p.root, { priority: p.priority, source: p.source, sourceRequestId: p.operationId });
+        return dispatcher.submitCommand(p.goal, p.root, p.priority, p.source, p.operationId);
+      },
+      'floor.cancel': params => {
+        const p = params as { requestId?: string; operationId?: string } | null;
+        if (!requestId(p?.requestId) || !operationId(p?.operationId)) throw new SubmissionError(400, 'Invalid cancellation.');
+        return dispatcher.cancelCommand(p.requestId, p.operationId);
+      },
+      'floor.requestState': params => {
+        const id = (params as { id?: unknown } | null)?.id;
+        if (!requestId(id)) throw new SubmissionError(400, 'Invalid request ID.');
+        if (!dispatcher.enabled()) throw new SubmissionError(503, 'FLOOR is unavailable.');
+        const row = dispatcher.requestStatus(id);
+        if (!row) throw new SubmissionError(404, 'Unknown request.');
+        return { id, status: row.status, runId: row.runId, cancelRequested: row.cancelRequested };
       },
       'floor.requests': params => {
         if (!dispatcher.enabled()) throw new SubmissionError(503, 'FLOOR is unavailable.');
