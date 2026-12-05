@@ -435,12 +435,10 @@ function updateDelegations(timeline, delegations) {
 }
 
 function delegationPanel(item, id, child, params, managed) {
-  const details = element('details', null, 'transcript-delegation');
-  const summary = element('summary', 'Child transcript');
-  const badge = element('span', null, 'transcript-context');
-  summary.append(badge);
   const panel = element('div', null, 'transcript-delegation-panel');
-  const preview = element('p', null, 'transcript-delegation-preview');
+  const label = element('div', 'Child transcript', 'transcript-delegation-label');
+  const badge = element('span', null, 'transcript-context');
+  label.append(badge);
   const actions = element('div', null, 'transcript-delegation-actions');
   const link = element('a', 'Open full session ↗');
   const message = element('p', null, 'transcript-status');
@@ -450,42 +448,45 @@ function delegationPanel(item, id, child, params, managed) {
   timeline.setAttribute('role', 'region');
   const moreChild = element('button', 'Load more child entries', 'btn btn-sm btn-outline-secondary');
   const refreshChild = element('button', 'Refresh child transcript', 'btn btn-sm btn-outline-secondary');
-  moreChild.type = refreshChild.type = 'button';
-  actions.append(link, refreshChild);
-  panel.append(actions, message, timeline, moreChild);
-  details.append(summary, panel);
+  const retry = element('button', 'Retry loading child entries', 'btn btn-sm btn-outline-secondary');
+  moreChild.type = refreshChild.type = retry.type = 'button';
+  actions.append(link, refreshChild, retry);
+  panel.append(label, actions, message, timeline, moreChild);
   item.dataset.delegation = id;
-  item.append(details, preview);
+  item.append(panel);
 
-  let request, shown, pageTip, nextOffset;
+  let request, shown, pageTip, nextOffset, failedOffset;
   const render = () => {
     const tokenUsage = usageByAgent.get(id);
     const tokens = tokenUsage?.metrics.totalTokens.value != null ? `${recorded(tokenUsage, 'totalTokens')} tokens` : '';
     badge.textContent = [child && (agentStatus[child.status] ?? child.status), tokens].filter(Boolean).join(' · ');
-    preview.textContent = child?.preview ?? '';
     const target = child?.transcript;
     link.hidden = !target;
     if (target) link.href = `${sessionURL(target.key)}?${params}`;
     refreshChild.hidden = !target || !shown || shown === target.revision;
     moreChild.hidden = nextOffset == null;
     moreChild.disabled = refreshChild.disabled = !!request;
+    retry.hidden = failedOffset == null;
     if (!target) message.textContent = 'No saved child transcript available.';
   };
   function update(next) {
-    if (child?.transcript?.key !== next?.transcript?.key) {
+    const changed = child?.transcript?.key !== next?.transcript?.key;
+    if (changed) {
       request?.abort();
-      request = shown = pageTip = nextOffset = undefined;
+      timeline.removeAttribute('aria-busy');
+      request = shown = pageTip = nextOffset = failedOffset = undefined;
       replaceCards(timeline);
       message.textContent = '';
     }
     child = next;
     render();
-    if (item.isConnected && details.open && !shown && !request && child?.transcript) void load();
+    if (changed) void load();
   }
   async function load(offset = 0) {
     const target = child?.transcript;
     if (!target || request || !item.isConnected) return;
     const pending = request = new AbortController();
+    failedOffset = undefined;
     const query = new URLSearchParams(params);
     if (offset) {
       query.set('offset', offset);
@@ -515,7 +516,10 @@ function delegationPanel(item, id, child, params, managed) {
       updateDelegations(timeline, data.delegations);
       message.textContent = timeline.hasChildNodes() ? '' : 'No child entries match this view.';
     } catch (error) {
-      if (!pending.signal.aborted) message.textContent = `${error.message} Close and reopen to retry.`;
+      if (!pending.signal.aborted) {
+        failedOffset = offset;
+        message.textContent = error.message;
+      }
     } finally {
       if (!pending.signal.aborted) {
         request = undefined;
@@ -524,13 +528,13 @@ function delegationPanel(item, id, child, params, managed) {
       }
     }
   }
-  details.addEventListener('toggle', () => {
-    if (details.open && shown !== child?.transcript?.revision) void load();
-  });
   moreChild.addEventListener('click', () => void load(nextOffset));
   refreshChild.addEventListener('click', () => void load());
+  retry.addEventListener('click', () => void load(failedOffset));
   delegationCards.set(item, { update, render, abort: () => request?.abort() });
   render();
+  // Start after the transcript page inserts the card, including nested and live pages.
+  queueMicrotask(() => void load());
   return panel;
 }
 

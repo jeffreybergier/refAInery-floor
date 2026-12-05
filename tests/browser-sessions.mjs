@@ -408,25 +408,25 @@ try {
   await total(30).waitFor();
   await scope.selectOption('tree');
   await total(87).waitFor();
-  assert.deepEqual(childrenFetched, []);
 
   const childCard = timeline.locator('[data-delegation="agent-002"]');
-  assert.equal(await childCard.locator('details').first().getAttribute('open'), null);
-  await childCard.locator('summary').first().click();
   await childCard.getByText('Child reply 0', { exact: true }).waitFor();
+  assert.equal(await childCard.locator(':scope > details').count(), 0);
+  assert.equal(childrenFetched.length, 1);
   assert.equal(await childCard.getByText('Child reply 51', { exact: true }).count(), 0);
-  assert.match(await childCard.getByRole('link', { name: 'Open full session' }).getAttribute('href'), new RegExp(`/sessions/${childKey}\\?`));
-  const moreChild = childCard.getByRole('button', { name: 'Load more child entries' });
+  const panel = childCard.locator(':scope > .transcript-delegation-panel');
+  const actions = panel.locator(':scope > .transcript-delegation-actions');
+  assert.match(await actions.getByRole('link', { name: 'Open full session' }).getAttribute('href'), new RegExp(`/sessions/${childKey}\\?`));
+  const moreChild = panel.locator(':scope > button').and(panel.getByRole('button', { name: 'Load more child entries' }));
   await moreChild.click();
   await childCard.getByText('Child reply 48', { exact: true }).waitFor();
   await moreChild.click();
   await childCard.getByText('Child reply 51', { exact: true }).waitFor();
   const nested = childCard.locator('[data-delegation="agent-003"]');
-  await nested.locator('summary').click();
   await nested.getByText('Grandchild reply', { exact: true }).waitFor();
   await appendFile(rollup.childPath, jsonl(fixtureResponse('live-child', 'reply-51', 'Child-only live reply', 8, 14)));
   await total(95).waitFor();
-  await childCard.getByRole('button', { name: 'Refresh child transcript' }).click();
+  await actions.getByRole('button', { name: 'Refresh child transcript' }).click();
   await moreChild.click();
   await childCard.getByText('Child reply 48', { exact: true }).waitFor();
   await moreChild.click();
@@ -434,7 +434,7 @@ try {
 
   const alternate = page.getByRole('combobox', { name: 'Branch' });
   await alternate.selectOption({ index: 1 });
-  await timeline.locator('[data-delegation="agent-004"]').waitFor();
+  await timeline.locator('[data-delegation="agent-004"]').getByText('No saved child transcript available.').waitFor();
   assert.equal(await childCard.count(), 0);
   await total(95).waitFor();
   assert.deepEqual(errors, []);

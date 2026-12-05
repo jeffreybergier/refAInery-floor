@@ -168,12 +168,9 @@
 .transcript-scope:has(> .transcript-usage:is(:hover, :focus-within)) { --scope-wire: #bfdaf0; }
 .transcript-scope:has(> .transcript-usage:is(:hover, :focus-within)) > .transcript-scope-messages > .transcript-card { border-inline-start-color: var(--scope-wire); }
 .transcript-card[data-delegation] { --ink: #9cd9db; --paper: #182326; border-color: #375457; }
-.transcript-delegation { margin-top: .35rem; }
-.transcript-delegation summary { color: var(--ink); cursor: pointer; font-size: .81rem; }
-.transcript-delegation summary .transcript-context:not(:empty)::before { content: ' · '; }
-.transcript-delegation-preview { margin: .3rem 0 0; color: var(--bs-secondary-color); font-size: .78rem; }
-.transcript-delegation-preview:empty, .transcript-delegation[open] + .transcript-delegation-preview { display: none; }
 .transcript-delegation-panel { margin-top: .45rem; }
+.transcript-delegation-label { color: var(--ink); font-size: .81rem; }
+.transcript-delegation-label .transcript-context:not(:empty)::before { content: ' · '; }
 .transcript-delegation-goal { margin-bottom: .55rem; font-size: .8rem; }
 .transcript-delegation-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .75rem; font-size: .78rem; }
 .transcript-child-timeline + button { margin-top: .45rem; }
