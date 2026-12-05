@@ -128,8 +128,10 @@ try {
   const headline = stats.locator('#statistics-headline');
   await headline.getByText('Reported cost · 1 of 57 records').waitFor();
   assert.deepEqual(await headline.locator('dt').allTextContents(), ['Recorded span', 'Total cost', 'OpenRouter Baseline']);
-  await headline.getByText('$0.00785', { exact: true }).waitFor();
-  await headline.getByText(/Partial · 1 of 57 saved usage records priced/).waitFor();
+  const baselineCard = headline.locator('.statistics-kpi').filter({ hasText: 'OpenRouter Baseline' });
+  await baselineCard.getByText('$0.01', { exact: true }).waitFor();
+  await baselineCard.getByText('Estimated price if run on OpenRouter', { exact: true }).waitFor();
+  assert.match(await baselineCard.getAttribute('title'), /Partial · 1 of 57 saved usage records priced/);
   const activityChart = stats.getByRole('img', { name: /^Saved activity per/ });
   await activityChart.waitFor();
   assert.match(await activityChart.locator('g title').first().textContent(), /Assistant responses: 57.*Tool errors: 1/);
@@ -423,7 +425,9 @@ try {
   const scope = page.getByLabel('Statistics scope');
   const total = value => stats.locator('#statistics-headline').getByText(String(value), { exact: true });
   await total('$0.087').waitFor();
-  await headline.getByText('No saved usage could be priced').waitFor();
+  await headline.getByText(/^Estimated real cost/).waitFor();
+  await baselineCard.getByText('—', { exact: true }).waitFor();
+  assert.match(await baselineCard.getAttribute('title'), /^No saved usage could be priced/);
   const subagents = stats.getByRole('img', { name: /^Subagents:/ });
   await subagents.waitFor();
   assert.equal(await subagents.locator('g').count(), 3);

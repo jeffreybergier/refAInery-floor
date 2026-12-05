@@ -60,6 +60,7 @@ followupForm.addEventListener('submit', async event => {
 // @relation(RF-SW-FLOOR-053, scope=range_start, role=Implementation)
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const dollars = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 8 });
+const dollarsAndCents = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD' });
 const metric = (label, value, format = value => number.format(value)) => value == null ? [] : [[label, format(value)]];
 
 function metrics(items) {
@@ -320,7 +321,8 @@ function renderStatistics(data) {
   const { usage, assistantUsage, otherUsage } = data;
   const cost = usage.metrics.cost;
   const [costLabel] = costMetric(usage);
-  const costNote = cost.value === null ? 'Cost unavailable' : costLabel + (cost.recorded < usage.records
+  const headlineCostLabel = costLabel === 'Estimated cost' ? 'Estimated real cost' : costLabel;
+  const costNote = cost.value === null ? 'Cost unavailable' : headlineCostLabel + (cost.recorded < usage.records
     ? ` · ${statsNumber(cost.recorded)} of ${statsNumber(usage.records)} records` : '');
   const baseline = data.baseline;
   const notes = [];
@@ -334,9 +336,10 @@ function renderStatistics(data) {
   const cards = statCards([
     ['Recorded span', recordedSpan(data.spanMs), 'First to last saved activity', 'violet'],
     ['Total cost', cost.value === null ? '—' : dollars.format(cost.value), costNote, 'mint'],
-    ['OpenRouter Baseline', baseline?.value == null ? '—' : dollars.format(baseline.value), notes.join(' · '), 'cyan'],
+    ['OpenRouter Baseline', baseline?.value == null ? '—' : dollarsAndCents.format(baseline.value), 'Estimated price if run on OpenRouter', 'cyan'],
   ]);
-  if (baseline?.fetchedAt) cards.lastElementChild.title = `OpenRouter prices fetched ${displayDate(baseline.fetchedAt)}`;
+  if (baseline?.fetchedAt) notes.push(`OpenRouter prices fetched ${displayDate(baseline.fetchedAt)}`);
+  cards.lastElementChild.title = notes.join(' · ');
   byId('statistics-headline').replaceChildren(cards);
   byId('statistics-activity-plot').replaceChildren(activityChart(data));
   byId('statistics-token-mix').replaceChildren(tokenChart(usage));
