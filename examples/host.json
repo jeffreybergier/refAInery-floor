@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "defaultWorkingDirectory": "$HOME/Developer",
   "defaultModel": { "provider": "gufo", "model": "flash-next-q4" },
   "capacity": {
     "gufo": 2,

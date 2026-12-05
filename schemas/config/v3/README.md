@@ -105,7 +105,7 @@ Combined text is delivered before the combined tool list. Expansion happens at
 configuration load, not during conversation execution, and never recursively
 interprets inserted text. Task text, model responses and tool output are not
 SUPER templates. The existing `{{ CURRENT WORKING DIRECTORY }}` instruction
-marker remains a separate workspace substitution.
+marker remains a separate substitution for the configured starting directory.
 
 The resolver freezes full effective definitions and ordered `{reference, sha256}`
 source records. Historical readers never resolve current source files. No

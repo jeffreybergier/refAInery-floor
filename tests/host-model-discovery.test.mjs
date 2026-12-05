@@ -9,8 +9,8 @@
 // them; nothing copies them).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { discoverHostPi } from '../source/backend/host-models.ts';
 
@@ -82,12 +82,32 @@ test('malformed host.json policies are rejected as invalid before Pi is run', as
     '{"schemaVersion":1,"defaultModel":{"provider":"fixture"}}',
     '{"schemaVersion":1,"capacity":{"!bad":1}}',
     '{"schemaVersion":1,"capacity":{"fixture":-1}}',
+    '{"schemaVersion":1,"defaultWorkingDirectory":null}',
+    '{"schemaVersion":1,"defaultWorkingDirectory":"Developer"}',
+    '{"schemaVersion":1,"defaultWorkingDirectory":"$HOMELESS/Developer"}',
   ];
   for (const [index, text] of malformed.entries()) {
     const config = await configDir(t);
     await writeFile(join(config, 'host.json'), text);
     await assert.rejects(discoverHostPi(config), /Invalid host\.json/, `policy #${index}: ${text}`);
   }
+});
+
+// @relation(RF-SWT-FLOOR-044, scope=line, role=Test)
+test('the configured working directory must exist and is canonicalized', async t => {
+  const config = await configDir(t);
+  const alias = join(config, 'alias');
+  const path = join(config, 'host.json');
+  const configure = defaultWorkingDirectory => writeFile(path, JSON.stringify({ schemaVersion: 1, defaultWorkingDirectory }));
+  await configure(alias);
+  await assert.rejects(discoverHostPi(config), /defaultWorkingDirectory must point to an existing directory/);
+  await configure(path);
+  await assert.rejects(discoverHostPi(config), /defaultWorkingDirectory must point to an existing directory/);
+  await symlink(config, alias);
+  await configure(alias);
+  const { executable } = await fakePi(t, { models: [model('fixture', 'm')], selected: model('fixture', 'm') });
+  useFakePi(t, executable);
+  assert.equal((await discoverHostPi(config)).defaultWorkingDirectory, await realpath(config));
 });
 
 // @relation(RF-SWT-FLOOR-054, scope=line, role=Test)
@@ -117,6 +137,7 @@ test('absent policy defaults to one seat per provider, the selected model, and o
   useFakePi(t, executable);
   const pi = await discoverHostPi(config);
   assert.equal(pi.version, '1.7.3');
+  assert.equal(pi.defaultWorkingDirectory, await realpath(process.env.HOME || homedir()));
   // No configured defaultModel: discovery falls back to Pi's selected model.
   assert.deepEqual(pi.defaultModel, { provider: 'fixture', model: 'm' });
   // Each discovered provider defaults to one seat.

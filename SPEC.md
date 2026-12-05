@@ -22,8 +22,8 @@ capacity, the agent tree, and durable coordination. There is one runtime.
 
 ## Agent workflow
 
-- A request owns one workspace and one root. Each delegated instance gets its
-  own Pi session in the same workspace. At a delegation handoff, the parent
+- A request owns one root. Each delegated instance gets its own Pi session;
+  all managed sessions start in the configured working directory. At a delegation handoff, the parent
   gives up its provider seat and waits until all children in that round have
   submitted reports. Children queue through the same provider pools as other
   goals. The original parent resumes once with the saved reports.

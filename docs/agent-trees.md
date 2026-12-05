@@ -72,7 +72,7 @@ alone. The legacy `terminalCallRequired` configuration field is accepted for
 schema compatibility; the worker supplies the update-only diagnostic.
 
 Every child has one immutable parent; recursive delegation is supported. All
-instances share the request workspace, so give siblings independent read-only
+instances start in the same configured directory, so give siblings independent read-only
 work or disjoint write scopes. Conversation boundaries are not filesystem or
 process isolation.
 

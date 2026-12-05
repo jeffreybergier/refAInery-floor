@@ -3,8 +3,8 @@
 Use Node 22.19+ and the installed Pi CLI; no Pi version is pinned, the reported
 version is only shown in status. The Node coordinator owns
 intake, shared provider capacity, grouped delegation and SQLite coordinator state. Each
-agent instance runs in its own native `pi --mode rpc` process in the request
-workspace; a parent resumes its original session when a child returns.
+agent instance runs in its own native `pi --mode rpc` process in the configured
+working directory; a parent resumes its original session when a child returns.
 
 ## Configuration
 
@@ -19,6 +19,12 @@ workspace; a parent resumes its original session when a child returns.
   provider (omitted = 1, 0 = unlimited). Without a default, Pi's startup model
   is used. Agent model bindings override that default. No credentials or provider
   endpoints belong in this file. See [`examples/host.json`](../examples/host.json).
+- Set `defaultWorkingDirectory` in `host.json` to an existing absolute directory
+  or a `$HOME`-relative path such as `$HOME/Developer`. If omitted, it defaults to
+  the service user's home directory. Every managed root and child starts there;
+  the coordinator no longer creates per-request directories. Files written there
+  are shared across requests, not isolated. Ordinary Pi session follow-ups still
+  use the working directory saved in their own transcript.
 - Agent definitions select the native file/shell and refAInery workflow tools
   exposed to the model. refAInery does not load a separate skill directory or
   register host executable tools. Use Pi's profile skills; for example, use
@@ -38,8 +44,7 @@ workspace; a parent resumes its original session when a child returns.
   a plain PID file held open for the process lifetime and reclaimed if that PID is
   gone. Read receipts written by earlier releases (`session-read-state.sqlite`) are
   copied in on first start and that file is removed.
-  `../workspace` still holds working files; override with
-  `REFAINERY_WORKSPACE_DIR`. The disposable SQLite session index,
+  The disposable SQLite session index,
   `pi-sessions-v2.sqlite`, is under XDG cache unless `REFAINERY_CACHE_DIR`
   overrides it; deleting it only forces a rescan. The CLI control socket is
   private under `$XDG_RUNTIME_DIR/refainery-native/` (XDG state fallback).

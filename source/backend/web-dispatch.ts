@@ -7,7 +7,7 @@ import { ProviderScheduler, priorityRank, type Priority } from "./scheduler.ts";
 import { modelBinding, type FrozenModel } from "./models.ts";
 import { loadAgentConfiguration, selectableRootCatalog, type AgentConfiguration } from "./agent-config.ts";
 import { runAgentTree, type RunOptions } from "./agent-runner.ts";
-import { configRoot, stateRoot, workspaceRoot, controlDirectory } from "../environment.ts";
+import { configRoot, stateRoot, controlDirectory } from "../environment.ts";
 import { discoverHostPi, type HostPi } from "./host-models.ts";
 import { listProfileSkills, skillFlags } from "./pi-skills.ts";
 import { SessionReadState } from "./session-read-state.ts";
@@ -149,11 +149,11 @@ export class RequestDispatcher implements WebDispatch {
       const binding = modelBinding(definition.model, pi.defaultModel);
       slot = scheduler.session({ requestId: request.id, agentId: "agent-001", provider: binding.provider,
         model: binding.model, priority: request.priority! });
-      // Queued jobs do not construct Pi sessions or workspaces until admitted.
+      // Queued jobs do not construct Pi sessions until admitted.
       await slot.acquire(signal);
       // @relation(RF-SW-FLOOR-036, RF-SW-FLOOR-032, scope=line, role=Implementation)
       if (!this.enabled() || signal.aborted || !db.claim(request.id)) return;
-      const options: RunOptions = { db, workspaceRoot, request, pi, models, signal,
+      const options: RunOptions = { db, request, pi, models, signal,
         configuration: agents, execution: { scheduler, priority: request.priority, initialSlot: slot } };
       await runAgentTree(options);
     } catch {

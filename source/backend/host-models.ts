@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
-import { access } from "node:fs/promises";
+import { access, realpath, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { bindingKey, modelBinding, type FrozenModel, type ModelBinding } from "./models.ts";
 import { safeRead } from "./storage.ts";
@@ -16,7 +16,7 @@ const providerId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 export const hostResourceFlags = ["--no-approve", "--no-mcp", "--no-prompt-templates", "--no-themes"];
 
 interface PiModel { provider: string; id: string; contextWindow: number; maxTokens: number; reasoning: boolean; input: ("text" | "image")[] }
-interface HostPolicy { defaultModel?: ModelBinding; capacity: Record<string, number> }
+interface HostPolicy { defaultWorkingDirectory?: string; defaultModel?: ModelBinding; capacity: Record<string, number> }
 
 /** Only refAInery policy lives here. Pi resolves all transports and credentials. */
 // @relation(RF-SW-FLOOR-076, scope=range_start, role=Implementation)
@@ -29,20 +29,24 @@ async function hostPolicy(config: string): Promise<HostPolicy> {
   }
   const obj = (x: unknown) => x !== null && typeof x === "object" && !Array.isArray(x);
   const binding = value?.defaultModel;
-  if (!obj(value) || value.schemaVersion !== 1 || Object.keys(value).some(k => !["schemaVersion", "defaultModel", "capacity"].includes(k)) ||
+  const directory = value?.defaultWorkingDirectory;
+  if (!obj(value) || value.schemaVersion !== 1 ||
+      Object.keys(value).some(k => !["schemaVersion", "defaultWorkingDirectory", "defaultModel", "capacity"].includes(k)) ||
+      (directory !== undefined && (typeof directory !== "string" || directory.includes("\0") ||
+        !(isAbsolute(directory) || directory === "$HOME" || directory.startsWith("$HOME/")))) ||
       (binding !== undefined && (!obj(binding) || Object.keys(binding).sort().join() !== "model,provider" ||
        typeof binding.provider !== "string" || !providerId.test(binding.provider) ||
        typeof binding.model !== "string" || !/^\S{1,512}$/.test(binding.model))) ||
       (value.capacity !== undefined && (!obj(value.capacity) || Object.entries(value.capacity).some(([key, n]) =>
         !providerId.test(key) || !Number.isSafeInteger(n) || (n as number) < 0)))) throw new Error("Invalid host.json");
-  return { defaultModel: binding, capacity: value.capacity ?? {} };
+  return { defaultWorkingDirectory: directory, defaultModel: binding, capacity: value.capacity ?? {} };
 }
 
 // @relation(RF-SW-FLOOR-076, scope=range_end)
 
 export interface HostPi {
   executable: string; env: NodeJS.ProcessEnv; version: string;
-  defaultModel: ModelBinding; capacity: Record<string, number>;
+  defaultWorkingDirectory: string; defaultModel: ModelBinding; capacity: Record<string, number>;
   resolve(agents: AgentDefinition[]): { agents: AgentDefinition[]; models: FrozenModel[] };
 }
 
@@ -51,6 +55,17 @@ export async function discoverHostPi(config: string): Promise<HostPi> {
   const policy = await hostPolicy(config);
   const env = { ...process.env };
   const home = env.HOME || homedir();
+  const configured = policy.defaultWorkingDirectory ?? "$HOME";
+  const directory = configured.startsWith("$HOME") ? join(home, configured.slice(5)) : configured;
+  let defaultWorkingDirectory: string;
+  // @relation(RF-SW-FLOOR-041, scope=range_start, role=Implementation)
+  try {
+    defaultWorkingDirectory = await realpath(directory);
+    if (!(await stat(defaultWorkingDirectory)).isDirectory()) throw new Error("Not a directory");
+  } catch {
+    throw new Error("host.json defaultWorkingDirectory must point to an existing directory");
+  }
+  // @relation(RF-SW-FLOOR-041, scope=range_end)
   const managed = join(home, ".pi/agent/bin/pi");
   const executable = env.REFAINERY_PI_BIN ??
     (await access(managed, constants.X_OK).then(() => managed, () => "pi"));
@@ -69,7 +84,7 @@ export async function discoverHostPi(config: string): Promise<HostPi> {
   const defaultModel = policy.defaultModel ?? (selected && { provider: selected.provider, model: selected.id });
   if (!defaultModel) throw new Error("No default model is configured in host Pi");
   const byKey = new Map(models.map(model => [bindingKey({ provider: model.provider, model: model.id }), model]));
-  return { executable, env, version, defaultModel,
+  return { executable, env, version, defaultWorkingDirectory, defaultModel,
     capacity: Object.fromEntries([...new Set(models.map(m => m.provider))].map(id =>
       [id, Object.hasOwn(policy.capacity, id) ? policy.capacity[id]! : 1])),
     resolve(agents) {

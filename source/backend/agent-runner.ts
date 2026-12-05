@@ -1,8 +1,6 @@
-import { join } from "node:path";
 import { setMaxListeners } from "node:events";
 import { AgentWorkflow } from "./agent-workflow.ts";
-import { createWorkspace } from "./workspace.ts";
-import { resolveWorkspaceInstructions } from "./agent-prompts.ts";
+import { resolveWorkingDirectoryInstructions } from "./agent-prompts.ts";
 import { HostAdapter, type HostConversation, type ScheduledExecution } from "./host-runner.ts";
 import type { LifecycleInput } from "./lifecycle-tools.ts";
 import type { AgentConfiguration } from "./agent-config.ts";
@@ -11,7 +9,7 @@ import type { HostPi } from "./host-models.ts";
 import type { CoordinatorState, RequestRecord } from "./coordinator-state.ts";
 
 export interface RunOptions {
-  db: CoordinatorState; workspaceRoot: string; request: RequestRecord; configuration: AgentConfiguration;
+  db: CoordinatorState; request: RequestRecord; configuration: AgentConfiguration;
   pi: HostPi; models: FrozenModel[]; signal: AbortSignal; execution: ScheduledExecution;
 }
 
@@ -35,15 +33,11 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
     signal.throwIfAborted();
     // @relation(RF-SW-FLOOR-014, scope=line, role=Implementation)
     const config = structuredClone(options.configuration);
-    // @relation(RF-SW-FLOOR-041, scope=range_start, role=Implementation)
-    const workspace = join(options.workspaceRoot, request.id);
-    await createWorkspace(workspace);
-    // @relation(RF-SW-FLOOR-041, scope=range_end)
-    signal.throwIfAborted();
-    for (const definition of config.agents) definition.instructions = resolveWorkspaceInstructions(definition.instructions, workspace);
+    const cwd = options.pi.defaultWorkingDirectory;
+    for (const definition of config.agents) definition.instructions = resolveWorkingDirectoryInstructions(definition.instructions, cwd);
     const workflow = flow = new AgentWorkflow(db, request, config);
     // @relation(RF-SW-FLOOR-041, scope=line, role=Implementation)
-    const host = new HostAdapter(options.pi, workflow, workspace, options.execution, options.models);
+    const host = new HostAdapter(options.pi, workflow, cwd, options.execution, options.models);
     const runBranch = async (id: string): Promise<void> => {
       let conversation: HostConversation | undefined;
       const branchSignal = controller.signal;

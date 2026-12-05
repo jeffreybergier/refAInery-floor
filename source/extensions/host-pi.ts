@@ -54,7 +54,7 @@ export default async function hostPi(pi: PiExtension) {
       running = true;
       if (first && agent.availableTools.includes("spawn_agent")) {
         const hint = "To delegate independent assignments concurrently, call spawn_agent once per assignment in the same tool round. " +
-          "Your session waits after the round and resumes with all child reports. Children share the workspace; avoid conflicting writes. " +
+          "Your session waits after the round and resumes with all child reports. Children start in the same directory; avoid conflicting writes. " +
           "Call update_goal on its own.";
         if (notice) notice.content += `\n\n${hint}`;
         else notice = { customType: "refainery-lifecycle", content: hint, display: true };

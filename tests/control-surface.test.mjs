@@ -125,11 +125,10 @@ test('the native entry point accepts 127.0.0.1 and 0.0.0.0 and defaults to 127.0
 async function entrypointSandbox(t) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-bind-entry-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const sandbox = { config: join(root, 'config'), state: join(root, 'state'), cache: join(root, 'cache'), workspace: join(root, 'workspace') };
+  const sandbox = { config: join(root, 'config'), state: join(root, 'state'), cache: join(root, 'cache') };
   await mkdir(sandbox.config, { recursive: true });
   await mkdir(sandbox.state, { recursive: true, mode: 0o700 });
   await mkdir(sandbox.cache, { recursive: true });
-  await mkdir(sandbox.workspace, { recursive: true });
   return sandbox;
 }
 
@@ -139,7 +138,7 @@ function runEntrypoint(sandbox, env) {
     env: {
       ...process.env,
       REFAINERY_CONFIG_DIR: sandbox.config, REFAINERY_STATE_DIR: sandbox.state,
-      REFAINERY_CACHE_DIR: sandbox.cache, REFAINERY_WORKSPACE_DIR: sandbox.workspace,
+      REFAINERY_CACHE_DIR: sandbox.cache,
       ...env,
     },
     encoding: 'utf8', timeout: 15_000,

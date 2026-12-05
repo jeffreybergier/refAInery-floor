@@ -76,7 +76,8 @@ async function fixture(t, respond, { direct = false, capacity = 1 } = {}) {
   await mkdir(join(profile, 'skills', 'profile-fixture'), { recursive: true });
   await writeFile(join(profile, 'skills', 'profile-fixture', 'SKILL.md'),
     '---\nname: profile-fixture\ndescription: A skill from the user Pi profile.\n---\nProfile-only fixture.\n');
-  await json(join(config, 'host.json'), { schemaVersion: 1, defaultModel: binding, capacity: { [provider]: capacity } });
+  await json(join(config, 'host.json'), { schemaVersion: 1, defaultWorkingDirectory: '$HOME/workspace',
+    defaultModel: binding, capacity: { [provider]: capacity } });
   await json(join(config, 'agents.json'), { schemaVersion: 3, rootAgent: 'parent', rootAgents: ['parent'], agents: ['parent', 'child'] });
   await writeGuidance(config);
   for (const [id, extra] of Object.entries({ parent: {
@@ -97,7 +98,7 @@ async function fixture(t, respond, { direct = false, capacity = 1 } = {}) {
   const env = { HOME: root, PATH: '/usr/bin:/bin', PI_CODING_AGENT_DIR: profile, PI_OFFLINE: '1',
     XDG_RUNTIME_DIR: runtime, XDG_CACHE_HOME: join(root, 'cache'), TMPDIR: temp,
     REFAINERY_PORT: String(port),
-    REFAINERY_CONFIG_DIR: config, REFAINERY_STORAGE_DIR: storage, XDG_STATE_HOME: join(root, 'state'), REFAINERY_WORKSPACE_DIR: workspace,
+    REFAINERY_CONFIG_DIR: config, REFAINERY_STORAGE_DIR: storage, XDG_STATE_HOME: join(root, 'state'),
     REFAINERY_PI_BIN: pi };
   const control = message => controlRequest(message, socket);
   let child, diagnostics = '', sequence = 0, unit, orphanGroup;
@@ -137,8 +138,8 @@ exec "$REFAINERY_WRAPPED_PI" "$@"
 `, { mode: 0o700 });
     return { REFAINERY_PI_BIN: wrapper, REFAINERY_WRAPPED_PI: pi };
   };
-  const trackWorker = async id => {
-    const pid = Number(await readFile(join(workspace, id, '.fixture-crash-worker-pid'), 'utf8'));
+  const trackWorker = async () => {
+    const pid = Number(await readFile(join(workspace, '.fixture-crash-worker-pid'), 'utf8'));
     assert(Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid && pid !== child.pid);
     orphanGroup = pid;
   };
@@ -240,7 +241,7 @@ test('web follow-up resumes one ordinary Pi transcript and guards concurrent sen
   assert.equal(f.calls.length, 3);
 });
 
-// @relation(RF-SWT-FLOOR-025, RF-SWT-FLOOR-026, RF-SWT-FLOOR-028, RF-SWT-FLOOR-062, RF-SWT-FLOOR-063, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-025, RF-SWT-FLOOR-026, RF-SWT-FLOOR-028, RF-SWT-FLOOR-044, RF-SWT-FLOOR-062, RF-SWT-FLOOR-063, RF-SYST-014, scope=line, role=Test)
 test('host process delegates, reacts, saves native sessions, and allows interactive takeover', { timeout: 30_000 }, async t => {
   const f = await fixture(t, (call, n) => {
     assert.equal(call.auth, 'Bearer ' + f.fixtureKey);
@@ -300,6 +301,7 @@ test('host process delegates, reacts, saves native sessions, and allows interact
   assert.match(parent, /Root finished/); assert.match(child, /Exact child report/);
   for (const [index, transcript] of [parent, child].entries()) {
     const [header, ...entries] = transcript.trimEnd().split('\n').map(line => JSON.parse(line));
+    assert.equal(header.cwd, f.workspace);
     const markers = entries.filter(entry => entry.type === 'custom' && entry.customType === 'refainery.session');
     assert.deepEqual(markers.map(marker => marker.data), [
       { v: 1, sessionId: header.id, runId: ended.runId, requestId: accepted.requestId, agentId: `agent-00${index + 1}` },
@@ -356,6 +358,7 @@ test('host process delegates, reacts, saves native sessions, and allows interact
   assert.doesNotMatch(parent + child, new RegExp(f.fixtureKey));
   const head = JSON.parse(parent.split('\n', 1)[0]);
   await assert.rejects(access(join(head.cwd, 'unsafe-batch-marker')), { code: 'ENOENT' });
+  assert.deepEqual(await readdir(f.workspace), [], 'no per-request directories or files were created');
   assert.deepEqual(await readdir(f.storage), ['saved.txt']);
   assert.equal(await readFile(join(f.storage, 'saved.txt'), 'utf8'), 'offline archive fixture');
   const rpc = new PiRpc(pi, ['--no-approve', '--no-extensions', '--no-mcp', '--session-id', head.id], head.cwd, f.env);
@@ -419,7 +422,7 @@ test('mixed spawn rounds wait for all tools and use shared provider seats', { ti
         await until(() => rivalStarted);
       }
       const goal = await f.submit('Run two independent audits');
-      work = join(f.workspace, goal.requestId);
+      work = f.workspace;
       await until(() => access(join(work, 'round-started')).then(() => true, () => false));
       assert.deepEqual(checkpoint(goal.requestId).agents.map(agent => agent.status), ['running', 'staged', 'staged']);
       assert.equal(childStarts.size, 0);
@@ -538,7 +541,7 @@ exec "$REFAINERY_WRAPPED_PI" "$@"
   await f.start({ REFAINERY_PI_BIN: wrapper, REFAINERY_WRAPPED_PI: pi });
   const first = await f.submit('Stop this dedicated fixture worker during its second call.');
   await until(() => f.calls.length === 2);
-  const worker = Number(await readFile(join(f.workspace, first.requestId, '.fixture-worker-pid'), 'utf8'));
+  const worker = Number(await readFile(join(f.workspace, '.fixture-worker-pid'), 'utf8'));
   assert.ok(Number.isSafeInteger(worker) && worker > 1 && worker !== process.pid);
   process.kill(worker, 'SIGKILL');
   const interrupted = await f.settled(first.requestId);
@@ -573,7 +576,7 @@ test('both intake acknowledgments survive immediate coordinator SIGKILL', { time
     await f.start(await f.crashEnv());
     const first = await f.submit('Occupy the only provider seat.');
     await until(() => f.calls.length === 1);
-    await f.trackWorker(first.requestId);
+    await f.trackWorker();
     const prompt = '  Queued goal survives 雪\nexact text  \n', key = `crash-${source}`;
     let accepted;
     if (source === 'web') {
@@ -616,7 +619,7 @@ test('cancellation is committed when abort begins and survives a crash at that b
     REFAINERY_TEST_DATABASE: f.database, REFAINERY_TEST_ABORT_RECORD: record });
   const first = await f.submit('This cancelled request must not replay.');
   await until(() => f.calls.length === 1);
-  await f.trackWorker(first.requestId);
+  await f.trackWorker();
   await assert.rejects(f.post(`/api/requests/${first.requestId}/cancel`, {}));
   await f.expectCrash();
   assert.deepEqual(JSON.parse(await readFile(record, 'utf8')), { requestId: first.requestId, status: 'running', cancel_requested: 1 });
