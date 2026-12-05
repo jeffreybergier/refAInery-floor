@@ -90,7 +90,7 @@ export class SessionLive {
   }
 
   invalidate() { this.sessionsDirty = true; this.schedule(); }
-  queueChanged() { this.queueDirty = true; this.schedule(); }
+  queueChanged() { this.queueDirty = true; this.invalidate(); }
 
   private schedule() {
     // @relation(RF-SW-FLOOR-045, scope=line, role=Implementation)

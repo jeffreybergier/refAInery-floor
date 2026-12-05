@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { ManagedSession } from "../pi-session-marker.ts";
 import type { WorkflowCheckpoint } from "./agent-workflow.ts";
 import type { SessionSummary } from "./pi-session-index.ts";
+import { sessionExcerpt } from "./session-preview.ts";
 
 export type WorkflowLookup = (runId: string) => WorkflowCheckpoint | undefined;
 export type ManagedTranscript = Pick<SessionSummary, "key" | "revision" | "managed">;
@@ -82,7 +83,8 @@ export interface ManagedRunView {
   /** Truncated outcome report, when the agent finished with one. */
   report?: string;
   /** Run summary carried by the orchestrator row: goal text and subagent tallies. */
-  run?: { objective: string; agent: string; spawned: number; done: number; failed: number; blocked: number; active: number };
+  run?: { objective: string; agent: string; spawned: number; done: number; failed: number; blocked: number;
+    interrupted: number; active: number };
 }
 
 /** Grouping hints for session lists: each managed session names its parent row inside the
@@ -122,15 +124,17 @@ export function managedRunViews(sessions: ManagedTranscript[], workflow?: Workfl
       }
       const view: ManagedRunView = { parentKey, isRoot, depth: isRoot ? 0 : Math.max(depth, 1),
         ...(agent && { status: agent.result?.status ?? (run!.status === "interrupted" ? "interrupted" : agent.status),
-          kind: agent.agent, ...(agent.title && !isRoot && { title: agent.title }),
-          ...(agent.result && { report: agent.result.report.slice(0, 200) }) }) };
+          kind: agent.agent, ...(agent.title && !isRoot && { title: sessionExcerpt(agent.title, 160) }),
+          ...(agent.result && { report: sessionExcerpt(agent.result.report, 320) }) }) };
       if (isRoot && run) {
         const rootAgent = agent ?? run.agents.find(candidate => !candidate.parentId);
         const siblings = run.agents.filter(candidate => candidate.id !== rootAgent?.id);
         const count = (outcome: string) => siblings.filter(candidate => candidate.result?.status === outcome).length;
         const done = count("complete"), failed = count("failed"), blocked = count("blocked");
-        view.run = { objective: run.objective.trim().replace(/\s+/g, " ").slice(0, 240), agent: rootAgent?.agent ?? "",
-          spawned: siblings.length, done, failed, blocked, active: siblings.length - done - failed - blocked };
+        const interrupted = siblings.filter(child => !child.result &&
+          (child.status === "interrupted" || run.status === "interrupted")).length;
+        view.run = { objective: sessionExcerpt(run.objective, 240), agent: rootAgent?.agent ?? "",
+          spawned: siblings.length, done, failed, blocked, interrupted, active: siblings.length - done - failed - blocked - interrupted };
       }
       views.set(session.key, view);
     }

@@ -191,6 +191,7 @@ test('NOC serves filtered transcripts, inline media, configuration, and durable 
   const image = { type: 'image', mimeType: 'image/png',
     data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=' };
   await appendFile(files.managed, jsonl(mixed, entry('message', 'media', 'mixed', { message: { role: 'user', content: [image] } })));
+  await appendFile(files.desktop, jsonl(message('assistant', 'desktop-answer', 'ask', '## Summary\n\n**Saved** reply.')));
   let floor = startFloor(t, sandbox, keyFile, hub.port);
   const connected = () => poll('FLOOR readiness', async () => (await hub.status()).enabled);
   await connected();
@@ -256,6 +257,16 @@ test('NOC serves filtered transcripts, inline media, configuration, and durable 
     await page.getByRole('button', { name: 'Sign in' }).click();
     await page.getByRole('heading', { name: 'Pi sessions' }).waitFor();
     await page.waitForFunction(() => !!getComputedStyle(document.body).getPropertyValue('--bs-body-font-family'));
+    const list = page.locator('#sessions');
+    await list.getByRole('link', { name: 'Managed conversation' }).waitFor();
+    assert.equal(await list.getByText('Desktop conversation').count(), 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+    if (process.env.REFAINERY_SCREENSHOTS) await page.screenshot({ path: join(process.env.REFAINERY_SCREENSHOTS, 'noc-mobile.png') });
+    await page.setViewportSize({ width: 1280, height: 820 });
+    await page.getByRole('button', { name: 'All', exact: true }).click();
+    await list.getByText('Latest answer: Summary Saved reply.').waitFor();
+    if (process.env.REFAINERY_SCREENSHOTS) await page.screenshot({ path: join(process.env.REFAINERY_SCREENSHOTS, 'noc-desktop.png') });
+    await page.setViewportSize({ width: 375, height: 820 });
     await page.getByRole('link', { name: 'Goal Desk' }).click();
     await page.getByRole('heading', { name: 'Goal Desk' }).waitFor();
     await page.getByRole('link', { name: 'Pi sessions' }).click();

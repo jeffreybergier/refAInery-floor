@@ -86,9 +86,9 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     return { rows: sessions.map(session => {
       const receipt = receipts.get(session.key), managed = session.managed;
       const job = managed?.requestId ? dispatch.requestStatus(managed.requestId) : undefined;
-      return { session: view(session, receipt, runViews.get(session.key), goalContext(job)), revision: createHash('sha256').update(JSON.stringify([
-        session.revision, receipt, followups.revision(session.key), managed && runRevisions.get(managed.runId),
-        job?.status, job?.cancelRequested,
+      const context = goalContext(job);
+      return { session: view(session, receipt, runViews.get(session.key), context), revision: createHash('sha256').update(JSON.stringify([
+        session.revision, receipt, followups.revision(session.key), managed && runRevisions.get(managed.runId), context,
       ])).digest('hex') };
     }), requests: dispatch.activeRequests().map(item => {
       const { id, prompt, rootAgent, priority } = item.request;

@@ -43,7 +43,9 @@ function formatDuration(ms) {
 
 const jobDuration = job => job && terminalStatus(job.status)
   ? formatDuration(Date.parse(job.updatedAt) - Date.parse(job.receivedAt)) : '';
-const sessionSearchable = (item, query) => `${item.title} ${item.cwd}`.toLowerCase().includes(query);
+const sessionSearchable = (item, query) => [item.title, item.cwd, item.promptPreview, item.answerPreview,
+  item.managed?.run?.objective, item.managed?.title, item.managed?.report].join(' ').toLowerCase().includes(query);
+const runStatus = item => item.job?.status ?? item.managed?.status;
 const isRootSession = item => !!item.managed && (item.managed.isRoot ?? item.managed.agentId === rootAgentId);
 const isChildSession = item => !!item.managed && !isRootSession(item);
 const agentLabel = item => item.managed.agentId === rootAgentId ? 'Orchestrator' : item.managed.agentId;
@@ -52,7 +54,7 @@ const agentLabel = item => item.managed.agentId === rootAgentId ? 'Orchestrator'
 // transcripts as visual children. Children whose orchestrator row is absent stay flat.
 const expandedRuns = new Set();
 
-function runUnits(items, query) {
+function runUnits(items) {
   const flat = item => ({ id: `session:${item.key}`, item, children: [], modified: item.modified });
   const groupID = item => `run:${item.managed.runId}:${item.managed.requestId ?? ''}`;
   const units = [], orphans = [], roots = new Map();
@@ -76,11 +78,7 @@ function runUnits(items, query) {
     if (!unit.children.length) continue;
     unit.children.sort((a, b) => (a.managed.depth ?? 1) - (b.managed.depth ?? 1) ||
       a.managed.agentId.localeCompare(b.managed.agentId) || b.modified - a.modified);
-    unit.done = unit.children.filter(child => isDoneStatus(child.managed.status)).length;
-    unit.failed = unit.children.filter(child => isBadStatus(child.managed.status)).length;
-    unit.modified = Math.max(unit.item.modified, ...unit.children.map(child => child.modified));
-    // A search that matches a child opens its run; otherwise the toggle remembers.
-    unit.open = query ? unit.children.some(child => sessionSearchable(child, query)) : expandedRuns.has(unit.id);
+    unit.modified = unit.children.reduce((latest, child) => Math.max(latest, child.modified), unit.modified);
   }
   return units.sort((a, b) => b.modified - a.modified || a.id.localeCompare(b.id));
 }
@@ -147,11 +145,4 @@ function visibleSessionStream(url, baseline, handlers, fallback) {
 
 function unreadBadge() {
   return element('span', 'Unread', 'badge session-unread');
-}
-
-function statusText(sessions, visible, shown = visible.length) {
-  if (!sessions.length) return 'No saved Pi sessions.';
-  if (!visible.length) return 'No matching sessions.';
-  const unread = visible.filter(item => item.unread).length;
-  return `${shown} of ${sessions.length} sessions${unread ? ` · ${unread} unread` : ''}`;
 }

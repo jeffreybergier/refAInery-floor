@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { managedEntryType, type ManagedSession } from "../pi-session-marker.ts";
 import { delegationReports, object, transcriptPage, workflowReceipts, type Entry, type SessionRecord, type TranscriptFilters } from "./session-transcript.ts";
 import { combineStatistics, sessionStatistics } from "./session-statistics.ts";
+import { sessionExcerpt } from "./session-preview.ts";
 import type { OpenRouterPricing } from "./openrouter-baseline.ts";
 import { rollupRevision, workflowTree, type WorkflowLookup } from "./session-rollup.ts";
 
@@ -15,6 +16,9 @@ export interface SessionSummary {
   cwd: string;
   title: string;
   modified: number;
+  hasCustomTitle?: true;
+  promptPreview?: string;
+  answerPreview?: string;
   /** Opaque transcript identity. It changes whenever Pi persists anything to the file. */
   revision: string;
   managed: ManagedSession | null;
@@ -51,29 +55,63 @@ function headerEntry(value: Entry | null | undefined): (Entry & { id: string; cw
   }
 }
 
+const messageText = (message: Entry) => typeof message.content === "string" ? message.content : Array.isArray(message.content)
+  ? message.content.flatMap(block => block?.type === "text" && typeof block.text === "string" ? [block.text] : []).join(" ") : "";
+
+const isAnswer = (message: Entry | null | undefined): message is Entry => message?.role === "assistant" && !message.errorMessage &&
+  (message.stopReason == null || message.stopReason === "stop") &&
+  !(Array.isArray(message.content) && message.content.some(block => block?.type === "toolCall"));
+
 function describe(header: NonNullable<ReturnType<typeof headerEntry>>, lines: Iterable<{ line: number; entry: Entry | null }>,
   key: string, modified: number, revision: string) {
-  let name = "", preview = "", managed: ManagedSession | null = null, firstPrompt: number | undefined;
+  let name = "", preview = "", promptPreview = "", managed: ManagedSession | null = null, firstPrompt: number | undefined;
+  let latest: Entry | undefined, linearAnswer = "";
+  const byId = new Map<string, Entry>();
   for (const { line, entry } of lines) {
+    if (!entry) continue;
+    latest = entry;
+    const message = entry.type === "message" ? object(entry.message) : undefined;
+    if (!managed && typeof entry.id === "string") byId.set(entry.id, entry);
+    if (!managed && !byId.size && isAnswer(message)) linearAnswer = sessionExcerpt(messageText(message), 320) || linearAnswer;
     if (entry?.type === "session_info") name = typeof entry.name === "string" ? entry.name.trim() : "";
-    if (!preview && entry?.type === "message") {
-      const message = object(entry.message);
-      if (message?.role === "user") {
-        firstPrompt ??= line;
-        const text = typeof message.content === "string" ? message.content : Array.isArray(message.content)
-          ? message.content.flatMap(block => block?.type === "text" && typeof block.text === "string" ? [block.text] : []).join(" ") : "";
-        preview = text.trim().replace(/\s+/g, " ").slice(0, 180);
+    if (message?.role === "user") {
+      const text = messageText(message);
+      if (firstPrompt === undefined) {
+        firstPrompt = line;
+        promptPreview = sessionExcerpt(text, 240);
       }
+      if (!preview) preview = text.trim().replace(/\s+/g, " ").slice(0, 180);
     }
     if (!managed && entry?.type === "custom" && entry.customType === managedEntryType) {
       const data = object(entry.data);
       if (data?.v === 1 && data.sessionId === header.id && typeof data.runId === "string" && typeof data.agentId === "string") {
         managed = { v: 1, sessionId: header.id, runId: data.runId, agentId: data.agentId,
           ...(typeof data.requestId === "string" ? { requestId: data.requestId } : {}) };
+        byId.clear();
       }
     }
   }
   const summary: SessionSummary = { key, sessionId: header.id, cwd: header.cwd, title: name || preview || "Untitled session", modified, revision, managed };
+  if (!managed) {
+    if (name) summary.hasCustomTitle = true;
+    if (promptPreview) summary.promptPreview = promptPreview;
+    let answer = byId.size ? "" : linearAnswer;
+    if (byId.size) {
+      // Match detail's default (latest saved branch), not the last answer in file order.
+      const visited = new Set<string>();
+      let id = typeof latest?.id === "string" ? latest.id : null;
+      while (id !== null && !visited.has(id)) {
+        visited.add(id);
+        const record = byId.get(id);
+        if (!record) break;
+        const message = record.type === "message" ? object(record.message) : undefined;
+        if (isAnswer(message)) answer = sessionExcerpt(messageText(message), 320);
+        if (answer) break;
+        id = typeof record.parentId === "string" ? record.parentId : null;
+      }
+    }
+    if (answer) summary.answerPreview = answer;
+  }
   return { summary, name, goal: managed ? firstPrompt : undefined };
 }
 
@@ -129,7 +167,7 @@ export class PiSessionIndex {
     let file = ":memory:";
     if (cache) {
       await mkdir(cache, { recursive: true, mode: 0o700 });
-      file = join(cache, "pi-sessions-v2.sqlite");
+      file = join(cache, "pi-sessions-v3.sqlite");
       await (await open(file, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600)).close();
     }
     const db = new DatabaseSync(file);
@@ -394,9 +432,12 @@ export class PiSessionIndex {
       }
     }
     // @relation(RF-SW-FLOOR-029, scope=range_end)
-    // The list can use a prompt as a title. Tier 1 must not expose an unselected prompt this way.
+    // List excerpts belong to the default branch. Do not include them on a
+    // pinned branch or when the selected tier excludes ordinary messages.
+    const { promptPreview, answerPreview, ...withoutPreviews } = summary;
     // @relation(RF-SW-FLOOR-042, scope=line, role=Implementation)
-    return { summary: filters.tier === 1 ? { ...summary, title: name || "Untitled session" } : summary,
+    return { summary: filters.tier === 1 ? { ...withoutPreviews, title: name || "Untitled session" }
+      : tip === null ? summary : withoutPreviews,
       statisticsRevision: this.statisticsRevision(fingerprint, tree),
       ...(delegations.length ? { delegations } : {}),
       unreadable: filters.errors || filters.tier >= 3 ? unreadable : 0,

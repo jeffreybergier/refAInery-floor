@@ -25,6 +25,7 @@ const assets = new Map([
   ["/assets/submit-goal.js", ["./public/submit-goal.js", "text/javascript; charset=utf-8"]],
   ["/assets/config-view.js", ["./public/config-view.js", "text/javascript; charset=utf-8"]],
   ["/assets/session-ui.js", ["./public/session-ui.js", "text/javascript; charset=utf-8"]],
+  ["/assets/session-list.js", ["./public/session-list.js", "text/javascript; charset=utf-8"]],
   ["/assets/sessions.js", ["./public/sessions.js", "text/javascript; charset=utf-8"]],
   ["/assets/session-detail.js", ["./public/session-detail.js", "text/javascript; charset=utf-8"]],
   ["/assets/sessions.css", ["./public/sessions.css", "text/css; charset=utf-8"]],
@@ -86,8 +87,7 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
         const view = { ...withRunView(withReadState(session, receipts.get(session.key)), runViews.get(session.key)),
           ...(session.managed && { job: goal(session.managed.requestId) }) };
         return { key: session.key, view, revision: JSON.stringify([session.revision, view.readAt, view.unread,
-          view.managed && { parentKey: view.managed.parentKey ?? null, isRoot: view.managed.isRoot ?? null },
-          view.job && [view.job.status, view.job.updatedAt]]),
+          view.managed, view.job]),
           requestId: session.managed?.requestId, transcript: session.managed ? session : undefined };
       });
     },

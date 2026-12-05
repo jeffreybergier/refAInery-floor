@@ -34,7 +34,9 @@ try {
     activeRequests: () => active,
     workflow: id => workflow?.runId === id ? workflow : undefined,
     cancel: async id => { assert.equal(id, queued.request.id); active = []; },
-    requestStatus: () => ({ request: { id: 'request-fixture', prompt: 'Fixture goal' }, status: 'running' }),
+    requestStatus: id => id === 'request-rollup-fixture' && workflow?.status === 'completed'
+      ? { request: { rootAgent: 'root', receivedAt: '2026-11-29T07:04:00Z' }, updatedAt: '2026-11-29T16:00:00Z', status: 'completed' }
+      : { request: { id: 'request-fixture', prompt: 'Fixture goal' }, status: 'running' },
     catalog: () => ({ rootAgent: 'root', agents: [{ id: 'root', name: 'Root' }, { id: 'alternate', name: 'Alternate' }] }),
     async submit(prompt, rootAgent, options) {
       submissions.push({ prompt, rootAgent, ...options });
@@ -56,6 +58,9 @@ try {
   page.on('request', request => { if (request.url().startsWith('https://example.org')) external.push(request.url()); });
   await page.goto(origin);
   await page.getByRole('heading', { name: 'Pi sessions', exact: true }).waitFor();
+  await page.locator('#sessions').getByText('Managed conversation').waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Managed runs' }).getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('#sessions').getByText('Desktop conversation').count(), 0);
   assert.equal(await page.locator('#session-entries').count(), 0);
   const goals = page.getByRole('region', { name: 'Active Goals' });
   await goals.getByText('Queued fixture goal').waitFor();
@@ -92,6 +97,7 @@ try {
   const list = page.locator('#sessions');
   const row = name => list.locator('.session-row').filter({ has: page.getByRole('link', { name }) });
   const listStatus = page.locator('#list-status');
+  await page.getByRole('button', { name: 'All', exact: true }).click();
   await list.getByText('Desktop conversation').waitFor();
   // Every session starts unread except the one opened right after submission.
   assert.equal(await row(/Desktop conversation/).locator('.session-unread').count(), 1);
@@ -100,17 +106,15 @@ try {
   await page.getByRole('checkbox', { name: 'Unread only' }).check();
   assert.equal(await list.getByRole('link').count(), 2);
   await page.getByRole('checkbox', { name: 'Unread only' }).uncheck();
-  await page.getByRole('checkbox', { name: 'Managed only' }).check();
+  await page.getByRole('button', { name: 'Managed runs' }).click();
   assert.equal(await list.getByText('Desktop conversation').count(), 0);
   assert.equal(await row(/Managed conversation/).locator('time[datetime]').count(), 1);
   const detail = await row(/Managed conversation/).getByRole('link').getAttribute('href');
-  const trackedRequests = [];
-  const trackNavigation = request => trackedRequests.push(`${request.method()} ${new URL(request.url()).pathname}`);
-  page.on('request', trackNavigation);
+  const markOnOpen = page.waitForRequest(request => request.method() === 'POST' &&
+    new URL(request.url()).pathname === `/api/pi-sessions/${detail.split('/').pop()}/read`);
   await row(/Managed conversation/).getByRole('link').click();
   await page.waitForFunction(pathname => location.pathname === pathname, detail);
-  page.off('request', trackNavigation);
-  assert.ok(trackedRequests.includes(`POST /api/pi-sessions/${detail.split('/').pop()}/read`));
+  await markOnOpen;
   assert.equal(new URL(page.url()).pathname, detail);
   await page.getByText('Latest reply', { exact: true }).waitFor();
   const detailRequests = [];
@@ -294,7 +298,7 @@ try {
   await page.locator('#session-header .session-unread').waitFor({ state: 'detached' });
   await page.goBack();
   await page.getByRole('heading', { name: 'Pi sessions', exact: true }).waitFor();
-  await page.getByRole('checkbox', { name: 'Managed only' }).uncheck();
+  await page.getByRole('button', { name: 'All', exact: true }).click();
   // Opening the managed session marked it read; the desktop one is still new.
   await row(/Live rename/).locator('.session-unread').waitFor({ state: 'detached' });
   await row(/Desktop conversation/).locator('.session-unread').waitFor();
@@ -422,6 +426,47 @@ try {
   page.on('request', request => {
     if (new URL(request.url()).pathname === `/api/pi-sessions/${childKey}`) childrenFetched.push(request.url());
   });
+  rollup.workflow.agents[0].result = { status: 'complete', report: '## **Indexed** the saved sessions.' };
+  await page.goto(origin);
+  const scopeButton = name => page.getByRole('button', { name, exact: true });
+  const goal = row(/Investigate the session index/);
+  await scopeButton('Managed runs').click();
+  await goal.getByText('Outcome: Indexed the saved sessions.').waitFor();
+  await goal.getByText('0/3 subagents completed · 3 active').waitFor();
+  assert.equal(await list.getByRole('link', { name: 'Inspect the index' }).count(), 0);
+  const find = page.getByRole('searchbox');
+  await find.fill('Inspect the index');
+  await list.getByRole('link', { name: 'Inspect the index' }).waitFor();
+  assert.equal(await goal.count(), 1);
+  await goal.getByText('0/3 subagents completed · 3 active').waitFor();
+  await find.fill('');
+  await goal.getByRole('button', { name: 'Show transcripts' }).click();
+  await find.fill('indexed the saved');
+  await goal.waitFor();
+  await find.fill('');
+  await list.getByRole('link', { name: 'Check a fixture' }).waitFor();
+  await goal.getByRole('button', { name: 'Hide transcripts' }).click();
+  rollup.workflow.status = 'completed';
+  rollup.workflow.agents.slice(1).forEach(agent => { agent.result = { status: 'complete', report: 'Done.' }; });
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await goal.getByText('3/3 subagents completed').waitFor();
+  await goal.getByText('8h 56m from submission').waitFor();
+  await goal.getByText('Completed', { exact: true }).waitFor();
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await goal.scrollIntoViewIfNeeded();
+  if (process.env.REFAINERY_SCREENSHOTS) await page.screenshot({ path: join(process.env.REFAINERY_SCREENSHOTS, 'floor-desktop.png') });
+  await page.setViewportSize({ width: 375, height: 820 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+  if (process.env.REFAINERY_SCREENSHOTS) await page.screenshot({ path: join(process.env.REFAINERY_SCREENSHOTS, 'floor-mobile.png') });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await scopeButton('Pi sessions').click();
+  await list.getByText('Latest answer: Saved while away').waitFor();
+  await page.reload();
+  assert.equal(await scopeButton('Pi sessions').getAttribute('aria-pressed'), 'true');
+  await list.getByText('Latest answer: Saved while away').waitFor();
+  assert.equal(await goal.count(), 0);
+  rollup.workflow.status = 'running';
+  rollup.workflow.agents.forEach(agent => { delete agent.result; });
   await page.goto(`${origin}/sessions/${rootKey}`);
   const scope = page.getByLabel('Statistics Scope');
   const total = value => stats.locator('#statistics-headline').getByText(String(value), { exact: true });

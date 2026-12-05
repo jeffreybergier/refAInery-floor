@@ -138,10 +138,11 @@ test('one SSE feed sends index changes, scoped invalidations, and committed queu
   assert.equal(rename.event, 'sessions');
   assert.deepEqual(rename.data.upserts.map(row => [row.key, row.title]), [[managed.key, 'Renamed live']]);
 
-  await appendFile(f.desktop, jsonl(message('assistant', 'live', 'ask', 'Unsent over SSE')));
+  await appendFile(f.desktop, jsonl(message('assistant', 'live', 'ask', 'Preview over SSE ' + 'x'.repeat(420) + ' Unsent tail')));
   const appended = await index.next();
   assert.deepEqual(appended.data.upserts.map(row => row.key), [desktop.key]);
-  assert.doesNotMatch(JSON.stringify(appended), /Unsent over SSE/);
+  assert.match(appended.data.upserts[0].answerPreview, /^Preview over SSE x+…$/);
+  assert.doesNotMatch(JSON.stringify(appended), /Unsent tail/);
   assert.deepEqual(await details.next(), { event: 'session', data: { available: true } });
 
   const directory = join(f.sessions, '--new-project--');
@@ -155,6 +156,9 @@ test('one SSE feed sends index changes, scoped invalidations, and committed queu
   await jobDetail.next();
   assert.equal((await read(`${f.url}/${key}`)).job.status, 'queued');
   db.claim(request.id);
+  const changed = await index.next();
+  assert.equal(changed.event, 'sessions');
+  assert.equal(changed.data.upserts[0].job.status, 'starting');
   assert.equal((await index.next()).data[0].status, 'starting');
   assert.deepEqual(await jobDetail.next(), { event: 'session', data: { available: true } });
   assert.equal((await read(`${f.url}/${key}`)).job.status, 'starting');

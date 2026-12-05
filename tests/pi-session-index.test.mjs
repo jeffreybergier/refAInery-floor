@@ -56,10 +56,28 @@ test('indexes native sessions, pins branch snapshots, and projects unknown recor
   assert.equal((await index.detail(managed.key, null, 0, activity)).unreadable, 1);
   assert.deepEqual((await index.detail(managed.key, latest.tip, 0, activity)).entries, latest.entries);
   await index.close();
-  assert.equal((await stat(join(f.cache, 'pi-sessions-v2.sqlite'))).mode & 0o777, 0o600);
+  assert.equal((await stat(join(f.cache, 'pi-sessions-v3.sqlite'))).mode & 0o777, 0o600);
   assert.match(byId(sessions, 'managed').revision, /:/);
-  await rm(join(f.cache, 'pi-sessions-v2.sqlite'));
+  await rm(join(f.cache, 'pi-sessions-v3.sqlite'));
   assert.equal(byId(await index.list(), 'managed').title, 'Renamed session');
+});
+
+test('indexes bounded Pi previews from the current branch without including incomplete replies', async t => {
+  const f = await fixture(t), index = new PiSessionIndex(f.sessions, f.cache);
+  t.after(() => index.close());
+  const partial = message('assistant', 'partial', 'return', 'Do not preview this partial answer');
+  partial.message.stopReason = 'length';
+  await appendFile(f.desktop, jsonl(
+    message('assistant', 'saved', 'ask', '## Result\n\n**Fixed** [the issue](https://example.org). ' + 'x'.repeat(400)),
+    message('assistant', 'alternate', 'ask', 'Wrong branch'),
+    entry('session_info', 'return', 'saved', { name: 'My named session' }), partial,
+  ) + jsonl(message('assistant', 'pending', 'partial', 'Missing newline')).trimEnd());
+  const desktop = byId(await index.list(), 'desktop');
+  assert.equal(desktop.hasCustomTitle, true);
+  assert.equal(desktop.promptPreview, 'Desktop conversation');
+  assert.match(desktop.answerPreview, /^Result Fixed the issue\. x+…$/);
+  assert.equal(desktop.answerPreview.length, 320);
+  assert.deepEqual(byId(await index.list(), 'desktop'), desktop);
 });
 
 // @relation(RF-SWT-FLOOR-058, scope=line, role=Test)
