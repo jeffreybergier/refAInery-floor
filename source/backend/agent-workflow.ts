@@ -3,11 +3,16 @@ import { identity, localIdentity, requireText } from "./storage.ts";
 import type { CoordinatorState, RequestRecord } from "./coordinator-state.ts";
 import type { AgentConfiguration } from "./agent-config.ts";
 
+export const coordinatorShutdown = Symbol("coordinator shutdown");
+
 type Outcome = "complete" | "failed" | "blocked";
 interface AgentInstance {
   id: string; agent: string; parentId: string | null; title: string; assignment: string;
   status: "staged" | "ready" | "running" | "waiting" | "completed" | "interrupted";
   waitingFor?: string[];
+  sessionFile?: string;
+  inferenceStarted?: true;
+  handoff?: string;
   sessionId: string | null; result: { status: Outcome; report: string } | null;
 }
 interface Receipt { action: "spawn_agent" | "update_goal"; argsHash: string; result: unknown }
@@ -18,6 +23,7 @@ export interface WorkflowCheckpoint {
   status: "running" | "completed" | "failed" | "blocked" | "interrupted";
   agents: AgentInstance[]; pending: Record<string, Pending>;
   receipts: Record<string, Receipt>;
+  recovery?: { version: 1; cwd: string; configuration: AgentConfiguration };
 }
 export interface PersistedMessage {
   role?: string; toolName?: string; toolCallId?: string; isError?: boolean; details?: unknown; stopReason?: string;
@@ -30,28 +36,57 @@ export class AgentWorkflow {
   readonly configuration: AgentConfiguration;
   private db: CoordinatorState;
 
-  constructor(db: CoordinatorState, request: RequestRecord, configuration: AgentConfiguration) {
+  constructor(db: CoordinatorState, request: RequestRecord, configuration: AgentConfiguration, cwd?: string,
+    checkpoint?: WorkflowCheckpoint) {
     this.db = db; this.configuration = configuration;
+    if (checkpoint) {
+      this.state = checkpoint;
+      return;
+    }
     this.state = { runId: identity("run"), requestId: request.id, objective: request.prompt,
       status: "running", pending: {}, receipts: {},
+      ...(cwd === undefined ? {} : { recovery: { version: 1, cwd, configuration } }),
       agents: [{ id: "agent-001", agent: request.rootAgent, parentId: null, title: "Request",
         assignment: request.prompt, status: "ready", sessionId: null, result: null }] };
     db.checkpoint(this.state, true);
   }
 
   get requiresRecovery() { return this.db.degraded; }
+  get workerLock() { return this.db.workerLock; }
   private save() { this.db.checkpoint(this.state, false); }
   instance(id: string) {
     const agent = this.state.agents.find(agent => agent.id === id);
     if (!agent) throw new Error("Unknown agent instance");
     return agent;
   }
-  startSession(id: string, sessionId: string) {
+  startSession(id: string, sessionId: string, sessionFile?: string) {
     const agent = this.instance(id);
     if (this.state.status !== "running" || agent.status !== "ready" || agent.sessionId ||
         this.state.agents.some(candidate => candidate.sessionId === sessionId)) throw new Error("Agent cannot start a conversation");
     agent.sessionId = sessionId;
+    agent.sessionFile = sessionFile;
     agent.status = "running";
+    this.save();
+  }
+
+  rebindUnstartedSession(id: string, sessionFile: string) {
+    const agent = this.instance(id);
+    if (agent.status !== "running" || agent.inferenceStarted || this.state.pending[id]) throw new Error("Cannot replace a started session");
+    agent.sessionFile = sessionFile;
+    this.save();
+  }
+
+  recordInference(id: string) {
+    const agent = this.instance(id);
+    if (agent.inferenceStarted) return;
+    agent.inferenceStarted = true;
+    this.save();
+  }
+
+  recordHandoff(id: string, assistantEntryId: string) {
+    const agent = this.instance(id);
+    if (this.state.pending[id]?.kind !== "assign" || agent.handoff) throw new Error("Unexpected Pi handoff checkpoint");
+    agent.handoff = assistantEntryId;
     this.save();
   }
 
@@ -73,6 +108,8 @@ export class AgentWorkflow {
     }
     // @relation(RF-SW-FLOOR-034, scope=range_end)
     delete this.state.pending[id];
+    delete agent.handoff;
+    delete agent.waitingFor;
     if (pending.kind === "assign") {
       // @relation(RF-SW-FLOOR-013, scope=line, role=Implementation)
       agent.status = "waiting";
@@ -97,7 +134,7 @@ export class AgentWorkflow {
     }
     const results = parent.waitingFor.map(childId => this.childResult(childId));
     parent.status = "running";
-    delete parent.waitingFor;
+    // Keep delivery reconstructible until the parent settles its next action.
     this.save();
     return results;
   }

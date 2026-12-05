@@ -13,7 +13,7 @@ import { configRoot, stateRoot, controlDirectory } from "../environment.ts";
 import { discoverHostPi, type HostPi } from "./host-models.ts";
 import { listProfileSkills, skillFlags } from "./pi-skills.ts";
 import { SessionReadState } from "./session-read-state.ts";
-import type { WorkflowCheckpoint } from "./agent-workflow.ts";
+import { coordinatorShutdown, type WorkflowCheckpoint } from "./agent-workflow.ts";
 
 export const controlSocket = join(controlDirectory, "control.sock");
 export interface Acceptance { requestId: string; runId: string | null; status?: QueueStatus }
@@ -61,7 +61,14 @@ export class RequestDispatcher implements WebDispatch {
   activeRequests() { return this.runtime?.db.active() ?? []; }
   onQueueChange(listener: () => void) { return this.runtime?.db.onChange(listener); }
   requestStatus(id: string) { return typeof id === "string" ? this.runtime?.db.get(id) : undefined; }
-  workflow(runId: string) { return this.runtime?.db.workflow(runId); }
+  workflow(runId: string) {
+    const checkpoint = this.runtime?.db.workflow(runId);
+    if (!checkpoint) return;
+    // Execution-only state is not part of the reader projection.
+    delete checkpoint.recovery;
+    for (const agent of checkpoint.agents ?? []) delete agent.sessionFile;
+    return checkpoint;
+  }
   // @relation(RF-SW-FLOOR-036, scope=line, role=Implementation)
   halted() { return this.failed; }
   followupPi() { return this.enabled() ? this.runtime?.pi : undefined; }
@@ -84,15 +91,16 @@ export class RequestDispatcher implements WebDispatch {
     // @relation(RF-SW-FLOOR-036, scope=line, role=Implementation)
     const db = await CoordinatorState.open(stateRoot, () => this.halt());
     try {
+      await db.waitForWorkers();
       // @relation(RF-SW-FLOOR-031, RF-SW-FLOOR-032, scope=line, role=Implementation)
-      db.recoverInterrupted();
+      db.recoverOnStartup();
       const scheduler = new ProviderScheduler(pi.capacity);
       this.runtime = { pi, db, scheduler, agents: { ...agents, agents: definitions }, models };
     } catch (error) { db.close(); throw error; }
   }
   resumeQueue() {
     // @relation(RF-SW-FLOOR-032, scope=range_start, role=Implementation)
-    for (const item of this.activeRequests().filter(i => i.status === "queued").sort((a, b) =>
+    for (const item of this.activeRequests().filter(i => i.status === "queued" || i.status === "running").sort((a, b) =>
       priorityRank(a.request.priority!) - priorityRank(b.request.priority!) || a.request.receivedAt.localeCompare(b.request.receivedAt))) {
       this.launch(item);
     }
@@ -158,26 +166,34 @@ export class RequestDispatcher implements WebDispatch {
       this.active.delete(item.request.id);
     });
   }
-  private async execute({ request }: QueueItem, signal: AbortSignal) {
+  private async execute({ request, runId }: QueueItem, signal: AbortSignal) {
     const { pi, db, scheduler, agents, models } = this.runtime!;
     let slot: ReturnType<ProviderScheduler["session"]> | undefined;
     try {
-      const definition = agents.agents.find(a => a.id === request.rootAgent);
-      if (!definition) throw new Error("Queued root agent no longer exists");
+      const checkpoint = runId ? db.workflow(runId) : undefined;
+      if (runId && (!checkpoint?.recovery || checkpoint.status !== "running" || checkpoint.requestId !== request.id)) {
+        throw new Error("Invalid saved workflow");
+      }
+      const runModels = checkpoint?.recovery ? pi.resolve(checkpoint.recovery.configuration.agents).models : models;
+      const definition = (checkpoint?.recovery?.configuration ?? agents).agents.find(a => a.id === request.rootAgent);
+      if (!definition) throw new Error("Root agent does not exist");
       const binding = modelBinding(definition.model, pi.defaultModel);
       slot = scheduler.session({ requestId: request.id, agentId: "agent-001", provider: binding.provider,
         model: binding.model, priority: request.priority! });
-      // Queued jobs do not construct Pi sessions until admitted.
-      await slot.acquire(signal);
+      // Reserve the root seat in queue order, unless recovery needs to finish
+      // a durable action or wait for children before the root can prompt.
+      if (checkpoint?.agents[0]?.status !== "waiting" && !checkpoint?.pending["agent-001"]) await slot.acquire(signal);
+      signal.throwIfAborted();
       // @relation(RF-SW-FLOOR-036, RF-SW-FLOOR-032, scope=line, role=Implementation)
-      if (!this.enabled() || signal.aborted || !db.claim(request.id)) return;
-      const options: RunOptions = { db, request, pi, models, signal,
+      if (!this.enabled() || (!checkpoint && !db.claim(request.id))) return;
+      const options: RunOptions = { db, request, pi, models: runModels, signal, checkpoint,
         configuration: agents, execution: { scheduler, priority: request.priority, initialSlot: slot } };
       await runAgentTree(options);
     } catch {
       // Never expose arbitrary provider/tool errors (they can echo secrets).
-      if (!db.degraded && (!signal.aborted || db.get(request.id)?.status === "starting")) {
-        db.failToStart(request.id, signal.aborted);
+      if (!db.degraded && (signal.reason !== coordinatorShutdown || db.get(request.id)?.cancelRequested)) {
+        if (runId && db.get(request.id)?.status === "running") db.interruptRecovery(request.id, runId);
+        else if (!runId && (!signal.aborted || db.get(request.id)?.status === "starting")) db.failToStart(request.id, signal.aborted);
       }
     // @relation(RF-SW-FLOOR-037, scope=line, role=Implementation)
     } finally { slot?.close(); }
@@ -210,8 +226,8 @@ export class RequestDispatcher implements WebDispatch {
     if (this.shutdown) return this.shutdown;
     this.stopping = true;
     this.shutdown = (async () => {
+      for (const task of this.active.values()) task.controller.abort(coordinatorShutdown);
       this.runtime?.scheduler.stop();
-      for (const task of this.active.values()) task.controller.abort();
       await Promise.allSettled([...this.active.values()].map(t => t.done));
       await this.reads?.close();
       this.reads = undefined;

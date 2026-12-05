@@ -27,7 +27,7 @@ async function until(fn, timeout = 12_000) {
   throw new Error('Timed out waiting for host fixture');
 }
 
-async function fixture(t, respond, { direct = false, capacity = 1 } = {}) {
+async function fixture(t, respond, { direct = false, capacity = 1, recordPid = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-host-test-'));
   let clean = async () => {};
   t.after(async () => { try { await clean(); } finally { await rm(root, { recursive: true, force: true }); } });
@@ -163,6 +163,7 @@ exec "$REFAINERY_WRAPPED_PI" "$@"
         ...Object.entries(settings).map(([k, v]) => `${k}=${v}`), process.execPath, 'source/main.ts'], { stdio });
     } else child = spawn(process.execPath, ['source/main.ts'], { cwd, env: settings, stdio });
     child.stderr.on('data', data => { diagnostics += data; }); child.stdout.resume();
+    if (recordPid) await writeFile(join(workspace, '.fixture-coordinator-pid'), String(child.pid));
     await until(async () => {
       if (child.exitCode !== null) throw new Error(diagnostics);
       if (hub) return (await hub.status()).enabled;
@@ -578,25 +579,107 @@ test('host cancellation frees capacity and restart does not replay interrupted w
 });
 
 // @relation(RF-SWT-FLOOR-004, scope=line, role=Test)
-test('native startup takes queued work without replaying an interrupted request', { timeout: 30_000 }, async t => {
+test('native restart continues the same session without replaying a tool, and admits queued work', { timeout: 30_000 }, async t => {
   let release;
   const held = new Promise(resolve => { release = resolve; });
   const f = await fixture(t, async (call, n) => {
-    if (n === 1) await held;
-    if (n === 2) assert.match(JSON.stringify(call.body.messages), /queued before shutdown/);
+    if (n === 1) return { name: 'bash', args: { command: 'printf "%s\\n" "$REFAINERY_FLOOR" >> restarted.txt' } };
+    if (n === 2) await held;
+    if (n === 3) assert.match(JSON.stringify(call.body.messages), /FLOOR restarted/);
+    if (n === 4) assert.match(JSON.stringify(call.body.messages), /queued before shutdown/);
     return complete(`response-${n}`);
   });
   t.after(release);
   await f.start();
   const { requestId: running } = await f.submit('Already running before shutdown.');
-  await until(() => f.calls.length === 1);
+  await until(() => f.calls.length === 2);
+  const { runId } = await f.item(running);
+  const before = (await fetch(`${f.url}/api/pi-sessions`).then(r => r.json())).sessions[0];
   const { requestId: queued } = await f.submit('Still queued before shutdown.', 'background');
   assert.equal((await f.item(queued)).status, 'queued');
   await f.stop(); await f.start();
-  assert.equal((await f.item(running)).status, 'interrupted');
+  const resumed = await f.settled(running);
+  assert.equal(resumed.status, 'completed');
+  assert.equal(resumed.runId, runId);
   assert.equal((await f.settled(queued)).status, 'completed');
-  assert.equal(f.calls.length, 2);
+  const sessions = (await fetch(`${f.url}/api/pi-sessions`).then(r => r.json())).sessions;
+  assert.deepEqual(sessions.filter(s => s.managed?.requestId === running).map(s => s.key), [before.key]);
+  assert.equal(await readFile(join(f.workspace, 'restarted.txt'), 'utf8'), '1\n');
+  assert.equal(f.calls.length, 4);
   assert.deepEqual(f.fixtureErrors, []);
+});
+
+// @relation(RF-SWT-FLOOR-004, scope=line, role=Test)
+test('a managed tool can trigger fixture shutdown and continue on the next boot', { timeout: 30_000 }, async t => {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  t.after(() => release());
+  const f = await fixture(t, async (call, n) => {
+    if (n === 1) return { name: 'bash', args: { command:
+      'echo attempting-once >> restart-attempts; kill -TERM "$(<.fixture-coordinator-pid)"; sleep 5' } };
+    if (!JSON.stringify(call.body.messages).includes('FLOOR restarted')) await held;
+    return complete('continued after self-restart');
+  }, { direct: true, recordPid: true });
+  await f.start();
+  const { requestId } = await f.submit('Restart this disposable fixture and continue.');
+  await until(async () => (await readFile(join(f.workspace, 'restart-attempts'), 'utf8').catch(() => '')) === 'attempting-once\n');
+  await until(() => fetch(`${f.url}/api/status`).then(() => false, () => true));
+  await f.stop();
+  await f.start();
+  assert.equal((await f.settled(requestId)).status, 'completed');
+  assert.equal(await readFile(join(f.workspace, 'restart-attempts'), 'utf8'), 'attempting-once\n');
+  assert.equal(f.calls.filter(call => JSON.stringify(call.body.messages).includes('FLOOR restarted')).length, 1);
+  assert.deepEqual(f.fixtureErrors, []);
+});
+
+// @relation(RF-SWT-FLOOR-004, scope=line, role=Test)
+test('restart resumes a waiting parent and unfinished child without rerunning completed siblings', { timeout: 30_000 }, async t => {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const f = await fixture(t, async (call, n) => {
+    if (n === 1) return [
+      { name: 'spawn_agent', args: { kind: 'child', title: 'Done', goal: 'Finish child A.' } },
+      { name: 'spawn_agent', args: { kind: 'child', title: 'Hold', goal: 'Hold child B.' } },
+    ];
+    const messages = JSON.stringify(call.body.messages);
+    if (n === 2) { assert.match(messages, /Finish child A/); return complete('saved child A report'); }
+    if (n === 3) { assert.match(messages, /Hold child B/); await held; }
+    if (n === 4) { assert.match(messages, /Hold child B.*FLOOR restarted/); return complete('saved child B report'); }
+    assert.match(messages, /React to the child report/);
+    assert.match(messages, /saved child A report.*saved child B report/);
+    return complete('both child reports delivered');
+  });
+  t.after(release);
+  await f.start();
+  const { requestId } = await f.submit('Finish both delegated assignments.');
+  await until(() => f.calls.length === 3);
+  const { runId } = await f.item(requestId);
+  await f.stop(); await f.start();
+  const result = await f.settled(requestId);
+  assert.equal(result.status, 'completed');
+  assert.equal(result.runId, runId);
+  const sessions = (await fetch(`${f.url}/api/pi-sessions`).then(r => r.json())).sessions;
+  assert.equal(sessions.filter(s => s.managed?.requestId === requestId).length, 3);
+  assert.equal(f.calls.length, 5);
+  assert.deepEqual(f.fixtureErrors, []);
+});
+
+test('a missing transcript interrupts recovery instead of replaying the assignment', { timeout: 30_000 }, async t => {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const f = await fixture(t, async (_call, n) => { if (n === 1) await held; return complete('fixture outcome'); });
+  t.after(release);
+  await f.start();
+  const { requestId } = await f.submit('Do not repeat this goal if its transcript is missing.');
+  await until(() => f.calls.length === 1);
+  await f.stop();
+  const native = join(f.profile, 'sessions');
+  const files = (await readdir(native, { recursive: true })).filter(path => path.endsWith('.jsonl'));
+  assert.equal(files.length, 1);
+  await rm(join(native, files[0]));
+  await f.start();
+  assert.equal((await f.settled(requestId)).status, 'interrupted');
+  assert.equal(f.calls.length, 1);
 });
 
 // @relation(RF-SWT-FLOOR-005, RF-SYST-004, scope=line, role=Test)
@@ -647,7 +730,7 @@ test('both intake acknowledgments survive immediate coordinator SIGKILL', { time
     const held = new Promise(resolve => { release = resolve; });
     const f = await fixture(t, async (call, n) => {
       if (n === 1) await held;
-      else assert.match(JSON.stringify(call.body.messages), /Queued goal survives/);
+      else assert.match(JSON.stringify(call.body.messages), n === 2 ? /FLOOR restarted/ : /Queued goal survives/);
       return complete(`response-${n}`);
     }, { direct: true });
     t.after(release);
@@ -677,8 +760,8 @@ test('both intake acknowledgments survive immediate coordinator SIGKILL', { time
     const { receivedAt, ...request } = item.request;
     assert.ok(Number.isFinite(Date.parse(receivedAt)));
     assert.deepEqual(request, { id: accepted.requestId, rootAgent: 'parent', prompt, source, priority: 'background', sourceRequestId: key });
-    assert.equal((await f.item(first.requestId)).status, 'interrupted');
-    assert.equal(f.calls.length, 2);
+    assert.equal((await f.settled(first.requestId)).status, 'completed');
+    assert.equal(f.calls.length, 3);
     assert.deepEqual(f.fixtureErrors, []);
   });
 });
@@ -804,8 +887,8 @@ test('shared intake scopes retry keys and sends HTTP 409 for changed payloads', 
   await f.stop();
   await f.start();
   await until(() => f.calls.length === 2);
-  assert.match(JSON.stringify(f.calls[1].body.messages), /Idempotent goal/);
-  assert.equal((await f.item(heldRequest.requestId)).status, 'interrupted');
+  assert.match(JSON.stringify(f.calls[1].body.messages), /FLOOR restarted/);
+  assert.equal((await f.item(heldRequest.requestId)).status, 'running');
   const reopened = await f.post('/api/requests', payload);
   assert.equal(reopened.status, 202);
   assert.equal((await reopened.json()).requestId, first.requestId);

@@ -69,7 +69,7 @@ async function hostFixture(t, { capacity = 1, mode = 'hold' } = {}) {
     close: async () => {},
   };
   const server = { drain: async () => { state.drains++; resolveDrained(); }, close: async () => {} };
-  const flow = { configuration: { guidance: fixtureGuidance }, requiresRecovery: false };
+  const flow = { configuration: { guidance: fixtureGuidance }, requiresRecovery: false, recordInference() {} };
   const binding = {
     instanceId: 'agent-001',
     lifecycle: { firstReply: { text: '', tools: [] }, finalAnswer: { text: '', tools: [] }, spawnFinished: { text: '', tools: [] } },

@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { constants } from "node:fs";
 import { unlinkSync } from "node:fs";
 import { lstat, mkdir, open, readFile, unlink, type FileHandle } from "node:fs/promises";
@@ -137,6 +139,13 @@ export class CoordinatorState {
   /** Durable state file, so small reader-facing tables can live here instead of
    * opening one database per feature. */
   get stateFile() { return this.file }
+  get workerLock() { return this.file && join(dirname(this.file), "workers.lock"); }
+
+  async waitForWorkers() {
+    if (this.workerLock) await promisify(execFile)("/usr/bin/flock",
+      ["--exclusive", "--timeout", "10", this.workerLock, "/usr/bin/true"])
+      .catch(() => { throw new Error("Previous FLOOR workers have not released their lock"); });
+  }
 
   static async open(root: string, onFailure?: () => void) {
     root = resolve(root);
@@ -175,7 +184,12 @@ export class CoordinatorState {
         await syncDirectory(dirname(firstCreated));
       }
       return new CoordinatorState(db, lock, onFailure, file, lockPath);
-    } catch (error) { db?.close(); await lock.close().catch(() => {}); throw error; }
+    } catch (error) {
+      db?.close();
+      await unlink(lockPath).catch(() => {});
+      await lock.close().catch(() => {});
+      throw error;
+    }
   }
 
   /** Closing the descriptor is what releases the claim; unlinking only tidies up. A
@@ -212,12 +226,27 @@ export class CoordinatorState {
   }
 
   // @relation(RF-SW-FLOOR-031, RF-SW-FLOOR-032, scope=range_start, role=Implementation)
-  recoverInterrupted() {
+  recoverOnStartup() {
     this.transaction(() => {
-      this.db.exec("UPDATE runs SET status = 'interrupted' WHERE status = 'running'");
+      // A claim with no linked run never started a worker.
+      this.db.prepare(`UPDATE requests SET status = 'queued', updated_at = ?
+        WHERE status = 'starting' AND run_id IS NULL AND cancel_requested = 0`).run(now());
+      this.db.exec(`UPDATE runs SET status = 'interrupted' WHERE status = 'running' AND
+        (json_extract(checkpoint, '$.recovery.version') IS NOT 1 OR request_id IN
+          (SELECT id FROM requests WHERE cancel_requested = 1))`);
       this.db.prepare(`UPDATE requests SET status = CASE cancel_requested WHEN 1 THEN 'cancelled' ELSE 'interrupted' END,
-        error = 'Coordinator stopped after claiming this request. No automatic replay.', updated_at = ?
-        WHERE status IN ('starting', 'running')`).run(now());
+        error = CASE cancel_requested WHEN 1 THEN NULL ELSE 'No compatible workflow recovery checkpoint.' END, updated_at = ?
+        WHERE status IN ('starting', 'running') AND (cancel_requested = 1 OR NOT EXISTS
+          (SELECT 1 FROM runs WHERE runs.id = requests.run_id AND runs.status = 'running'))`).run(now());
+    });
+  }
+
+  interruptRecovery(id: string, runId: string) {
+    this.transaction(() => {
+      this.db.prepare("UPDATE runs SET status = 'interrupted' WHERE id = ? AND status = 'running'").run(runId);
+      this.db.prepare(`UPDATE requests SET status = CASE cancel_requested WHEN 1 THEN 'cancelled' ELSE 'interrupted' END,
+        error = CASE cancel_requested WHEN 1 THEN NULL ELSE 'Could not safely continue the saved workflow.' END, updated_at = ?
+        WHERE id = ? AND run_id = ? AND status = 'running'`).run(now(), id, runId);
     });
   }
 

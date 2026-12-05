@@ -32,7 +32,7 @@ test('acknowledged intake and cancelled queued work survive reopen with scoped i
   } finally { db.close(); }
   db = await CoordinatorState.open(root);
   try {
-    db.recoverInterrupted();
+    db.recoverOnStartup();
     assert.equal(db.submit(input).status, 'cancelled');
     assert.equal(db.submit(input).request.id, id);
     assert.deepEqual(db.active().map(item => item.request.source), ['cli']);
@@ -89,7 +89,7 @@ test('the owner claim is a PID file, not a database, and a lock left by a dead P
 });
 
 // @relation(RF-SWT-FLOOR-004, scope=line, role=Test)
-test('recovery preserves queued goals and never reclaims starting or running work', async t => {
+test('startup recovers unstarted claims and compatible runs, but not cancelled or legacy runs', async t => {
   const root = await directory(t);
   const module = new URL('../source/backend/coordinator-state.ts', import.meta.url).href;
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
@@ -97,24 +97,28 @@ test('recovery preserves queued goals and never reclaims starting or running wor
     import { writeSync } from 'node:fs';
     import { CoordinatorState } from ${JSON.stringify(module)};
     const db = await CoordinatorState.open(process.argv[1]);
-    const [a, b, c, d] = ['starting', 'running', 'cancel-running', 'queued'].map(sourceRequestId =>
+    const [a, b, c, d, e] = ['starting', 'legacy-running', 'cancel-running', 'queued', 'recoverable'].map(sourceRequestId =>
       db.submit({ ...${JSON.stringify(input)}, sourceRequestId }).request.id);
-    for (const id of [a, b, c]) assert(db.claim(id));
-    for (const requestId of [b, c]) db.checkpoint({ runId: 'run-' + requestId, requestId, status: 'running' }, true);
+    for (const id of [a, b, c, e]) assert(db.claim(id));
+    for (const requestId of [b, c, e]) db.checkpoint({ runId: 'run-' + requestId, requestId, status: 'running',
+      ...(requestId === b ? {} : { recovery: { version: 1 } }) }, true);
     assert(db.cancel(c));
     assert.equal(db.get(c).status, 'running');
     assert(db.get(c).cancelRequested);
-    writeSync(1, JSON.stringify([a, b, c, d]));
+    writeSync(1, JSON.stringify([a, b, c, d, e]));
     process.kill(process.pid, 'SIGKILL');
   `, root], { encoding: 'utf8', timeout: 5000 });
   assert.equal(child.signal, 'SIGKILL', child.stderr);
-  const [a, b, c, d] = JSON.parse(child.stdout);
+  const [a, b, c, d, e] = JSON.parse(child.stdout);
   const db = await CoordinatorState.open(root);
   try {
-    db.recoverInterrupted();
-    assert.deepEqual([a, b, c, d].map(id => db.get(id).status), ['interrupted', 'interrupted', 'cancelled', 'queued']);
+    db.recoverOnStartup();
+    assert.deepEqual([a, b, c, d, e].map(id => db.get(id).status), ['queued', 'interrupted', 'cancelled', 'queued', 'running']);
     assert.equal(db.get(b).runId, 'run-' + b);
-    assert.deepEqual(db.active().map(item => item.request.id), [d]);
-    for (const id of [a, b, c]) assert.equal(db.claim(id), false);
+    assert.equal(db.workflow('run-' + c).status, 'interrupted');
+    assert.equal(db.get(e).runId, 'run-' + e);
+    assert.deepEqual(db.active().map(item => item.request.id), [a, d, e]);
+    assert.equal(db.claim(a), true);
+    for (const id of [b, c, e]) assert.equal(db.claim(id), false);
   } finally { db.close(); }
 });

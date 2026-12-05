@@ -42,10 +42,11 @@ capacity, the agent tree, and durable coordination. There is one runtime.
 
 - A single coordinator owns the SQLite queue, workflow checkpoints, and tool
   receipts. Cancellation is committed before aborting execution. No children
-  start until the parent's round and all matching spawn results are synced. Interruption does
-  not replay tools or claimed jobs. Work still queued can start at the next
-  boot; a stopped Pi conversation can be opened manually without resuming
-  refAInery's workflow.
+  start until the parent's round and all matching spawn results are synced. At
+  startup, unstarted work is eligible and compatible running workflows continue
+  in their bound Pi sessions without replaying saved tool calls. Cancellation
+  and unverified handoffs prevent continuation. Opening a stopped Pi conversation
+  manually does not resume refAInery's workflow.
 - The home page lists the service user's native Pi sessions and offers goal
   intake and active-goal cancellation. Goals without persisted Pi sessions
   appear only as coordinator records.

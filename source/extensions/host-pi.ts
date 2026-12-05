@@ -12,6 +12,7 @@ export interface HostWorkerOptions {
   agent: AgentDefinition;
   guidance: AgentConfiguration["guidance"];
   provenance: ManagedSession;
+  resumed?: boolean;
 }
 interface HostNotice { customType: string; content: string; display: true; details?: unknown }
 
@@ -35,7 +36,7 @@ export default async function hostPi(pi: PiExtension) {
     if (name === "update_goal") terminal = true;
     return result;
   }, agent.allowedAgents, guidance.toolDescriptions)(pi);
-  let marked = false, first = true;
+  let marked = options.resumed === true, first = !marked;
   pi.on("session_start", async (_event, ctx) => {
     const sessionId = ctx.sessionManager.getSessionId();
     // @relation(RF-SW-FLOOR-014, scope=line, role=Implementation)
@@ -56,6 +57,11 @@ export default async function hostPi(pi: PiExtension) {
         const hint = "To delegate independent assignments concurrently, call spawn_agent once per assignment in the same tool round. " +
           "Your session waits after the round and resumes with all child reports. Children start in the same directory; avoid conflicting writes. " +
           "Call update_goal on its own.";
+        if (notice) notice.content += `\n\n${hint}`;
+        else notice = { customType: "refainery-lifecycle", content: hint, display: true };
+      }
+      if (first) {
+        const hint = "This is a managed FLOOR worker (REFAINERY_FLOOR=1). If you work on refAInery, read ~/Developer/refAInery/AGENTS.md before restarting services. Never stop or kill FLOOR from this worker.";
         if (notice) notice.content += `\n\n${hint}`;
         else notice = { customType: "refainery-lifecycle", content: hint, display: true };
       }

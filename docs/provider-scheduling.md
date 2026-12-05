@@ -3,8 +3,9 @@
 The native coordinator persists intake before acknowledging it. Web and local
 CLI submissions share one SQLite queue. A source key makes
 retrying an uncertain acknowledgment idempotent; a different payload under the
-same key is rejected. Startup drains queued work but never replays work that a
-previous coordinator already claimed.
+same key is rejected. Startup admits queued work and compatible running jobs
+at their original priority. A resumed job uses its saved Pi sessions; previous
+tool calls are not replayed.
 
 Each agent uses its configured Pi provider/model or inherits the default from
 `host.json` or Pi. `host.json` also sets concurrent prompted phases by provider.

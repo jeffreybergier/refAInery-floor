@@ -137,9 +137,12 @@ batch. Cancellation is committed before aborting workers and queued children;
 a cancelled or interrupted parent round does not launch staged work.
 Previously completed children and Pi history remain intact.
 
-Coordinator write failures halt dispatch. After restart, claimed work is marked
-interrupted (or cancelled if cancellation was recorded) and is never replayed.
-Work that was still queued can start. Blocked goals are not automatically resumed.
+Coordinator write failures halt dispatch. On restart, claims that had not
+started are eligible and compatible running workflows continue using their frozen
+agent definitions and bound Pi sessions. Completed child results are reused. A
+pending spawn requires the saved handoff and all matching native results; a
+pending goal submission requires its matching result. An unverifiable handoff
+interrupts the run. Cancelled and blocked goals are not automatically resumed.
 
 ## Code map
 

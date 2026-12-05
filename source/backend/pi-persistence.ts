@@ -3,6 +3,7 @@ import { lstat, open } from "node:fs/promises";
 import { dirname } from "node:path";
 import { syncDirectory } from "./storage.ts";
 import type { PersistedMessage } from "./agent-workflow.ts";
+import { managedEntryType, type ManagedSession } from "../pi-session-marker.ts";
 
 export async function readPersistedMessage(path: string, sessionId: string, cwd: string, durable: boolean) {
   return (await readPersistedTurn(path, sessionId, cwd, durable)).last;
@@ -11,7 +12,8 @@ export async function readPersistedMessage(path: string, sessionId: string, cwd:
 /** Read either the last message or all results of the identified handoff turn.
  * The coordinator advances only after the file and directory are synced. */
 // @relation(RF-SW-FLOOR-033, scope=range_start, role=Implementation)
-export async function readPersistedTurn(path: string, sessionId: string, cwd: string, durable: boolean, assistantEntryId?: string) {
+export async function readPersistedTurn(path: string, sessionId: string, cwd: string, durable: boolean, assistantEntryId?: string,
+  recovery?: ManagedSession) {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const before = await file.stat({ bigint: true });
@@ -24,10 +26,33 @@ export async function readPersistedTurn(path: string, sessionId: string, cwd: st
     let last: PersistedMessage | undefined;
     let found = false;
     const results: PersistedMessage[] = [];
-    for (let end = content.length - 1; end > first;) {
-      const start = content.lastIndexOf("\n", end - 1);
-      const entry = JSON.parse(content.slice(start + 1, end));
-      end = start;
+    function* entriesBackwards() {
+      for (let end = content.length - 1; end > first;) {
+        const start = content.lastIndexOf("\n", end - 1);
+        yield JSON.parse(content.slice(start + 1, end));
+        end = start;
+      }
+    }
+    let entries = entriesBackwards();
+    if (recovery) {
+      // On reconnect verify the whole transcript and follow the active branch,
+      // not tool results from a branch that an operator abandoned.
+      const all = [...entries].reverse();
+      const byId = new Map<string, (typeof all)[number]>();
+      for (const entry of all) {
+        if (typeof entry?.id !== "string" || byId.has(entry.id) ||
+            (entry.parentId !== null && !byId.has(entry.parentId))) throw new Error("Invalid Pi session branch");
+        byId.set(entry.id, entry);
+      }
+      const branch = [];
+      for (let entry = all.at(-1); entry; entry = byId.get(entry.parentId)) branch.push(entry);
+      if (!branch.some(entry => entry.type === "custom" && entry.customType === managedEntryType &&
+          Object.entries(recovery).every(([key, value]) => entry.data?.[key] === value))) {
+        throw new Error("Missing managed Pi session binding");
+      }
+      entries = (function* () { yield* branch; })();
+    }
+    for (const entry of entries) {
       if (entry?.type !== "message") continue;
       const message: PersistedMessage = entry.message;
       last ??= message;

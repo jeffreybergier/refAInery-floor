@@ -19,8 +19,12 @@ export class PiRpc {
   private exited: Promise<void>;
 
   // @relation(RF-SW-FLOOR-068, scope=range_start, role=Implementation)
-  constructor(executable: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
-    this.child = spawn(executable, ["--mode", "rpc", ...args], { cwd, env, detached: true, stdio: "pipe" });
+  constructor(executable: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, workerLock?: string) {
+    const command = [executable, "--mode", "rpc", ...args];
+    // Inherit the lock in the worker process and its descendants. After a hard
+    // stop the next coordinator must not open a transcript still being written.
+    if (workerLock) command.unshift("/usr/bin/flock", "--shared", "--no-fork", workerLock);
+    this.child = spawn(command[0], command.slice(1), { cwd, env, detached: true, stdio: "pipe" });
     const decoder = new StringDecoder("utf8");
     let buffer = "";
     this.child.stdout.on("data", (chunk: Buffer) => {

@@ -8,10 +8,12 @@
   use a temporary Pi profile, temporary coordinator state and a loopback model
   fixture. Never authorize live or paid execution to validate changes.
 - After committing a change to the running FLOOR application, restart
-  `refainery-native.service` with `systemctl --user restart` and verify
-  `/api/status` plus the changed surface. Check for active work first; defer
-  until idle rather than interrupting jobs or follow-ups without explicit
-  permission. Skip the restart for documentation-only and read-only work.
+  `refainery-native.service` and verify service readiness and the changed
+  surface. Check for active work first; defer until idle rather than interrupting
+  jobs or follow-ups without explicit permission. From a managed worker
+  (`REFAINERY_FLOOR=1`), use `systemctl --user --no-block restart refainery-native.service`,
+  never `stop` or `kill` (see `../AGENTS.md`). Skip the restart for
+  documentation-only and read-only work.
 - Agent definitions, lifecycle prompts, `host.json`, and shared `guidance.json`
   live in the XDG config directory (`~/.config/refainery` on the production
   host) and are version-controlled by the user's chezmoi repo
@@ -38,13 +40,14 @@
   the NOC module channel. It owns the coordinator and answers status, root catalog,
   submission, and active-request RPCs. Keep the module key file private (owner-only,
   no symlink); never log it. The normal entry point still owns the production HTTP
-  and control listeners until cutover. Use separate state for any preview FLOOR.
+  and control listeners in standalone mode. Use separate state for any preview FLOOR.
 - Default host HTTP to `127.0.0.1`. A network bind makes the same unauthenticated
   API available on IPv4. Native production accepts submissions at startup;
   do not add a separate write mode or client-location rules. Keep the control
   socket private. Preserve Host and same-origin checks, rendered-content
-  sandboxing. One coordinator owns the state writer lock. Never auto-replay
-  interrupted work, including during a cutover.
+  sandboxing. One coordinator owns the state writer lock. Continue compatible
+  active jobs from durable checkpoints; never replay old tool calls, revive
+  cancelled jobs, or continue across an unverified workflow handoff.
 - Do not copy credentials into service configuration, prompts, snapshots, logs
   or remote URLs.
 - `update_goal({status, report})` accepts only `complete`, `failed`, or `blocked`

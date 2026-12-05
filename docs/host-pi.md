@@ -96,9 +96,20 @@ and skill selections are not a sandbox. Tool results can enter model context
 and local Pi history. Keep unattended inputs and grants scoped. The old Git
 repository is an offline archive and is not imported or accessed.
 
-Pi sessions are named `refAInery · …` in `pi --resume`. Wait for the worker to
-exit before opening a session for writes. Interactive continuation does not
-resume the saved workflow; it appends to Pi history. A crash can leave partial
-work in Pi history; inspect effects before
-retrying. The coordinator never replays requests already claimed by a stopped
-process. The viewer does not import older on-disk formats or modify saved runs.
+Pi sessions are named `refAInery · …` in `pi --resume`. Do not open a session for
+writes while its managed run is active or can recover. Interactive continuation
+appends to Pi history but does not resume the managed workflow.
+
+On startup, FLOOR resumes compatible running jobs from their saved workflow
+checkpoint and Pi transcripts. Provider seats are reacquired and completed child
+work is reused. The Linux `flock` utility (util-linux) prevents a new coordinator
+from opening a transcript still owned by a previous worker. Committed cancellation,
+legacy checkpoints, and unverifiable handoffs are not resumed. A restart does not
+replay old tool calls; an in-flight call can nonetheless have changed external
+state before its output was saved. Inspect side effects before retrying. Keep the
+same state and Pi session directories across restarts.
+
+Managed RPC workers and their tools have `REFAINERY_FLOOR=1`. An authorized
+self-restart should use `systemctl --user --no-block restart refainery-native.service`;
+that worker will exit and a new one will continue. Do not use `stop` or `kill`
+from a managed worker. A NOC-only restart does not stop FLOOR jobs.

@@ -23,6 +23,7 @@ interface AgentSessionBinding {
   action: BoundAction;
   injectedAction: BoundAction;
   yielded: () => boolean;
+  resumeFile?: string;
 }
 export interface ScheduledExecution { scheduler: ProviderScheduler; priority: Priority; initialSlot: ExecutionSlot }
 const extension = fileURLToPath(new URL("../extensions/host-pi.ts", import.meta.url));
@@ -46,7 +47,8 @@ export class HostAdapter {
       ? this.execution.initialSlot : this.execution.scheduler.session({ requestId: this.workflow.state.requestId,
         agentId: binding.instanceId, provider: model.provider, model: model.modelId, priority: this.execution.priority });
     let tmp: string | undefined;
-    const sessionId = `${this.workflow.state.runId}-${name}`;
+    const instance = this.workflow.instance(binding.instanceId);
+    const sessionId = instance.sessionId ?? `${this.workflow.state.runId}-${name}`;
     let ready = false;
     let worker: HostConversation | undefined;
     let server: Awaited<ReturnType<typeof listenForWorker>> | undefined;
@@ -62,7 +64,7 @@ export class HostAdapter {
       const options: HostWorkerOptions = { socket, agent,
         provenance: { v: 1, sessionId, runId: this.workflow.state.runId,
           requestId: this.workflow.state.requestId, agentId: binding.instanceId },
-        guidance: this.workflow.configuration.guidance };
+        guidance: this.workflow.configuration.guidance, resumed: binding.resumeFile !== undefined };
       await writeFile(file, JSON.stringify(options), { mode: 0o600 });
       await writeFile(instructions, agent.instructions, { mode: 0o600 });
       // @relation(RF-SW-FLOOR-082, scope=range_end)
@@ -96,13 +98,15 @@ export class HostAdapter {
       // An explicit skill grant closes the set; an undefined grant keeps the profile default.
       const skills = agent.skills === undefined ? [] : skillFlags(agent.skills, await listProfileSkills());
       rpc = new PiRpc(this.pi.executable, [...hostResourceFlags, ...skills,
-        "--provider", model.provider, "--model", model.modelId, "--session-id", sessionId,
-        "--name", `refAInery · ${agent.name} · ${this.workflow.state.requestId} · ${name}`,
+        "--provider", model.provider, "--model", model.modelId,
+        ...(binding.resumeFile ? ["--session", binding.resumeFile] : ["--session-id", sessionId,
+          "--name", `refAInery · ${agent.name} · ${this.workflow.state.requestId} · ${name}`]),
         ...(agent.instructions.trim() ? ["--append-system-prompt", instructions] : []),
         ...(agent.availableTools.length ? ["--tools", agent.availableTools.join(",")] : ["--no-tools"]),
-        "-e", extension], this.workspace, { ...this.pi.env, REFAINERY_WORKER_FILE: file });
+        "-e", extension], this.workspace, { ...this.pi.env, REFAINERY_FLOOR: "1", REFAINERY_WORKER_FILE: file }, this.workflow.workerLock);
       const state = await rpc.command<SessionState>("get_state");
       if (!ready || state.sessionId !== sessionId || typeof state.sessionFile !== "string" || !isAbsolute(state.sessionFile) ||
+          (binding.resumeFile !== undefined && state.sessionFile !== binding.resumeFile) ||
           state.model?.provider !== model.provider || state.model.id !== model.modelId || state.model.contextWindow !== model.contextWindow) {
         throw new Error("Host Pi did not load the expected session, tools, or model");
       }
@@ -133,7 +137,7 @@ export class HostConversation {
   private controller = new AbortController();
   private flow: AgentWorkflow;
   private workspace: string;
-  private sessionFile: string;
+  readonly sessionFile: string;
   readonly sessionId: string;
   private binding: AgentSessionBinding;
   private rpc: PiRpc;
@@ -145,11 +149,13 @@ export class HostConversation {
     this.flow = flow; this.workspace = workspace; this.sessionFile = sessionFile;
     this.sessionId = sessionId; this.binding = binding;
     this.rpc = rpc; this.server = server; this.tmp = tmp; this.slot = slot;
+    this.first = !binding.resumeFile;
   }
   get settlementMessages() { return this.settled; }
   stageHandoff(assistantEntryId: string, controlledAbort: boolean) {
     this.assertActive();
     if (this.handoff || !this.binding.yielded()) throw new Error("Unexpected Pi handoff");
+    this.flow.recordHandoff(this.binding.instanceId, assistantEntryId);
     this.handoff = { assistantEntryId, controlledAbort };
   }
   assertActive() {
@@ -162,6 +168,7 @@ export class HostConversation {
     if (!this.phase) throw new Error("No pending Pi workflow phase");
     const phase = this.phase;
     this.phase = undefined;
+    this.flow.recordInference(this.binding.instanceId);
     const scope = this.flow.configuration;
     const tools = lifecycleTools((id, name, args) => {
       this.assertActive();
