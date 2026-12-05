@@ -254,7 +254,11 @@ test('NOC serves filtered transcripts, inline media, configuration, and durable 
     await page.goto(base);
     await page.getByLabel('Personal access token').fill(pat);
     await page.getByRole('button', { name: 'Sign in' }).click();
-    await page.getByRole('link', { name: 'Pi sessions and settings' }).click();
+    await page.getByRole('heading', { name: 'Pi sessions' }).waitFor();
+    await page.waitForFunction(() => !!getComputedStyle(document.body).getPropertyValue('--bs-body-font-family'));
+    await page.getByRole('link', { name: 'Goal Desk' }).click();
+    await page.getByRole('heading', { name: 'Goal Desk' }).waitFor();
+    await page.getByRole('link', { name: 'Pi sessions' }).click();
     await page.getByRole('button', { name: 'Active configuration' }).click();
     await page.getByRole('dialog').getByText('orchestrator', { exact: true }).first().waitFor();
     await page.getByRole('button', { name: 'Close' }).click();
@@ -277,6 +281,11 @@ test('NOC serves filtered transcripts, inline media, configuration, and durable 
     await reconnected;
     await appendFile(files.managed, jsonl(message('assistant', 'reconnected', 'later', 'Saved after browser reconnected')));
     await page.getByText('Saved after browser reconnected', { exact: true }).waitFor({ timeout: 5000 });
+    await floor.stop();
+    await poll('FLOOR disconnect', () => !hub.floorConnected());
+    await page.getByRole('link', { name: '← All sessions' }).click();
+    await page.getByText(/No headless FLOOR is connected to NOC/).waitFor({ timeout: 5000 });
+    assert.equal(await page.getByText('No saved Pi sessions.').count(), 0);
   }
 });
 
