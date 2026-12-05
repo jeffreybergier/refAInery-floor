@@ -421,8 +421,14 @@ try {
   const subagents = stats.getByRole('img', { name: /^Subagents:/ });
   await subagents.waitFor();
   assert.equal(await subagents.locator('g').count(), 3);
-  assert.equal(await subagents.locator('line').count(), 1);
-  assert.equal(new Set(await subagents.locator('.statistics-fill').evaluateAll(nodes => nodes.map(node => node.getAttribute('cy')))).size, 3);
+  assert.equal(await subagents.locator('line:not(.statistics-spawn-tick)').count(), 1);
+  assert.equal(await subagents.locator('circle.statistics-fill').count(), 1);
+  const spawnTicks = await subagents.locator('line.statistics-spawn-tick').evaluateAll(nodes => nodes.map(node => ({
+    x1: node.getAttribute('x1'), x2: node.getAttribute('x2'), y1: node.getAttribute('y1'),
+  })));
+  assert.equal(spawnTicks.length, 3);
+  assert.ok(spawnTicks.every(({ x1, x2 }) => x1 === x2));
+  assert.equal(new Set(spawnTicks.map(({ y1 }) => y1)).size, 3);
   assert.equal(await scope.inputValue(), 'tree');
   await stats.getByText('By agent', { exact: true }).click();
   await stats.getByRole('row').filter({ hasText: 'Inspect the index' }).getByRole('link').waitFor();

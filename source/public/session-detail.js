@@ -196,8 +196,9 @@ function delegationChart(spans, first, width) {
     if (startMs !== null && endMs !== null && startMs <= endMs) {
       group.append(chartNode('line', { x1: x(startMs), x2: x(endMs), y1: y, y2: y, class: 'statistics-stroke' }));
     }
-    if (endMs !== null) group.append(chartNode('circle', { cx: x(endMs), cy: y, r: 4, class: 'statistics-stroke statistics-return-dot' }));
-    if (startMs !== null) group.append(chartNode('circle', { cx: x(startMs), cy: y, r: 2.6, class: 'statistics-fill' }));
+    if (startMs !== null) group.append(chartNode('line', { x1: x(startMs), x2: x(startMs), y1: y - 4, y2: y + 4,
+      class: 'statistics-stroke statistics-spawn-tick' }));
+    if (endMs !== null) group.append(chartNode('circle', { cx: x(endMs), cy: y, r: 3, class: 'statistics-fill' }));
     chart.append(group);
   }
   const height = laneEnds.length * 15 + 1;
