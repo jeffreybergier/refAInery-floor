@@ -81,9 +81,12 @@ test('run views nest spawned sessions under the orchestrator and survive a missi
   const key = sessionId => sessions.find(session => session.sessionId === sessionId).key;
   const views = managedRunViews(sessions, id => id === f.workflow.runId ? f.workflow : undefined);
   const rootKey = key('rollup-root');
-  assert.deepEqual(views.get(rootKey), { parentKey: null, isRoot: true, depth: 0, status: 'waiting' });
-  assert.deepEqual(views.get(key('rollup-child')), { parentKey: rootKey, isRoot: false, depth: 1, status: 'running' });
-  assert.deepEqual(views.get(key('rollup-grandchild')), { parentKey: key('rollup-child'), isRoot: false, depth: 2, status: 'running' });
+  assert.deepEqual(views.get(rootKey), { parentKey: null, isRoot: true, depth: 0, status: 'waiting', kind: 'root',
+    run: { objective: 'Investigate the session index and report findings', agent: 'root', spawned: 3, done: 0, failed: 0, blocked: 0, active: 3 } });
+  assert.deepEqual(views.get(key('rollup-child')), { parentKey: rootKey, isRoot: false, depth: 1, status: 'running',
+    kind: 'worker', title: 'Inspect the index' });
+  assert.deepEqual(views.get(key('rollup-grandchild')), { parentKey: key('rollup-child'), isRoot: false, depth: 2,
+    status: 'running', kind: 'helper', title: 'Check a fixture' });
   assert.ok(!views.has(sessions.find(session => !session.managed).key));
 
   const offline = managedRunViews(sessions, () => undefined);

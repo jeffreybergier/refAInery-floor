@@ -76,6 +76,13 @@ export interface ManagedRunView {
   depth: number;
   /** Coordinator-reported agent state, when a checkpoint describes this session's agent. */
   status?: string;
+  /** Spawned task title and agent kind authored by the parent orchestrator. */
+  title?: string;
+  kind?: string;
+  /** Truncated outcome report, when the agent finished with one. */
+  report?: string;
+  /** Run summary carried by the orchestrator row: goal text and subagent tallies. */
+  run?: { objective: string; agent: string; spawned: number; done: number; failed: number; blocked: number; active: number };
 }
 
 /** Grouping hints for session lists: each managed session names its parent row inside the
@@ -113,8 +120,19 @@ export function managedRunViews(sessions: ManagedTranscript[], workflow?: Workfl
         seen.add(parent);
         parent = run?.agents.find(candidate => candidate.id === parent)?.parentId;
       }
-      views.set(session.key, { parentKey, isRoot, depth: isRoot ? 0 : Math.max(depth, 1),
-        ...(agent && { status: agent.result?.status ?? (run!.status === "interrupted" ? "interrupted" : agent.status) }) });
+      const view: ManagedRunView = { parentKey, isRoot, depth: isRoot ? 0 : Math.max(depth, 1),
+        ...(agent && { status: agent.result?.status ?? (run!.status === "interrupted" ? "interrupted" : agent.status),
+          kind: agent.agent, ...(agent.title && !isRoot && { title: agent.title }),
+          ...(agent.result && { report: agent.result.report.slice(0, 200) }) }) };
+      if (isRoot && run) {
+        const rootAgent = agent ?? run.agents.find(candidate => !candidate.parentId);
+        const siblings = run.agents.filter(candidate => candidate.id !== rootAgent?.id);
+        const count = (outcome: string) => siblings.filter(candidate => candidate.result?.status === outcome).length;
+        const done = count("complete"), failed = count("failed"), blocked = count("blocked");
+        view.run = { objective: run.objective.trim().replace(/\s+/g, " ").slice(0, 240), agent: rootAgent?.agent ?? "",
+          spawned: siblings.length, done, failed, blocked, active: siblings.length - done - failed - blocked };
+      }
+      views.set(session.key, view);
     }
   }
   return views;

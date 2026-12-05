@@ -12,10 +12,22 @@ import { requireText } from './storage.ts';
 import type { RequestDispatcher } from './web-dispatch.ts';
 import { managedRunViews, type ManagedRunView } from './session-rollup.ts';
 
-function view({ revision, ...session }: SessionSummary, receipt?: SessionRead, run?: ManagedRunView) {
+export type GoalContext = { status: string; cancelRequested: boolean; error: string | null; rootAgent: string;
+  priority: unknown; receivedAt: string; updatedAt: string };
+
+/** Goal-card context drawn from the request record of a managed session's run. */
+export const goalContext = (item?: { status: string; cancelRequested: boolean; error: string | null;
+  request: { rootAgent: string; priority: unknown; receivedAt: string }; updatedAt: string }): GoalContext | undefined =>
+  item && { status: item.status, cancelRequested: item.cancelRequested, error: item.error,
+    rootAgent: item.request.rootAgent, priority: item.request.priority,
+    receivedAt: item.request.receivedAt, updatedAt: item.updatedAt };
+
+function view({ revision, ...session }: SessionSummary, receipt?: SessionRead, run?: ManagedRunView, job?: GoalContext) {
   return { ...session,
     managed: session.managed && { ...session.managed, ...run },
-    readAt: receipt?.readAt ?? null, unread: receipt?.revision !== revision };
+    readAt: receipt?.readAt ?? null, unread: receipt?.revision !== revision,
+    // Goal-card context from the request record: state, origin agent, priority and timing.
+    ...(job && { job })};
 }
 
 const keyPattern = /^[a-f0-9]{64}$/;
@@ -74,7 +86,7 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     return { rows: sessions.map(session => {
       const receipt = receipts.get(session.key), managed = session.managed;
       const job = managed?.requestId ? dispatch.requestStatus(managed.requestId) : undefined;
-      return { session: view(session, receipt, runViews.get(session.key)), revision: createHash('sha256').update(JSON.stringify([
+      return { session: view(session, receipt, runViews.get(session.key), goalContext(job)), revision: createHash('sha256').update(JSON.stringify([
         session.revision, receipt, followups.revision(session.key), managed && runRevisions.get(managed.runId),
         job?.status, job?.cancelRequested,
       ])).digest('hex') };
@@ -152,7 +164,7 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     const item = id ? dispatch.requestStatus(id) : undefined;
     // Detail summaries stay byte-identical to their list rows, including run grouping hints.
     const runViews = managedRunViews(await index.list(), runId => dispatch.workflow(runId));
-    return { ...detail, summary: view(detail.summary, await reads.get(key), runViews.get(key)),
+    return { ...detail, summary: view(detail.summary, await reads.get(key), runViews.get(key), goalContext(item)),
       job: item ? { status: item.status, cancelRequested: item.cancelRequested } : null,
       followup: tip === null && !detail.summary.managed && dispatch.followupPi() ? followups.status(key) : null };
   }

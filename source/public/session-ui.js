@@ -20,7 +20,29 @@ function sessionBadge(managed) {
 
 // @relation(RF-SW-FLOOR-085, scope=range_start, role=Implementation)
 const rootAgentId = 'agent-001';
-const jobStatusLabels = { staged: 'Staged', ready: 'Queued', running: 'Running', waiting: 'Waiting on subagents', complete: 'Completed' };
+const statusLabels = { staged: 'Staged', ready: 'Queued', queued: 'Queued', starting: 'Starting', running: 'Running',
+  waiting: 'Waiting on subagents', complete: 'Completed', completed: 'Completed', failed: 'Failed', blocked: 'Blocked',
+  cancelled: 'Cancelled', interrupted: 'Interrupted' };
+const statusLabel = status => statusLabels[status] ?? String(status).replace(/[-_]/g, ' ');
+const isDoneStatus = status => status === 'complete' || status === 'completed';
+const isActiveStatus = status => status === 'running' || status === 'starting' || status === 'waiting';
+const isBadStatus = status => ['failed', 'blocked', 'cancelled', 'interrupted'].includes(status);
+const terminalStatus = status => isDoneStatus(status) || isBadStatus(status);
+
+function formatDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 1000) return '';
+  let rest = Math.floor(ms);
+  const parts = [];
+  for (const [size, name] of [[864e5, 'd'], [36e5, 'h'], [6e4, 'm'], [1e3, 's']]) {
+    const n = Math.floor(rest / size);
+    if (n) { parts.push(`${n}${name}`); rest -= n * size; }
+    if (parts.length === 2) break;
+  }
+  return parts.join(' ');
+}
+
+const jobDuration = job => job && terminalStatus(job.status)
+  ? formatDuration(Date.parse(job.updatedAt) - Date.parse(job.receivedAt)) : '';
 const sessionSearchable = (item, query) => `${item.title} ${item.cwd}`.toLowerCase().includes(query);
 const isRootSession = item => !!item.managed && (item.managed.isRoot ?? item.managed.agentId === rootAgentId);
 const isChildSession = item => !!item.managed && !isRootSession(item);
@@ -54,6 +76,8 @@ function runUnits(items, query) {
     if (!unit.children.length) continue;
     unit.children.sort((a, b) => (a.managed.depth ?? 1) - (b.managed.depth ?? 1) ||
       a.managed.agentId.localeCompare(b.managed.agentId) || b.modified - a.modified);
+    unit.done = unit.children.filter(child => isDoneStatus(child.managed.status)).length;
+    unit.failed = unit.children.filter(child => isBadStatus(child.managed.status)).length;
     unit.modified = Math.max(unit.item.modified, ...unit.children.map(child => child.modified));
     // A search that matches a child opens its run; otherwise the toggle remembers.
     unit.open = query ? unit.children.some(child => sessionSearchable(child, query)) : expandedRuns.has(unit.id);

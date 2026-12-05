@@ -14,7 +14,8 @@ export async function delegationFixture(directory) {
   const child = { id: 'agent-002', sessionId: 'rollup-child', parentId: root.id, agent: 'worker', title: 'Inspect the index', status: 'running' };
   const grandchild = { id: 'agent-003', sessionId: 'rollup-grandchild', parentId: child.id, agent: 'helper', title: 'Check a fixture', status: 'running' };
   const sibling = { id: 'agent-004', sessionId: null, parentId: root.id, agent: 'worker', title: 'Only on the other branch', status: 'ready' };
-  const workflow = { runId, requestId, status: 'running', agents: [root, child, grandchild, sibling], receipts: {} };
+  const workflow = { runId, requestId, objective: 'Investigate the session index and report findings',
+    status: 'running', agents: [root, child, grandchild, sibling], receipts: {} };
   const spawn = (from, to, parent) => {
     const id = `spawn-${to.id}`, details = { agentID: to.id, status: 'staged', title: to.title };
     workflow.receipts[`${from.sessionId}:${id}`] = { action: 'spawn_agent', result: details };

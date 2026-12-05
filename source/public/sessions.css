@@ -36,13 +36,21 @@
 /* @relation(RF-SW-FLOOR-085, scope=range_start, role=Implementation) */
 .session-run { display: grid; gap: .45rem; min-width: 0; }
 .session-row--run {
-  padding: 1.15rem 1.35rem; border-color: #594032;
-  background: linear-gradient(180deg, #241a14, #191616 60%);
-  box-shadow: inset 4px 0 0 var(--furnace), 0 1px 0 #ff9a5514;
+  padding: 1.25rem 1.5rem; border-color: #594032; border-width: 1px 1px 1px 0;
+  background: linear-gradient(120deg, #2a1c10, #1c1716 55%, #181516);
+  box-shadow: inset 5px 0 0 var(--furnace), 0 1px 0 #ff9a5514;
 }
 .session-row--run:hover, .session-row--run:has(.session-link:focus-visible) {
   border-color: var(--furnace);
-  box-shadow: inset 4px 0 0 var(--furnace), 0 0 0 1px #ff9a5538, 0 10px 28px -18px #ff9a5580;
+  box-shadow: inset 5px 0 0 var(--furnace), 0 0 0 1px #ff9a5538, 0 10px 28px -18px #ff9a5580;
+}
+.session-run-objective {
+  font-size: 1.2rem; font-weight: 650; letter-spacing: -.01em; line-height: 1.35;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.session-run-report {
+  color: var(--bs-secondary-color); font-size: .92rem; max-width: 70ch;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
 .session-children { --child-indent: 2.25rem; display: grid; gap: .4rem; margin-left: 1.1rem; padding-left: .9rem; border-left: 2px solid #3b3028; }
 .session-row--child {
@@ -53,7 +61,11 @@
 .session-row--child:hover .session-link { color: var(--bs-body-color); }
 .session-children-toggle { flex: none; }
 .session-status { background: var(--bs-tertiary-bg); color: var(--bs-secondary-color); border: 1px solid var(--bs-border-color); font-weight: 550; }
-.session-status-running, .session-status-waiting { background: #30221b; color: var(--bs-link-color); border-color: #594032; }
+.session-status-running, .session-status-starting, .session-status-waiting { background: #30221b; color: var(--bs-link-color); border-color: #594032; }
+.session-status-complete, .session-status-completed { background: #16281c; color: #8fd6a4; border-color: #2c4a36; }
+.session-status-failed, .session-status-blocked, .session-status-cancelled, .session-status-interrupted { background: #2c1717; color: #e79d9d; border-color: #4d2c2c; }
+.session-duration { background: transparent; color: var(--bs-secondary-color); border: 1px dashed var(--bs-border-color); font-weight: 500; }
+.session-agent { background: transparent; color: var(--bs-link-color); border: 1px solid #594032; font-weight: 500; text-transform: lowercase; }
 .session-status-live { display: inline-flex; align-items: center; gap: .4rem; }
 .session-status-live::before { content: ""; width: .5rem; height: .5rem; border-radius: 50%; background: currentColor; animation: session-pulse 1.6s ease-in-out infinite; }
 @keyframes session-pulse { 50% { opacity: .35; } }

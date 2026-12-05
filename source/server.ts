@@ -17,6 +17,7 @@ import { SessionLive } from "./backend/session-live.ts";
 import { SessionReadState, type SessionRead } from "./backend/session-read-state.ts";
 import { SessionFollowups } from "./backend/session-followup.ts";
 import { managedRunViews, rollupRevision, workflowTree, type ManagedRunView, type ManagedTranscript } from "./backend/session-rollup.ts";
+import { goalContext } from "./backend/noc-sessions.ts";
 
 // @relation(RF-SW-FLOOR-079, scope=range_start, role=Implementation)
 const assets = new Map([
@@ -72,6 +73,8 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
   // viewer still works, only forgetting unread state when the process stops.
   const reads = piSessions ? (dispatch?.sessionReads?.() ?? new SessionReadState(readStateDirectory ? { directory: readStateDirectory } : {})) : undefined;
   const job = (id?: string) => id ? dispatch?.requestStatus?.(id) : undefined;
+  // @relation(RF-SW-FLOOR-085, scope=line, role=Implementation)
+  const goal = (requestId?: string) => goalContext(job(requestId));
   const followups = new SessionFollowups(() => live?.invalidate());
   const live: SessionLive | undefined = piSessions && reads && piSessionsDirectory ? new SessionLive({
     directory: piSessionsDirectory,
@@ -80,9 +83,11 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
       const receipts = await reads.all();
       const runViews = managedRunViews(sessions, workflow);
       return sessions.map(session => {
-        const view = withRunView(withReadState(session, receipts.get(session.key)), runViews.get(session.key));
+        const view = { ...withRunView(withReadState(session, receipts.get(session.key)), runViews.get(session.key)),
+          ...(session.managed && { job: goal(session.managed.requestId) }) };
         return { key: session.key, view, revision: JSON.stringify([session.revision, view.readAt, view.unread,
-          view.managed && { parentKey: view.managed.parentKey ?? null, isRoot: view.managed.isRoot ?? null }]),
+          view.managed && { parentKey: view.managed.parentKey ?? null, isRoot: view.managed.isRoot ?? null },
+          view.job && [view.job.status, view.job.updatedAt]]),
           requestId: session.managed?.requestId, transcript: session.managed ? session : undefined };
       });
     },
@@ -276,8 +281,9 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           await reads.prune(new Set(sessions.map(session => session.key)));
           const runViews = managedRunViews(sessions, workflow);
           // @relation(RF-SW-FLOOR-085, scope=line, role=Implementation)
-          sendJSON(200, { sessions: sessions.map(session =>
-            withRunView(withReadState(session, receipts.get(session.key)), runViews.get(session.key))) });
+          sendJSON(200, { sessions: sessions.map(session => ({
+            ...withRunView(withReadState(session, receipts.get(session.key)), runViews.get(session.key)),
+            ...(session.managed && { job: goal(session.managed.requestId) }) })) });
         // @relation(RF-SW-FLOOR-021, scope=range_end)
         } else {
           const statistics = /^\/api\/pi-sessions\/([a-f0-9]{64})\/statistics(\/responses)?$/.exec(pathname);
@@ -306,7 +312,9 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           const item = job(detail.summary.managed?.requestId);
           // @relation(RF-SW-FLOOR-085, scope=line, role=Implementation)
           const runViews = managedRunViews(await piSessions.list(), workflow);
-          sendJSON(200, { ...detail, summary: withRunView(withReadState(detail.summary, await reads.get(key)), runViews.get(key)),
+          sendJSON(200, { ...detail, summary: {
+            ...withRunView(withReadState(detail.summary, await reads.get(key)), runViews.get(key)),
+            ...(detail.summary.managed && { job: goal(detail.summary.managed.requestId) }) },
             job: item ? { status: item.status, cancelRequested: item.cancelRequested } : null,
             followup: tip === null && !detail.summary.managed && dispatch?.followupPi?.() ? followups.status(key) : null });
         }
