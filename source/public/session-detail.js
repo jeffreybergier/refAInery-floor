@@ -198,7 +198,9 @@ function delegationChart(spans, first, width) {
     }
     if (startMs !== null) group.append(chartNode('line', { x1: x(startMs), x2: x(startMs), y1: y - 4, y2: y + 4,
       class: 'statistics-stroke statistics-spawn-tick' }));
-    if (endMs !== null) group.append(chartNode('circle', { cx: x(endMs), cy: y, r: 3, class: 'statistics-fill' }));
+    // A non-scaling round cap stays circular when the timeline stretches.
+    if (endMs !== null) group.append(chartNode('path', { d: `M ${x(endMs)} ${y} h 0`,
+      class: 'statistics-stroke statistics-return-dot' }));
     chart.append(group);
   }
   const height = laneEnds.length * 15 + 1;

@@ -67,6 +67,7 @@
 .statistics-delegations { grid-column: 2; border-top: 1px solid var(--stats-line); margin-top: .3rem; }
 .statistics-delegations svg { overflow: visible; }
 .statistics-delegations line { stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.statistics-return-dot { fill: none; stroke-width: 6px; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 .statistics-gridline { stroke: var(--stats-line); vector-effect: non-scaling-stroke; }
 .statistics-fill { fill: var(--stats-accent); }
 .statistics-stroke { stroke: var(--stats-accent); }

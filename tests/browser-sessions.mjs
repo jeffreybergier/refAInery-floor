@@ -422,7 +422,12 @@ try {
   await subagents.waitFor();
   assert.equal(await subagents.locator('g').count(), 3);
   assert.equal(await subagents.locator('line:not(.statistics-spawn-tick)').count(), 1);
-  assert.equal(await subagents.locator('circle.statistics-fill').count(), 1);
+  const returnDot = subagents.locator('path.statistics-return-dot');
+  assert.equal(await returnDot.count(), 1);
+  assert.deepEqual(await returnDot.evaluate(node => {
+    const style = getComputedStyle(node);
+    return [style.vectorEffect, style.strokeLinecap, style.strokeWidth];
+  }), ['non-scaling-stroke', 'round', '6px']);
   const spawnTicks = await subagents.locator('line.statistics-spawn-tick').evaluateAll(nodes => nodes.map(node => ({
     x1: node.getAttribute('x1'), x2: node.getAttribute('x2'), y1: node.getAttribute('y1'),
   })));
