@@ -6,9 +6,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { connect } from 'node:net';
 import { access, chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { writeCatalog } from './helpers/catalog.mjs';
 
@@ -58,6 +60,8 @@ async function floorSandbox(t) {
   const config = join(root, 'config');
   await mkdir(config, { recursive: true });
   await writeCatalog(config);
+  await writeFile(join(config, 'agents.json'), JSON.stringify({ schemaVersion: 3,
+    agents: ['orchestrator', 'worker'], rootAgent: 'orchestrator', rootAgents: ['orchestrator'] }));
   await writeFile(join(config, 'host.json'), JSON.stringify({ schemaVersion: 1,
     defaultWorkingDirectory: root, defaultModel: { provider: 'loopback', model: 'fixture' },
     capacity: { loopback: 1 } }));
@@ -89,7 +93,7 @@ function startFloor(t, sandbox, keyFile, port) {
     }) };
 }
 
-test('the real headless FLOOR serves readiness through the real NOC hub', async t => {
+test('the real headless FLOOR serves readiness through the real NOC hub', { skip }, async t => {
   const { listenForFloor } = await import(join(nocRoot, 'source/floor-hub.js'));
   const sandbox = await floorSandbox(t);
   const keyFile = join(sandbox.root, 'module.key');
@@ -118,4 +122,80 @@ test('the real headless FLOOR serves readiness through the real NOC hub', async 
     return value.available ? value : false;
   });
   assert.equal(status.enabled, true, 'the reconnected view is live coordinator state');
+});
+
+test('NOC web and CLI submit to the same real headless FLOOR with no available provider seat', { skip }, async t => {
+  const { listenForFloor } = await import(join(nocRoot, 'source/floor-hub.js'));
+  const { createPatStore } = await import(join(nocRoot, 'source/pats.js'));
+  const { listenForWeb } = await import(join(nocRoot, 'source/web.js'));
+  const { listenForControl } = await import(join(nocRoot, 'source/control.js'));
+  const sandbox = await floorSandbox(t);
+  const keyFile = join(sandbox.root, 'module.key');
+  await writeFile(keyFile, `${key}\n`, { mode: 0o600 });
+  const hub = await listenForFloor({ port: 0, key });
+  t.after(hub.close);
+  const floor = startFloor(t, sandbox, keyFile, hub.port);
+  await floor.ready();
+  await poll('FLOOR registration', async () => (await hub.status()).enabled);
+  const pat = `rfn_${'a'.repeat(64)}`;
+  const pats = createPatStore(() => [pat]);
+  t.after(pats.close);
+  await pats.refresh();
+  const web = await listenForWeb({ hub, pats, port: 0 });
+  t.after(web.close);
+  const path = join(sandbox.root, 'noc', 'control.sock');
+  const control = await listenForControl({ hub, pats, path });
+  t.after(() => control.close());
+  const cli = (type, params) => new Promise((resolve, reject) => {
+    const socket = connect(path, () => socket.write(`${JSON.stringify({ type, pat, ...params })}\n`));
+    socket.setEncoding('utf8').setTimeout(3000, () => socket.destroy(new Error('Timeout')));
+    let reply = '';
+    socket.on('data', chunk => { reply += chunk; }).on('error', reject).on('end', () => resolve(JSON.parse(reply)));
+  });
+  const base = `http://127.0.0.1:${web.port}`;
+  const headers = { Authorization: `Bearer ${pat}` };
+  const read = resource => fetch(`${base}${resource}`, { headers });
+  const submit = params => fetch(`${base}/api/requests`, { method: 'POST', body: JSON.stringify(params),
+    headers: { ...headers, Origin: base, 'X-refAInery-Request': 'submit', 'Content-Type': 'application/json' } });
+  assert.deepEqual(await (await read('/api/roots')).json(), { defaultRoot: 'orchestrator', roots: ['orchestrator'] });
+  const goal = '  Multiline 目標\n  ' + 'a'.repeat(180) + ' PRIVATE_SUFFIX  ';
+  const cliGoal = `${goal} cli  `;
+  const body = { goal, root: 'orchestrator', priority: 'background' };
+  assert.equal((await submit({ ...body, root: 'worker', operationId: 'excluded' })).status, 400);
+  assert.equal((await cli('submit', { ...body, root: 'worker', operationId: 'excluded' })).status, 400);
+  assert.deepEqual(await (await read('/api/requests')).json(), []);
+  const holding = await (await submit({ ...body, operationId: 'occupy' })).json();
+  await poll('the fixture to occupy its only provider seat', async () => (await (await read(`/api/requests/${holding.requestId}`)).json()).status === 'running');
+  const webReply = await submit({ ...body, operationId: 'web' });
+  assert.equal(webReply.status, 202);
+  const fromWeb = await webReply.json();
+  const cliReply = await cli('submit', { ...body, goal: cliGoal, operationId: 'cli' });
+  assert.equal(cliReply.status, 202);
+  assert.notEqual(fromWeb.requestId, cliReply.body.requestId);
+  assert.equal(fromWeb.runId, null);
+  assert.equal(cliReply.body.runId, null);
+  const list = await (await read('/api/requests')).json();
+  for (const requestId of [fromWeb.requestId, cliReply.body.requestId]) {
+    const row = list.find(row => row.id === requestId);
+    assert.equal(row.status, 'queued');
+    assert.equal(row.title.length, 180);
+    assert.equal(row.title.includes('PRIVATE_SUFFIX'), false);
+    assert.equal('goal' in row || 'prompt' in row, false);
+  }
+  const db = new DatabaseSync(join(sandbox.root, 'state', 'coordinator.sqlite'), { readOnly: true });
+  try {
+    const get = db.prepare('SELECT prompt, root_agent, priority, source FROM requests WHERE id = ?');
+    for (const [id, prompt, source] of [[fromWeb.requestId, goal, 'web'], [cliReply.body.requestId, cliGoal, 'cli']]) {
+      assert.deepEqual({ ...get.get(id) }, { prompt, root_agent: body.root, priority: body.priority, source });
+    }
+  } finally { db.close(); }
+  const boundary = '🎯'.repeat(32768);
+  for (const [n, goal] of [undefined, 42, ' \n ', `${boundary}x`].entries()) {
+    const params = { ...body, goal, operationId: `invalid-${n}` };
+    assert.equal((await submit(params)).status, 400);
+    assert.equal((await cli('submit', params)).status, 400);
+  }
+  const boundaryBody = { ...body, goal: boundary, operationId: 'boundary' };
+  assert.equal((await submit(boundaryBody)).status, 202);
+  assert.equal((await cli('submit', boundaryBody)).status, 202);
 });

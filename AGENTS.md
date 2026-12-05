@@ -35,9 +35,10 @@
   review that profile for unattended use. Do not approve trust-gated workspace
   resources or enable MCP. Do not add `bash` to restricted agents implicitly.
 - Headless NOC mode (`npm run start:headless`) is the only FLOOR process allowed on
-  the NOC module channel, and `floor.status` is the only method it answers. Keep the
-  module key file private (owner-only, no symlink); never log it. The normal entry
-  point still owns the HTTP and control listeners until the web surface moves to NOC.
+  the NOC module channel. It owns the coordinator and answers status, root catalog,
+  submission, and active-request RPCs. Keep the module key file private (owner-only,
+  no symlink); never log it. The normal entry point still owns the production HTTP
+  and control listeners until cutover. Use separate state for any preview FLOOR.
 - Default host HTTP to `127.0.0.1`. A network bind makes the same unauthenticated
   API available on IPv4. Native production accepts submissions at startup;
   do not add a separate write mode or client-location rules. Keep the control

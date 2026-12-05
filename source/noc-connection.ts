@@ -27,14 +27,15 @@ export async function loadNocConfig(env = process.env) {
 interface FloorStatus { enabled: boolean; busy: boolean; halted: boolean }
 
 /** Reconnect without restarting or stopping FLOOR's coordinator. */
-export function connectToNoc({ key, port }: Awaited<ReturnType<typeof loadNocConfig>>, status: () => FloorStatus) {
+export function connectToNoc({ key, port }: Awaited<ReturnType<typeof loadNocConfig>>, status: () => FloorStatus,
+  operations: Record<string, (params: unknown) => unknown> = {}) {
   let stopped = false;
   let retry: NodeJS.Timeout | undefined;
   let socket: WebSocket | undefined;
   function connect() {
     const peer = new WebSocket(`ws://127.0.0.1:${port}/modules/floor`, protocol, {
       headers: { Authorization: `Bearer ${key}` }, handshakeTimeout: 3000,
-      maxPayload: 4096, perMessageDeflate: false,
+      maxPayload: 512 * 1024, perMessageDeflate: false,
     });
     socket = peer;
     let registered = false;
@@ -62,12 +63,20 @@ export function connectToNoc({ key, port }: Awaited<ReturnType<typeof loadNocCon
       }
       if (typeof message.id !== 'string' || typeof message.method !== 'string') { peer.terminate(); return; }
       const reply = { jsonrpc: '2.0', id: message.id };
-      if (message.method !== 'floor.status') {
-        peer.send(JSON.stringify({ ...reply, error: { code: -32601, message: 'Method not found' } }));
-      } else if (Object.hasOwn(message, 'params')) {
-        peer.send(JSON.stringify({ ...reply, error: { code: -32602, message: 'Invalid params' } }));
+      const send = (body: object) => {
+        if (peer.readyState === WebSocket.OPEN) peer.send(JSON.stringify({ ...reply, ...body }));
+      };
+      if (message.method === 'floor.status') {
+        send(Object.hasOwn(message, 'params') ? { error: { code: -32602, message: 'Invalid params' } } : { result: status() });
+      } else if (!Object.hasOwn(operations, message.method)) {
+        send({ error: { code: -32601, message: 'Method not found' } });
       } else {
-        peer.send(JSON.stringify({ ...reply, result: status() }));
+        const operation = operations[message.method]!;
+        void Promise.resolve().then(() => operation(message.params)).then(result => send({ result }), (error: unknown) => {
+          const status = typeof error === 'object' && error && 'status' in error ? error.status : 500;
+          send({ error: { code: status === 400 ? -32602 : -32000, message: 'FLOOR operation failed',
+            data: { status: [400, 404, 409, 503].includes(Number(status)) ? status : 500 } } });
+        });
       }
     });
     peer.on('close', () => {
