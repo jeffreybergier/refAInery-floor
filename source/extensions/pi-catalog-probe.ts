@@ -1,3 +1,4 @@
+// @relation(RF-SW-FLOOR-118, scope=range_start, role=Implementation)
 import { readFile } from "node:fs/promises";
 import { Type } from "typebox";
 import { workerRequest } from "../backend/pi-worker-protocol.ts";
@@ -32,3 +33,4 @@ export default async function catalogProbe(pi: PiExtension) {
     });
   });
 }
+// @relation(RF-SW-FLOOR-118, scope=range_end)

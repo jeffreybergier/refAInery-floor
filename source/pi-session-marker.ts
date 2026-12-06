@@ -1,3 +1,4 @@
+// @relation(RF-SW-FLOOR-124, scope=range_start, role=Implementation)
 export const managedEntryType = "refainery.session";
 
 export interface ManagedSession {
@@ -7,3 +8,4 @@ export interface ManagedSession {
   requestId?: string;
   agentId: string;
 }
+// @relation(RF-SW-FLOOR-124, scope=range_end, role=Implementation)

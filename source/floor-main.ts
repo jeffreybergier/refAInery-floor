@@ -3,10 +3,13 @@ import { connectToNoc, loadNocConfig } from './noc-connection.ts';
 import { priorities, type Priority } from './backend/scheduler.ts';
 import { openNocSessions } from './backend/noc-sessions.ts';
 
+// @relation(RF-SW-FLOOR-109, scope=range_start, role=Implementation)
 const operationId = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(value);
 const requestId = (value: unknown): value is string => typeof value === 'string' && /^request-[\w-]+$/.test(value);
+// @relation(RF-SW-FLOOR-109, scope=range_end)
 
+// @relation(RF-SW-FLOOR-108, scope=range_start, role=Implementation)
 async function main() {
   const config = await loadNocConfig();
   const dispatcher = new RequestDispatcher();
@@ -30,15 +33,23 @@ async function main() {
     });
     unsubscribe = dispatcher.onQueueChange(invalidate);
     dispatcher.resumeQueue();
+// @relation(RF-SW-FLOOR-108, scope=range_end)
+    // @relation(RF-SW-FLOOR-098, RF-SW-FLOOR-108, scope=range_start, role=Implementation)
     disconnect = connectToNoc(config, () => ({ enabled: !stopping && dispatcher.enabled(),
       busy: dispatcher.busy(), halted: dispatcher.halted() }), {
+    // @relation(RF-SW-FLOOR-098, RF-SW-FLOOR-108, scope=range_end)
+      // @relation(RF-SW-FLOOR-103, RF-SW-FLOOR-108, scope=range_start, role=Implementation)
       'floor.sessionSnapshot': sessions.snapshot,
       'floor.sessionOperation': sessions.operate,
+      // @relation(RF-SW-FLOOR-103, RF-SW-FLOOR-108, scope=range_end)
+      // @relation(RF-SW-FLOOR-107, RF-SW-FLOOR-108, scope=range_start, role=Implementation)
       'floor.sessionMonitor': active => {
         if (typeof active !== 'boolean') throw new SubmissionError(400, 'Invalid monitoring state.');
         sessions?.monitor(active);
         return { monitoring: active };
       },
+      // @relation(RF-SW-FLOOR-107, RF-SW-FLOOR-108, scope=range_end)
+      // @relation(RF-SW-FLOOR-109, scope=range_start, role=Implementation)
       'floor.roots': () => {
         const catalog = dispatcher.catalog();
         if (!dispatcher.enabled() || !catalog) throw new SubmissionError(503, 'FLOOR is unavailable.');
@@ -73,7 +84,11 @@ async function main() {
         return rows.map(({ request, status, runId }) => ({ id: request.id, root: request.rootAgent,
           priority: request.priority, status, runId, title: request.prompt.trim().replace(/\s+/g, ' ').slice(0, 180) }));
       },
+      // @relation(RF-SW-FLOOR-109, scope=range_end)
+    // @relation(RF-SW-FLOOR-107, scope=range_start, role=Implementation)
     }, { onDisconnect: () => sessions?.monitor(false) });
+    // @relation(RF-SW-FLOOR-107, scope=range_end)
+    // @relation(RF-SW-FLOOR-108, scope=range_start, role=Implementation)
     console.log('refAInery FLOOR: coordinator started in headless mode');
   } catch (error) {
     await stop();
@@ -85,3 +100,4 @@ main().catch(error => {
   console.error(error instanceof Error ? error.message : 'FLOOR startup failed.');
   process.exitCode = 1;
 });
+    // @relation(RF-SW-FLOOR-108, scope=range_end)

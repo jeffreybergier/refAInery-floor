@@ -1,3 +1,4 @@
+// @relation(RF-SW-FLOOR-114, RF-SW-FLOOR-115, scope=range_start, role=Implementation)
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,10 +8,14 @@ import { listenForWorker } from "./pi-worker-protocol.ts";
 import { hostResourceFlags, type HostPi } from "./host-models.ts";
 import { workflowToolNames } from "../extensions/workflow.ts";
 import type { ToolDescriptions } from "./agent-guidance.ts";
+// @relation(RF-SW-FLOOR-114, RF-SW-FLOOR-115, scope=range_end)
 
+// @relation(RF-SW-FLOOR-115, scope=range_start, role=Implementation)
 const probeExtension = fileURLToPath(new URL("../extensions/pi-catalog-probe.ts", import.meta.url));
 const probeTimeout = 30_000;
+// @relation(RF-SW-FLOOR-115, scope=range_end)
 
+// @relation(RF-SW-FLOOR-114, scope=range_start, role=Implementation)
 const limits = { entries: 128, name: 64, label: 32, text: 4096, guideline: 512, guidelines: 8, schema: 12_000 };
 const skillName = /^[\w][\w.-]{0,63}$/;
 
@@ -24,8 +29,11 @@ export interface SkillCatalogEntry {
 export interface PiCatalog {
   piVersion: string; probedAt: number; tools: ToolCatalogEntry[]; skills: SkillCatalogEntry[];
 }
+// @relation(RF-SW-FLOOR-114, scope=range_end)
+// @relation(RF-SW-FLOOR-115, scope=line, role=Implementation)
 export interface ProbeRequest { allowedAgents: string[]; descriptions: Partial<ToolDescriptions> }
 
+// @relation(RF-SW-FLOOR-114, scope=range_start, role=Implementation)
 const collapse = (value: unknown, max: number) =>
   typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "";
 /** Labels only: Pi resource paths and base directories never leave the probe process. */
@@ -70,7 +78,9 @@ export function shapePiCatalog(raw: { tools?: unknown; commands?: unknown }, piV
   skills.sort((a, b) => a.name.localeCompare(b.name));
   return { piVersion, probedAt: Date.now(), tools, skills };
 }
+// @relation(RF-SW-FLOOR-114, scope=range_end)
 
+// @relation(RF-SW-FLOOR-115, scope=range_start, role=Implementation)
 /** Ask the installed Pi, without a prompt or inference, which tools and skills it loads.
  * The probe loads the same profile resources a host job does, minus MCP and workspace trust.
  */
@@ -109,7 +119,9 @@ export async function readPiCatalog(pi: Pick<HostPi, "executable" | "env" | "ver
     await rm(tmp, { recursive: true, force: true });
   }
 }
+// @relation(RF-SW-FLOOR-115, scope=range_end)
 
+// @relation(RF-SW-FLOOR-119, scope=range_start, role=Implementation)
 /** One bounded, shared probe result for the settings view, serving the last good catalog on failure. */
 export class PiCatalogCache {
   private current?: PiCatalog;
@@ -132,3 +144,4 @@ export class PiCatalogCache {
     catch { return this.current; } // Pi may be busy or absent; the view still shows the agents.
   }
 }
+// @relation(RF-SW-FLOOR-119, scope=range_end)

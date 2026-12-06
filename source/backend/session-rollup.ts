@@ -1,12 +1,17 @@
+// @relation(RF-SW-FLOOR-085, RF-SW-FLOOR-094, RF-SW-FLOOR-095, scope=range_start, role=Implementation)
 import { createHash } from "node:crypto";
 import type { ManagedSession } from "../pi-session-marker.ts";
 import type { WorkflowCheckpoint } from "./agent-workflow.ts";
 import type { SessionSummary } from "./pi-session-index.ts";
 import { sessionExcerpt } from "./session-preview.ts";
+// @relation(RF-SW-FLOOR-085, RF-SW-FLOOR-094, RF-SW-FLOOR-095, scope=range_end)
 
+// @relation(RF-SW-FLOOR-085, RF-SW-FLOOR-094, scope=range_start, role=Implementation)
 export type WorkflowLookup = (runId: string) => WorkflowCheckpoint | undefined;
 export type ManagedTranscript = Pick<SessionSummary, "key" | "revision" | "managed">;
 type Agent = WorkflowCheckpoint["agents"][number];
+// @relation(RF-SW-FLOOR-085, RF-SW-FLOOR-094, scope=range_end)
+// @relation(RF-SW-FLOOR-094, scope=range_start, role=Implementation)
 
 export interface Delegation {
   id: string;
@@ -69,7 +74,9 @@ export function workflowTree(run: WorkflowCheckpoint, transcripts: Iterable<Mana
     return { root, rootStatus: statusOf(root), delegations };
   };
 }
+// @relation(RF-SW-FLOOR-094, scope=range_end)
 
+// @relation(RF-SW-FLOOR-085, scope=range_start, role=Implementation)
 export interface ManagedRunView {
   parentKey: string | null;
   isRoot: boolean;
@@ -141,7 +148,10 @@ export function managedRunViews(sessions: ManagedTranscript[], workflow?: Workfl
   }
   return views;
 }
+// @relation(RF-SW-FLOOR-085, scope=range_end)
 
+// @relation(RF-SW-FLOOR-095, scope=range_start, role=Implementation)
 export function rollupRevision(delegations: Delegation[], rootStatus?: string) {
   return createHash("sha256").update(JSON.stringify([rootStatus, delegations])).digest("base64url");
+// @relation(RF-SW-FLOOR-095, scope=range_end)
 }

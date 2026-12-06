@@ -12,6 +12,7 @@ import { requireText } from './storage.ts';
 import type { RequestDispatcher } from './web-dispatch.ts';
 import { managedRunViews, type ManagedRunView } from './session-rollup.ts';
 
+// @relation(RF-SW-FLOOR-103, scope=range_start, role=Implementation)
 export type GoalContext = { status: string; cancelRequested: boolean; error: string | null; rootAgent: string;
   priority: unknown; receivedAt: string; updatedAt: string };
 
@@ -29,11 +30,15 @@ function view({ revision, ...session }: SessionSummary, receipt?: SessionRead, r
     // Goal-card context from the request record: state, origin agent, priority and timing.
     ...(job && { job })};
 }
+// @relation(RF-SW-FLOOR-103, scope=range_end)
 
+// @relation(RF-SW-FLOOR-103, RF-SW-FLOOR-106, scope=range_start, role=Implementation)
 const keyPattern = /^[a-f0-9]{64}$/;
 const invalid = () => new PiSessionError(400, 'Invalid session operation.');
 const unavailable = () => new PiSessionError(503, 'Pi sessions are unavailable.');
+// @relation(RF-SW-FLOOR-103, RF-SW-FLOOR-106, scope=range_end)
 
+// @relation(RF-SW-FLOOR-103, scope=range_start, role=Implementation)
 /** All access to native session files, the index, Pi, and durable read state stays in FLOOR. */
 export async function openNocSessions(dispatch: RequestDispatcher, invalidate: () => void) {
   const proxies = await loadOpenRouterProxies(configRoot);
@@ -43,6 +48,8 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
   if (!receiptsStore) throw unavailable();
   const reads = receiptsStore;
   const followups = new SessionFollowups(invalidate);
+// @relation(RF-SW-FLOOR-103, scope=range_end)
+  // @relation(RF-SW-FLOOR-105, scope=range_start, role=Implementation)
   const catalogs = new PiCatalogCache(async () => {
     const pi = dispatch.pi(), configuration = dispatch.agents();
     if (!pi || !configuration) throw unavailable();
@@ -51,7 +58,9 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
       descriptions: configuration.guidance?.toolDescriptions ?? {},
     });
   });
+  // @relation(RF-SW-FLOOR-105, scope=range_end)
 
+  // @relation(RF-SW-FLOOR-107, scope=range_start, role=Implementation)
   let watcher: FSWatcher | undefined, changed: NodeJS.Timeout | undefined, monitoring = false, closed = false;
   function watchSessions() {
     if (watcher || closed || !monitoring) return;
@@ -65,7 +74,9 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
       active.on('close', () => { if (watcher === active) watcher = undefined; });
     } catch { /* Pi may create the session directory later; the next snapshot retries. */ }
   }
+  // @relation(RF-SW-FLOOR-107, scope=range_end)
 
+  // @relation(RF-SW-FLOOR-103, RF-SW-FLOOR-106, scope=range_start, role=Implementation)
   async function snapshot() {
     if (!dispatch.enabled()) throw unavailable();
     watchSessions();
@@ -73,6 +84,8 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     const receipts = await reads.all();
     const keys = new Set(sessions.map(session => session.key));
     if ([...receipts.keys()].some(key => !keys.has(key))) await reads.prune(keys);
+  // @relation(RF-SW-FLOOR-103, RF-SW-FLOOR-106, scope=range_end)
+    // @relation(RF-SW-FLOOR-103, RF-SW-FLOOR-104, scope=range_start, role=Implementation)
     // Child changes also invalidate the parent's workflow rollup. The internal
     // index revision itself is not exposed to clients.
     const runs = new Map<string, string[][]>();
@@ -96,7 +109,9 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
       return { id, title: prompt.trim().replace(/\s+/g, ' ').slice(0, 180), rootAgent, priority, status, runId, cancelRequested };
     }) };
   }
+    // @relation(RF-SW-FLOOR-103, RF-SW-FLOOR-104, scope=range_end)
 
+  // @relation(RF-SW-FLOOR-106, scope=range_start, role=Implementation)
   async function operate(params: unknown) {
     if (!dispatch.enabled()) throw unavailable();
     const { op, key, query, prompt } = (params ?? {}) as { op?: string; key?: string; query?: string; prompt?: unknown };
@@ -104,6 +119,8 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     if (query !== undefined && (typeof query !== 'string' || query.length > 4096)) throw invalid();
     const p = new URLSearchParams(query);
     if ([...p.keys()].some(name => p.getAll(name).length !== 1)) throw invalid();
+  // @relation(RF-SW-FLOOR-106, scope=range_end)
+    // @relation(RF-SW-FLOOR-105, scope=range_start, role=Implementation)
     if (op === 'config' && !key && [...p.keys()].every(name => name === 'refresh')) {
       const configuration = dispatch.agents(), host = dispatch.pi();
       if (!configuration || !host) throw unavailable();
@@ -125,6 +142,8 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
           grantedBy: configuration.agents.filter(agent => agent.skills?.includes(skill.name)).map(agent => agent.id) })),
       };
     }
+    // @relation(RF-SW-FLOOR-105, scope=range_end)
+    // @relation(RF-SW-FLOOR-106, scope=range_start, role=Implementation)
     if (op === 'read' && !p.size) {
       if (!key) {
         const sessions = await index.list();
@@ -168,6 +187,8 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
       job: item ? { status: item.status, cancelRequested: item.cancelRequested } : null,
       followup: tip === null && !detail.summary.managed && dispatch.followupPi() ? followups.status(key) : null };
   }
+    // @relation(RF-SW-FLOOR-106, scope=range_end)
+  // @relation(RF-SW-FLOOR-107, scope=range_start, role=Implementation)
   function monitor(active: boolean) {
     monitoring = active;
     if (active) watchSessions();
@@ -184,3 +205,4 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     await Promise.all([followups.close(), index.close()]);
   } };
 }
+  // @relation(RF-SW-FLOOR-107, scope=range_end)

@@ -1,22 +1,30 @@
 const byId = id => document.getElementById(id);
+// @relation(RF-SW-FLOOR-168, scope=line, role=Implementation)
 const sessionKeyPattern = /^[a-f0-9]{64}$/;
+// @relation(RF-SW-FLOOR-061,RF-SW-FLOOR-168, scope=line, role=Implementation)
 const sessionURL = key => `/sessions/${key}`;
 
+// @relation(RF-SW-FLOOR-173, scope=range_start, role=Implementation)
 function element(tag, text, className) {
   const node = document.createElement(tag);
   if (text != null) node.textContent = text;
   if (className) node.className = className;
   return node;
 }
+// @relation(RF-SW-FLOOR-173, scope=range_end)
 
+// @relation(RF-SW-FLOOR-170, scope=range_start, role=Implementation)
 function displayDate(value) {
   const date = new Date(value);
   return value != null && Number.isFinite(date.getTime()) ? date.toLocaleString() : '';
 }
+// @relation(RF-SW-FLOOR-170, scope=range_end)
 
+// @relation(RF-SW-FLOOR-174, scope=range_start, role=Implementation)
 function sessionBadge(managed) {
   return element('span', managed ? 'Managed' : 'Pi', `badge session-kind${managed ? ' session-kind-managed' : ''}`);
 }
+// @relation(RF-SW-FLOOR-174, scope=range_end)
 
 // @relation(RF-SW-FLOOR-085, scope=range_start, role=Implementation)
 const rootAgentId = 'agent-001';
@@ -84,18 +92,22 @@ function runUnits(items) {
 }
 // @relation(RF-SW-FLOOR-085, scope=range_end)
 
+// @relation(RF-SW-FLOOR-170, scope=range_start, role=Implementation)
 function modifiedTime(value) {
   const time = element('time', displayDate(value), 'text-body-secondary small');
   if (time.textContent) time.dateTime = new Date(value).toISOString();
   return time;
 }
+// @relation(RF-SW-FLOOR-170, scope=range_end)
 
+// @relation(RF-SW-FLOOR-169, scope=range_start, role=Implementation)
 async function read(url, signal) {
   const response = await fetch(url, { signal });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'Pi sessions are unavailable.');
   return data;
 }
+// @relation(RF-SW-FLOOR-169, scope=range_end)
 
 // @relation(RF-SW-FLOOR-027, scope=range_start, role=Implementation)
 async function markRead(url) {
@@ -109,6 +121,7 @@ const markSessionRead = key => markRead(`/api/pi-sessions/${key}/read`);
 const markAllSessionsRead = () => markRead('/api/pi-sessions/read');
 // @relation(RF-SW-FLOOR-027, scope=range_end)
 
+// @relation(RF-SW-FLOOR-060, scope=line, role=Implementation)
 // A fresh stream sends a baseline, so there is no need to buffer events while hidden.
 // @relation(RF-SW-FLOOR-060, scope=range_start, role=Implementation)
 function visibleSessionStream(url, baseline, handlers, fallback) {
@@ -143,6 +156,8 @@ function visibleSessionStream(url, baseline, handlers, fallback) {
 
 // @relation(RF-SW-FLOOR-060, scope=range_end)
 
+// @relation(RF-SW-FLOOR-055, scope=range_start, role=Implementation)
 function unreadBadge() {
   return element('span', 'Unread', 'badge session-unread');
 }
+// @relation(RF-SW-FLOOR-055, scope=range_end)

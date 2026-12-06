@@ -1,3 +1,4 @@
+// @relation(RF-SW-FLOOR-076, scope=range_start, role=Implementation)
 import { execFile } from "node:child_process";
 import { access, realpath, stat } from "node:fs/promises";
 import { constants } from "node:fs";
@@ -11,13 +12,18 @@ import type { AgentDefinition } from "./agent-config.ts";
 
 const exec = promisify(execFile);
 const providerId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+// @relation(RF-SW-FLOOR-076, scope=range_end)
+// @relation(RF-SW-FLOOR-073, scope=line, role=Implementation)
 // Use the user's Pi skills and extensions, but do not approve workspace resources.
 // @relation(RF-SW-FLOOR-073, scope=line, role=Implementation)
 export const hostResourceFlags = ["--no-approve", "--no-mcp", "--no-prompt-templates", "--no-themes"];
 
+// @relation(RF-SW-FLOOR-076, scope=range_start, role=Implementation)
 interface PiModel { provider: string; id: string; contextWindow: number; maxTokens: number; reasoning: boolean; input: ("text" | "image")[] }
 interface HostPolicy { defaultWorkingDirectory?: string; defaultModel?: ModelBinding; capacity: Record<string, number> }
+// @relation(RF-SW-FLOOR-076, scope=range_end)
 
+// @relation(RF-SW-FLOOR-076, scope=line, role=Implementation)
 /** Only refAInery policy lives here. Pi resolves all transports and credentials. */
 // @relation(RF-SW-FLOOR-076, scope=range_start, role=Implementation)
 async function hostPolicy(config: string): Promise<HostPolicy> {
@@ -44,11 +50,13 @@ async function hostPolicy(config: string): Promise<HostPolicy> {
 
 // @relation(RF-SW-FLOOR-076, scope=range_end)
 
+// @relation(RF-SW-FLOOR-076, scope=range_start, role=Implementation)
 export interface HostPi {
   executable: string; env: NodeJS.ProcessEnv; version: string;
   defaultWorkingDirectory: string; defaultModel: ModelBinding; capacity: Record<string, number>;
   resolve(agents: AgentDefinition[]): { agents: AgentDefinition[]; models: FrozenModel[] };
 }
+// @relation(RF-SW-FLOOR-076, scope=range_end)
 
 // @relation(RF-SW-FLOOR-076, scope=range_start, role=Implementation)
 export async function discoverHostPi(config: string): Promise<HostPi> {
@@ -71,9 +79,11 @@ export async function discoverHostPi(config: string): Promise<HostPi> {
     (await access(managed, constants.X_OK).then(() => managed, () => "pi"));
   // The reported version is recorded for status and catalog reporting only.
   // Any Pi that answers --version is used; discovery itself decides usability.
+// @relation(RF-SW-FLOOR-113, scope=range_start, role=Implementation)
   let version;
   try { version = (await exec(executable, ["--version"], { env, timeout: 10_000 })).stdout.trim(); }
   catch { throw new Error("Could not run host Pi; check REFAINERY_PI_BIN and PATH"); }
+// @relation(RF-SW-FLOOR-113, scope=range_end)
   // A neutral cwd avoids loading project-specific model or context state during discovery.
   const rpc = new PiRpc(executable, [...hostResourceFlags, "--offline", "--no-session", "--no-context-files"], home, env);
   let models: PiModel[], selected: PiModel | undefined;
@@ -81,8 +91,10 @@ export async function discoverHostPi(config: string): Promise<HostPi> {
     ({ models } = await rpc.command<{ models: PiModel[] }>("get_available_models"));
     ({ model: selected } = await rpc.command<{ model?: PiModel }>("get_state"));
   } finally { await rpc.close(); }
+// @relation(RF-SW-FLOOR-113, scope=range_start, role=Implementation)
   const defaultModel = policy.defaultModel ?? (selected && { provider: selected.provider, model: selected.id });
   if (!defaultModel) throw new Error("No default model is configured in host Pi");
+// @relation(RF-SW-FLOOR-113, scope=range_end)
   const byKey = new Map(models.map(model => [bindingKey({ provider: model.provider, model: model.id }), model]));
   return { executable, env, version, defaultWorkingDirectory, defaultModel,
     capacity: Object.fromEntries([...new Set(models.map(m => m.provider))].map(id =>

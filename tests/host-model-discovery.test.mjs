@@ -125,6 +125,33 @@ test('any Pi version is accepted and only reported, never gated', async t => {
   assert.ok(argvRecord.argv.includes('--offline'));
 });
 
+// @relation(RF-SWT-FLOOR-093, scope=range_start, role=Test)
+test('an absent or unusable host Pi is a startup error, never a silent default', async t => {
+  const previous = process.env.REFAINERY_PI_BIN;
+  const missing = join(await mkdtemp(join(tmpdir(), 'refainery-discovery-missing-')), 'absent-pi');
+  process.env.REFAINERY_PI_BIN = missing;
+  t.after(() => { if (previous === undefined) delete process.env.REFAINERY_PI_BIN; else process.env.REFAINERY_PI_BIN = previous; });
+  const config = await configDir(t);
+  await assert.rejects(discoverHostPi(config), /Could not run host Pi; check REFAINERY_PI_BIN and PATH/);
+  // Nothing was recorded about a Pi that never answered, and no policy was invented.
+  assert.equal(await readFile(join(config, 'host.json'), 'utf8').catch(() => null), null);
+});
+
+test('a host with neither a configured nor a selected model cannot be discovered', async t => {
+  const config = await configDir(t);
+  // Pi answers, and it answers with a model list, but it has no selected model.
+  const { executable } = await fakePi(t, { models: [model('fixture', 'm')], selected: null });
+  useFakePi(t, executable);
+  await assert.rejects(discoverHostPi(config), /No default model is configured in host Pi/);
+
+  // An explicit policy default satisfies the same check with no selected model.
+  await writeFile(join(config, 'host.json'), JSON.stringify({
+    schemaVersion: 1, defaultModel: { provider: 'fixture', model: 'm' },
+  }));
+  assert.deepEqual((await discoverHostPi(config)).defaultModel, { provider: 'fixture', model: 'm' });
+});
+// @relation(RF-SWT-FLOOR-093, scope=range_end)
+
 // @relation(RF-SWT-FLOOR-054, scope=line, role=Test)
 test('absent policy defaults to one seat per provider, the selected model, and offline non-persisted discovery', async t => {
   const models = [

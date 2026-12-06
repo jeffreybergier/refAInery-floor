@@ -1,3 +1,4 @@
+// @relation(RF-SW-FLOOR-126, scope=range_start, role=Implementation)
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdir, open, readdir, realpath } from "node:fs/promises";
@@ -27,12 +28,14 @@ export interface SessionSummary {
 interface Row { path: string; fingerprint: string; summary: string }
 const missing = (error: unknown) => ["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "");
 const keyFor = (root: string, path: string) => createHash("sha256").update(join(root, path)).digest("hex");
+// @relation(RF-SW-FLOOR-126, scope=range_end, role=Implementation)
 
 export class PiSessionError extends Error {
   readonly status: number;
   constructor(status: number, message: string) { super(message); this.status = status; }
 }
 
+// @relation(RF-SW-FLOOR-122, RF-SW-FLOOR-021, scope=range_start, role=Implementation)
 /** Pi writes JSONL; never treat an in-flight tail as a persisted record. */
 function* records(content: string) {
   let start = 0, line = 0;
@@ -48,20 +51,26 @@ function* records(content: string) {
     yield { line, entry };
   }
 }
+// @relation(RF-SW-FLOOR-122, RF-SW-FLOOR-021, scope=range_end, role=Implementation)
 
+// @relation(RF-SW-FLOOR-122, RF-SW-FLOOR-021, scope=range_start, role=Implementation)
 function headerEntry(value: Entry | null | undefined): (Entry & { id: string; cwd: string }) | undefined {
   if (value?.type === "session" && typeof value.id === "string" && typeof value.cwd === "string") {
     return value as Entry & { id: string; cwd: string };
   }
 }
+// @relation(RF-SW-FLOOR-122, RF-SW-FLOOR-021, scope=range_end, role=Implementation)
 
+// @relation(RF-SW-FLOOR-123, scope=range_start, role=Implementation)
 const messageText = (message: Entry) => typeof message.content === "string" ? message.content : Array.isArray(message.content)
   ? message.content.flatMap(block => block?.type === "text" && typeof block.text === "string" ? [block.text] : []).join(" ") : "";
 
 const isAnswer = (message: Entry | null | undefined): message is Entry => message?.role === "assistant" && !message.errorMessage &&
   (message.stopReason == null || message.stopReason === "stop") &&
   !(Array.isArray(message.content) && message.content.some(block => block?.type === "toolCall"));
+// @relation(RF-SW-FLOOR-123, scope=range_end, role=Implementation)
 
+// @relation(RF-SW-FLOOR-123, scope=range_start, role=Implementation)
 function describe(header: NonNullable<ReturnType<typeof headerEntry>>, lines: Iterable<{ line: number; entry: Entry | null }>,
   key: string, modified: number, revision: string) {
   let name = "", preview = "", promptPreview = "", managed: ManagedSession | null = null, firstPrompt: number | undefined;
@@ -82,6 +91,8 @@ function describe(header: NonNullable<ReturnType<typeof headerEntry>>, lines: It
       }
       if (!preview) preview = text.trim().replace(/\s+/g, " ").slice(0, 180);
     }
+// @relation(RF-SW-FLOOR-123, scope=range_end, role=Implementation)
+// @relation(RF-SW-FLOOR-124, scope=range_start, role=Implementation)
     if (!managed && entry?.type === "custom" && entry.customType === managedEntryType) {
       const data = object(entry.data);
       if (data?.v === 1 && data.sessionId === header.id && typeof data.runId === "string" && typeof data.agentId === "string") {
@@ -90,6 +101,8 @@ function describe(header: NonNullable<ReturnType<typeof headerEntry>>, lines: It
         byId.clear();
       }
     }
+// @relation(RF-SW-FLOOR-124, scope=range_end, role=Implementation)
+// @relation(RF-SW-FLOOR-123, scope=range_start, role=Implementation)
   }
   const summary: SessionSummary = { key, sessionId: header.id, cwd: header.cwd, title: name || preview || "Untitled session", modified, revision, managed };
   if (!managed) {
@@ -114,7 +127,9 @@ function describe(header: NonNullable<ReturnType<typeof headerEntry>>, lines: It
   }
   return { summary, name, goal: managed ? firstPrompt : undefined };
 }
+// @relation(RF-SW-FLOOR-123, scope=range_end, role=Implementation)
 
+// @relation(RF-SW-FLOOR-125, scope=range_start, role=Implementation)
 function parseTranscript(content: string, key: string, modified: number, revision: string) {
   const lines = records(content);
   const header = headerEntry(lines.next().value?.entry);
@@ -132,15 +147,20 @@ function parseTranscript(content: string, key: string, modified: number, revisio
   const latest = entries.at(-1);
   const tips = byId.size ? entries.filter(record => record === latest ||
     (typeof record.entry.id === "string" && !parents.has(record.entry.id))) : [];
+// @relation(RF-SW-FLOOR-125, scope=range_end, role=Implementation)
+// @relation(RF-SW-FLOOR-122, scope=range_start, role=Implementation)
   const complete = content.slice(0, content.lastIndexOf("\n") + 1);
   const fingerprint = cursorHash(complete);
+// @relation(RF-SW-FLOOR-122, scope=range_end, role=Implementation)
   const description = describe(header, entries, key, modified, revision);
   let statistics: ReturnType<typeof sessionStatistics> | undefined;
   return { ...description, entries, byId, latest, tips, unreadable, complete, fingerprint,
     statistics: () => statistics ??= sessionStatistics(header, entries, unreadable, !!description.summary.managed) };
 }
 
+// @relation(RF-SW-FLOOR-122, scope=line, role=Implementation)
 const cursorHash = (value: string) => createHash("sha256").update(value).digest("base64url");
+// @relation(RF-SW-FLOOR-029, scope=line, role=Implementation)
 export const cursorPattern = /^\d{1,12}\.\d{1,9}\.[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$/;
 
 /** A read-only projection. Only list metadata lives in SQLite; entry bodies come from Pi. */
@@ -179,14 +199,17 @@ export class PiSessionIndex {
 
   // @relation(RF-SW-FLOOR-048, scope=range_end)
 
+// @relation(RF-SW-FLOOR-126, scope=range_start, role=Implementation)
   /** A null fingerprint requests just the stat, without reading any transcript bytes. */
   private async read(root: string, path: string, fingerprint?: string | null) {
     const file = join(root, path);
     // Pi can also store files directly in a custom session root. Do not follow a
     // substituted project directory or a symlink in place of a session file.
     if ((await realpath(dirname(file))) !== dirname(file)) return null;
+// @relation(RF-SW-FLOOR-126, scope=range_end, role=Implementation)
     // @relation(RF-SW-FLOOR-022, scope=line, role=Implementation)
     const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+// @relation(RF-SW-FLOOR-126, scope=range_start, role=Implementation)
     try {
       const stat = await handle.stat({ bigint: true });
       if (!stat.isFile()) return null;
@@ -194,7 +217,9 @@ export class PiSessionIndex {
       return { current, modified: Number(stat.mtimeMs), content: fingerprint === null || current === fingerprint ? null : await handle.readFile("utf8") };
     } finally { await handle.close(); }
   }
+// @relation(RF-SW-FLOOR-126, scope=range_end, role=Implementation)
 
+// @relation(RF-SW-FLOOR-126, scope=range_start, role=Implementation)
   list(): Promise<SessionSummary[]> {
     return this.scanning ??= this.refresh().finally(() => { this.scanning = undefined; });
   }
@@ -202,7 +227,9 @@ export class PiSessionIndex {
   private lookup(key: string) {
     return this.db?.prepare("SELECT path FROM sessions WHERE key = ?").get(key) as { path: string } | undefined;
   }
+// @relation(RF-SW-FLOOR-126, scope=range_end, role=Implementation)
 
+// @relation(RF-SW-FLOOR-126, scope=range_start, role=Implementation)
   /** Current transcript revision for one indexed session, or null when it is gone. */
   async revision(key: string) {
     if (!this.db) await this.list();
@@ -215,12 +242,15 @@ export class PiSessionIndex {
       .catch(error => { if (!missing(error)) throw error; return null; });
     return found?.current ?? null;
   }
+// @relation(RF-SW-FLOOR-126, scope=range_end, role=Implementation)
 
+// @relation(RF-SW-FLOOR-126, scope=range_start, role=Implementation)
   private async refresh() {
     const db = await this.initialize();
     const previous = new Map((db.prepare("SELECT key, path, fingerprint, summary FROM sessions").all() as unknown as (Row & { key: string })[])
       .map(row => [row.key, row]));
     const current = new Map<string, Row>();
+// @relation(RF-SW-FLOOR-126, scope=range_end, role=Implementation)
     // @relation(RF-SW-FLOOR-021, scope=range_start, role=Implementation)
     const root = await realpath(this.root).catch(error => { if (!missing(error)) throw error; return null; });
     if (root) {
@@ -263,6 +293,7 @@ export class PiSessionIndex {
     // @relation(RF-SW-FLOOR-048, scope=range_end)
   }
 
+// @relation(RF-SW-FLOOR-126, scope=range_start, role=Implementation)
   private async loadTranscript(key: string, cache = true) {
     if (!this.db) await this.list();
     let row = this.lookup(key);
@@ -280,6 +311,7 @@ export class PiSessionIndex {
     if (cache && found.content !== null) this.snapshot = found.content.length <= 8 * 1024 * 1024 ? snapshot : undefined;
     return { snapshot, file: join(root, path) };
   }
+// @relation(RF-SW-FLOOR-126, scope=range_end, role=Implementation)
 
   // @relation(RF-SW-FLOOR-019, scope=range_start, role=Implementation)
   async followupTarget(key: string) {
@@ -296,6 +328,7 @@ export class PiSessionIndex {
 
   // @relation(RF-SW-FLOOR-019, scope=range_end)
 
+// @relation(RF-SW-FLOOR-127, scope=range_start, role=Implementation)
   private async rollup(managed: ManagedSession | null) {
     const run = managed && this.workflow?.(managed.runId);
     if (!run || run.requestId !== managed?.requestId ||
@@ -317,11 +350,15 @@ export class PiSessionIndex {
     }
     return tree;
   }
+// @relation(RF-SW-FLOOR-127, scope=range_end, role=Implementation)
 
+// @relation(RF-SW-FLOOR-127, scope=range_start, role=Implementation)
   private statisticsRevision(fingerprint: string, tree: Awaited<ReturnType<PiSessionIndex["rollup"]>>) {
     return tree ? cursorHash(`${fingerprint}:${rollupRevision(tree.delegations, tree.rootStatus)}`) : fingerprint;
   }
+// @relation(RF-SW-FLOOR-127, scope=range_end, role=Implementation)
 
+// @relation(RF-SW-FLOOR-130, scope=range_start, role=Implementation)
   async statistics(key: string) {
     const { snapshot } = await this.loadTranscript(key);
     const root = snapshot.statistics();
@@ -331,7 +368,9 @@ export class PiSessionIndex {
     const estimate = await this.pricing?.load();
     const baseline = estimate?.(root.pricingRecords, root.summary.usage.records);
     if (!tree) return { revision, ...root.summary, baseline };
+// @relation(RF-SW-FLOOR-130, scope=range_end, role=Implementation)
 
+// @relation(RF-SW-FLOOR-130, scope=range_start, role=Implementation)
     const included = [root];
     const keys = new Set([key]);
     const agents: { id: string; title: string; agent: string; depth: number; key: string | null;
@@ -361,7 +400,9 @@ export class PiSessionIndex {
     return { revision, ...root.summary, baseline, rollup: { ...combined, agents, missing,
       baseline: estimate?.(included.flatMap(session => session.pricingRecords), combined.usage.records) } };
   }
+// @relation(RF-SW-FLOOR-130, scope=range_end, role=Implementation)
 
+// @relation(RF-SW-FLOOR-129, scope=range_start, role=Implementation)
   async responseUsage(key: string, offset: number) {
     const { snapshot } = await this.loadTranscript(key);
     const { responses } = snapshot.statistics();
@@ -369,6 +410,7 @@ export class PiSessionIndex {
     const next = offset + page.length;
     return { revision: snapshot.fingerprint, responses: page, nextOffset: next < responses.length ? next : null };
   }
+// @relation(RF-SW-FLOOR-129, scope=range_end, role=Implementation)
 
   async detail(key: string, tip: number | null, offset: number, filters: TranscriptFilters, after?: string) {
     const { snapshot } = await this.loadTranscript(key);
@@ -391,6 +433,7 @@ export class PiSessionIndex {
       branch.reverse();
     }
     // @relation(RF-SW-FLOOR-022, scope=range_end)
+// @relation(RF-SW-FLOOR-128, scope=range_start, role=Implementation)
     const tree = await this.rollup(summary.managed);
     const groups: NonNullable<typeof tree>["delegations"][] = [];
     for (const child of tree?.delegations ?? []) {
@@ -406,6 +449,7 @@ export class PiSessionIndex {
         key: transcript.key, sessionId, revision: cursorHash(`${transcript.revision}:${rollupRevision(descendants)}`),
       } };
     });
+// @relation(RF-SW-FLOOR-128, scope=range_end, role=Implementation)
     // @relation(RF-SW-FLOOR-029, scope=range_start, role=Implementation)
     const { complete, fingerprint } = snapshot;
     const scope = cursorHash(JSON.stringify([key, tip, filters.tier, filters.order, filters.errors, filters.usage, goal]));
@@ -438,19 +482,25 @@ export class PiSessionIndex {
     // @relation(RF-SW-FLOOR-042, scope=line, role=Implementation)
     return { summary: filters.tier === 1 ? { ...withoutPreviews, title: name || "Untitled session" }
       : tip === null ? summary : withoutPreviews,
+// @relation(RF-SW-FLOOR-127, RF-SW-FLOOR-128, scope=range_start, role=Implementation)
       statisticsRevision: this.statisticsRevision(fingerprint, tree),
       ...(delegations.length ? { delegations } : {}),
+// @relation(RF-SW-FLOOR-127, RF-SW-FLOOR-128, scope=range_end, role=Implementation)
       unreadable: filters.errors || filters.tier >= 3 ? unreadable : 0,
+      // @relation(RF-SW-FLOOR-125, RF-SW-FLOOR-029, scope=range_start, role=Implementation)
       tip: tips.length ? selected?.line ?? null : null, latest: tips.length ? latest?.line ?? null : null,
       pageTip: selected?.line ?? null,
       tips: choices.map(({ line, entry }) => ({ line, id: typeof entry.id === "string" ? entry.id : undefined,
         timestamp: typeof entry.timestamp === "string" ? entry.timestamp : undefined })), cursor,
+      // @relation(RF-SW-FLOOR-125, RF-SW-FLOOR-029, scope=range_end)
       // @relation(RF-SW-FLOOR-029, scope=line, role=Implementation)
       ...(after ? { reset: !delta, deltaMore } : {}),
       ...(delta ?? transcriptPage(branch, summary.managed, goal, filters, offset, receipts)) };
   }
 
+// @relation(RF-SW-FLOOR-126, scope=range_start, role=Implementation)
   async close() {
     try { await this.scanning; } finally { this.db?.close(); this.db = undefined; this.snapshot = undefined; }
   }
+// @relation(RF-SW-FLOOR-126, scope=range_end, role=Implementation)
 }

@@ -107,6 +107,10 @@ function startFloor(t, sandbox, keyFile, port) {
   const state = () => child.exitCode === null && child.signalCode === null ? 'running'
     : `exited ${child.exitCode ?? child.signalCode}`;
   return { state, stop,
+    // The entry point owns its own shutdown, so a real signal is the only way to end it.
+    kill: signal => child.kill(signal),
+    exited: () => child.exitCode !== null || child.signalCode !== null ? Promise.resolve() : once(child, 'exit'),
+    logs: () => logging.output,
     ready: () => poll('FLOOR headless startup', () => {
       if (/headless mode/.test(logging.output)) return true;
       if (state() !== 'running') throw new Error(`FLOOR ${state()}: ${logging.output}`);
@@ -114,6 +118,7 @@ function startFloor(t, sandbox, keyFile, port) {
     }) };
 }
 
+// @relation(RF-SWT-FLOOR-080, scope=range_start, role=Test)
 test('the real headless FLOOR serves readiness through the real NOC hub', { skip }, async t => {
   const { listenForFloor } = await import(join(nocRoot, 'source/floor-hub.js'));
   const sandbox = await floorSandbox(t);
@@ -144,6 +149,7 @@ test('the real headless FLOOR serves readiness through the real NOC hub', { skip
   });
   assert.equal(status.enabled, true, 'the reconnected view is live coordinator state');
 });
+// @relation(RF-SWT-FLOOR-080, scope=range_end)
 
 async function deployment(t) {
   const { listenForFloor } = await import(join(nocRoot, 'source/floor-hub.js'));
@@ -154,6 +160,119 @@ async function deployment(t) {
   t.after(hub.close);
   return { hub, sandbox, keyFile };
 }
+
+// @relation(RF-SWT-FLOOR-081, scope=range_start, role=Test)
+test('the headless entry point wires the coordinator to the NOC module channel', { skip, timeout: 60000 }, async t => {
+  const { hub, sandbox, keyFile } = await deployment(t);
+  const files = await piSessionsFixture(sandbox.root);
+  const floor = startFloor(t, sandbox, keyFile, hub.port);
+  await floor.ready();
+  await poll('FLOOR registration', async () => (await hub.status()).enabled);
+
+  // Roots and active goals come from the coordinator's own configuration and queue.
+  assert.deepEqual((await hub.call('floor.roots')).result, { defaultRoot: 'orchestrator', roots: ['orchestrator'] });
+  const submitted = (await hub.call('floor.submit', { goal: '  Prove   the wiring  ', root: 'orchestrator',
+    priority: 'background', source: 'web', operationId: 'headless-wiring' })).result;
+  assert.deepEqual(submitted, { requestId: submitted.requestId, runId: null, status: 'queued' });
+  const started = await poll('the request to leave the queue', async () => {
+    const state = (await hub.call('floor.requestState', { id: submitted.requestId })).result;
+    return state && state.status !== 'queued' ? state : false;
+  });
+  assert.equal(started.cancelRequested, false);
+  const active = (await hub.call('floor.requests')).result;
+  assert.deepEqual(active.map(row => row.id), [submitted.requestId]);
+  assert.equal(active[0].title, 'Prove the wiring');
+  assert.equal(active[0].root, 'orchestrator');
+  assert.deepEqual(await hub.call('floor.requestState', { id: 'bogus' }), { status: 400 },
+    'a malformed request id is refused before the queue is read');
+  assert.deepEqual(await hub.call('floor.requestState', { id: 'request-never-queued' }), { status: 404 },
+    'an unknown request is a definite not-found');
+  assert.deepEqual(await hub.call('floor.requests', { id: 'request-never-queued' }), { status: 404 },
+    'an unknown active-goal id is a definite not-found');
+
+  const cancelled = await hub.call('floor.cancel',
+    { requestId: submitted.requestId, operationId: 'headless-cancel' });
+  assert.deepEqual(cancelled.result, { requestId: submitted.requestId, cancellationAccepted: true });
+  await poll('the cancellation to be recorded', async () =>
+    (await hub.call('floor.requestState', { id: submitted.requestId })).result.cancelRequested);
+
+  // The entry point, not NOC, is what validates what reaches the dispatcher.
+  for (const params of [undefined, null, {}, { goal: '   ', operationId: 'x1', source: 'web' },
+    { goal: '', root: 'orchestrator', operationId: 'x1', source: 'web' },
+    { goal: 'x', root: 'not/allowed', operationId: 'x1', source: 'web' },
+    { goal: 'x', root: 'orchestrator', priority: 'urgent', operationId: 'x1', source: 'web' },
+    { goal: 'x', root: 'orchestrator', operationId: 'x1' },
+    { goal: 'x', root: 'orchestrator', operationId: 'x1', source: 'telegram' },
+    { goal: 'x'.repeat(65537), root: 'orchestrator', operationId: 'x1', source: 'cli' }]) {
+    assert.deepEqual(await hub.call('floor.submit', params), { status: 400 },
+      `submission refuses ${JSON.stringify(params)?.slice(0, 40)}`);
+  }
+  for (const params of [{ requestId: submitted.requestId }, { operationId: 'x1' },
+    { requestId: 'nope', operationId: 'x1' }]) {
+    assert.deepEqual(await hub.call('floor.cancel', params), { status: 400 },
+      `cancellation refuses ${JSON.stringify(params)}`);
+  }
+  assert.deepEqual(await hub.call('floor.cancel', { requestId: 'request-nope', operationId: 'x1' }),
+    { status: 404 }, 'cancelling an unknown request is a definite not-found');
+  assert.deepEqual(await hub.call('floor.sessionMonitor', 'yes'), { status: 400 },
+    'monitoring is a boolean, not a truthy value');
+
+  // Sessions are read from the coordinator's Pi history, never from NOC.
+  const snapshot = await hub.call('floor.sessionSnapshot');
+  assert.deepEqual(snapshot.result.rows.map(row => row.session.sessionId).sort(), ['desktop', 'managed']);
+  assert(snapshot.result.rows.every(row => row.session.unread));
+  const managed = snapshot.result.rows.find(row => row.session.managed).session.key;
+  assert.match(JSON.stringify((await hub.call('floor.sessionOperation',
+    { op: 'detail', key: managed, query: 'tier=2' })).result.entries), /Latest reply/);
+  assert.deepEqual(await hub.call('floor.sessionOperation', { op: 'detail', key: 'not-a-key' }),
+    { status: 400, detail: 'Invalid session operation.' },
+    'a malformed session selection is refused at the module boundary');
+  assert.deepEqual(await hub.call('floor.sessionOperation', { op: 'detail', key: 'f'.repeat(64) }),
+    { status: 404, detail: 'Session not found.' }, 'an unknown session is a definite not-found');
+  assert.deepEqual(await hub.call('floor.sessionOperation', {}),
+    { status: 400, detail: 'Invalid session operation.' });
+
+  // NOC's monitoring switch reaches FLOOR's file watcher and back over the channel.
+  const invalidated = new Promise(resolve => {
+    const off = hub.onFloorChange(kind => { if (kind === 'invalidate') { off(); resolve(true); } });
+  });
+  assert.deepEqual((await hub.setSessionMonitoring(true)).result, { monitoring: true });
+  await appendFile(files.desktop, jsonl(message('assistant', 'live-append', 'ask', 'Saved while NOC was watching')));
+  assert.equal(await invalidated, true, 'a saved transcript change invalidates NOC through the module channel');
+
+  // SIGTERM shuts the entry point down in order and releases the module channel.
+  floor.kill('SIGTERM');
+  await floor.exited();
+  assert.equal(floor.state(), 'exited 0', floor.logs());
+  await poll('NOC to notice the disconnect', async () => !hub.floorConnected());
+  assert.deepEqual(await hub.status(), { available: false }, 'a stopped FLOOR is unavailable, never an empty view');
+});
+// @relation(RF-SWT-FLOOR-081, scope=range_end)
+
+// @relation(RF-SWT-FLOOR-078, scope=range_start, role=Test)
+test('the headless entry point refuses an unusable module key and survives a missing hub', { skip, timeout: 40000 }, async t => {
+  const { hub, sandbox } = await deployment(t);
+  const worldReadable = join(sandbox.root, 'public.key');
+  await writeFile(worldReadable, `${key}\n`, { mode: 0o644 });
+  const exposed = startFloor(t, sandbox, worldReadable, hub.port);
+  await exposed.exited();
+  assert.equal(exposed.state(), 'exited 1');
+  assert.match(exposed.logs(), /private, owned file containing 64 lowercase hex digits/);
+
+  const missing = startFloor(t, sandbox, join(sandbox.root, 'absent.key'), hub.port);
+  await missing.exited();
+  assert.equal(missing.state(), 'exited 1');
+  assert.match(missing.logs(), /module key/);
+
+  const usable = join(sandbox.root, 'usable.key');
+  await writeFile(usable, `${key}\n`, { mode: 0o600 });
+  const started = startFloor(t, sandbox, usable, hub.port);
+  await started.ready();
+  assert.equal(started.state(), 'running');
+  started.kill('SIGTERM');
+  await started.exited();
+});
+// @relation(RF-SWT-FLOOR-078, scope=range_end)
 
 async function clients(t, sandbox, hub) {
   const { createPatStore } = await import(join(nocRoot, 'source/pats.js'));
@@ -184,6 +303,7 @@ async function clients(t, sandbox, hub) {
   return { base, pat, read, post, submit, cancel, cli };
 }
 
+// @relation(RF-SWT-FLOOR-083, scope=range_start, role=Test)
 test('NOC serves filtered transcripts, inline media, configuration, and durable read receipts through FLOOR', { skip, timeout: 20000 }, async t => {
   const { hub, sandbox, keyFile } = await deployment(t);
   const files = await piSessionsFixture(sandbox.root);
@@ -299,7 +419,9 @@ test('NOC serves filtered transcripts, inline media, configuration, and durable 
     assert.equal(await page.getByText('No saved Pi sessions.').count(), 0);
   }
 });
+// @relation(RF-SWT-FLOOR-083, scope=range_end)
 
+// @relation(RF-SWT-FLOOR-082, scope=range_start, role=Test)
 test('NOC web and CLI submit to the same real headless FLOOR with no available provider seat', { skip }, async t => {
   const { hub, sandbox, keyFile } = await deployment(t);
   const floor = startFloor(t, sandbox, keyFile, hub.port);
@@ -350,6 +472,7 @@ test('NOC web and CLI submit to the same real headless FLOOR with no available p
   assert.equal(same.status, 202);
   assert.deepEqual(same.body, await (await submit(boundaryBody)).json(), 'switching clients does not create a second operation');
 });
+// @relation(RF-SWT-FLOOR-082, scope=range_end)
 
 // Forward real RPC frames except for one selected command or its application reply.
 async function faultLink(t, hub) {
@@ -389,6 +512,7 @@ async function faultLink(t, hub) {
     dropped: () => dropped };
 }
 
+// @relation(RF-SWT-FLOOR-079, scope=range_start, role=Test)
 test('durable submit and cancel survive a lost reply, FLOOR crash and reconnect without reapplying', { skip }, async t => {
   const { hub, sandbox, keyFile } = await deployment(t);
   const link = await faultLink(t, hub);
@@ -465,3 +589,4 @@ test('durable submit and cancel survive a lost reply, FLOOR crash and reconnect 
   assert.deepEqual(await (await read(`/api/request-state/${accepted.requestId}`)).json(),
     { id: accepted.requestId, status: 'cancelled', runId: null, cancelRequested: true });
 });
+// @relation(RF-SWT-FLOOR-079, scope=range_end)

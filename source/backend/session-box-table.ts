@@ -1,5 +1,8 @@
+// @relation(RF-SW-FLOOR-096, scope=range_start, role=Implementation)
 import type { StateBlock } from "markdown-it";
+// @relation(RF-SW-FLOOR-096, scope=range_end)
 
+// @relation(RF-SW-FLOOR-096, scope=range_start, role=Implementation)
 interface Frame { top: string; divider: string; bottom: string; bar: string; stroke: string }
 const square: Frame = { top: "┌┬┐", divider: "├┼┤", bottom: "└┴┘", bar: "│", stroke: "─" };
 const frames = new Map<string, Frame>([
@@ -45,7 +48,9 @@ export function boxTable(state: StateBlock, start: number, end: number, silent: 
   // Require a matching lower border and a header separated from at least one body row.
   if (line === end || rows.length < 2) return false;
   if (silent) return true;
+// @relation(RF-SW-FLOOR-096, scope=range_end)
 
+// @relation(RF-SW-FLOOR-097, scope=range_start, role=Implementation)
   const table = state.push("table_open", "table", 1);
   table.map = [start, line + 1];
   table.attrSet("class", "transcript-box-table");
@@ -72,3 +77,4 @@ export function boxTable(state: StateBlock, start: number, end: number, silent: 
   state.line = line + 1;
   return true;
 }
+// @relation(RF-SW-FLOOR-097, scope=range_end)

@@ -1,6 +1,9 @@
+// @relation(RF-SW-FLOOR-110, RF-SW-FLOOR-111, RF-SW-FLOOR-112, scope=range_start, role=Implementation)
 import { object, type UsageView } from "./session-transcript.ts";
 import { safeRead } from "./storage.ts";
+// @relation(RF-SW-FLOOR-110, RF-SW-FLOOR-111, RF-SW-FLOOR-112, scope=range_end)
 
+// @relation(RF-SW-FLOOR-111, scope=range_start, role=Implementation)
 export async function loadOpenRouterProxies(configRoot: string) {
   const proxies = new Map<string, string>();
   try {
@@ -18,21 +21,29 @@ export async function loadOpenRouterProxies(configRoot: string) {
   }
   return proxies;
 }
+// @relation(RF-SW-FLOOR-111, scope=range_end)
 
+// @relation(RF-SW-FLOOR-112, scope=range_start, role=Implementation)
 const catalogURL = "https://openrouter.ai/api/v1/models";
 const hour = 60 * 60 * 1000;
 const minute = 60 * 1000;
+// @relation(RF-SW-FLOOR-112, scope=range_end)
+// @relation(RF-SW-FLOOR-110, scope=range_start, role=Implementation)
 const aliases = new Map([
   ["anthropic/claude-sonnet-4-5-20250929", "anthropic/claude-sonnet-4.5"],
   ["anthropic/claude-opus-4-5-20251101", "anthropic/claude-opus-4.5"],
   ["anthropic/claude-sonnet-4-6", "anthropic/claude-sonnet-4.6"],
   ["anthropic/claude-opus-4-6", "anthropic/claude-opus-4.6"],
 ]);
+// @relation(RF-SW-FLOOR-110, scope=range_end)
+// @relation(RF-SW-FLOOR-110, RF-SW-FLOOR-112, scope=range_start, role=Implementation)
 const rateKeys = ["prompt", "completion", "input_cache_read", "input_cache_write", "input_cache_write_1h", "internal_reasoning", "request"] as const;
 type Rates = Partial<Record<typeof rateKeys[number], number>>;
 type Catalog = Map<string, Rates>;
 export interface BaselineRecord { provider: string | null; model: string | null; tokens?: UsageView["tokens"] }
+// @relation(RF-SW-FLOOR-110, RF-SW-FLOOR-112, scope=range_end)
 
+// @relation(RF-SW-FLOOR-112, scope=range_start, role=Implementation)
 function parseCatalog(payload: unknown): Catalog {
   const rows = object(payload)?.data;
   if (!Array.isArray(rows)) throw new Error("Invalid OpenRouter model catalog");
@@ -58,7 +69,9 @@ function parseCatalog(payload: unknown): Catalog {
   for (const [slug, rates] of canonical) if (rates && !models.has(slug)) models.set(slug, rates);
   return models;
 }
+// @relation(RF-SW-FLOOR-112, scope=range_end)
 
+// @relation(RF-SW-FLOOR-110, scope=range_start, role=Implementation)
 function recordCost(catalog: Catalog, proxies: ReadonlyMap<string, string>, { provider, model, tokens }: BaselineRecord) {
   if (!provider || !model || !tokens) return;
   const publisher = provider === "openai-codex" ? "openai" : provider;
@@ -80,7 +93,9 @@ function recordCost(catalog: Catalog, proxies: ReadonlyMap<string, string>, { pr
     (cacheWrite - cacheWrite1h) * (rates.input_cache_write ?? 0) + cacheWrite1h * (rates.input_cache_write_1h ?? 0) + (rates.request ?? 0);
   if (Number.isFinite(cost)) return { cost, proxy };
 }
+// @relation(RF-SW-FLOOR-110, scope=range_end)
 
+// @relation(RF-SW-FLOOR-110, RF-SW-FLOOR-112, scope=range_start, role=Implementation)
 export class OpenRouterPricing {
   private snapshot?: { catalog: Catalog; fetchedAt: number };
   private pending?: Promise<void>;
@@ -133,3 +148,4 @@ export class OpenRouterPricing {
     }
   }
 }
+// @relation(RF-SW-FLOOR-110, RF-SW-FLOOR-112, scope=range_end)

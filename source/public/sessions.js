@@ -1,9 +1,12 @@
+// @relation(RF-SW-FLOOR-061,RF-SW-FLOOR-062,RF-SW-FLOOR-063,RF-SW-FLOOR-085, scope=range_start, role=Implementation)
 const list = byId('sessions'), listStatus = byId('list-status'), search = byId('session-search');
 const unreadOnly = byId('unread-only');
 const refresh = byId('session-refresh'), markAll = byId('mark-all-read');
 let sessions = [], liveVersion = 0, connected = () => false;
 const items = new Map(), rows = new Map();
+// @relation(RF-SW-FLOOR-061,RF-SW-FLOOR-062,RF-SW-FLOOR-063,RF-SW-FLOOR-085, scope=range_end)
 
+// @relation(RF-SW-FLOOR-063,RF-SW-FLOOR-027, scope=range_start, role=Implementation)
 async function markListSession(item, button) {
   button.disabled = true;
   try {
@@ -12,7 +15,9 @@ async function markListSession(item, button) {
   } catch (error) { listStatus.textContent = error.message; }
   finally { button.disabled = false; }
 }
+// @relation(RF-SW-FLOOR-063,RF-SW-FLOOR-027, scope=range_end)
 
+// @relation(RF-SW-FLOOR-085, scope=range_start, role=Implementation)
 const scopeButtons = [...document.querySelectorAll('[data-scope]')];
 let scope = 'managed';
 try {
@@ -27,7 +32,9 @@ for (const button of scopeButtons) button.addEventListener('click', () => {
   try { localStorage.setItem('refainery-session-scope', scope); } catch { /* Still switch the current view. */ }
   renderList();
 });
+// @relation(RF-SW-FLOOR-085, scope=range_end)
 
+// @relation(RF-SW-FLOOR-061,RF-SW-FLOOR-063,RF-SW-FLOOR-085, scope=range_start, role=Implementation)
 const sections = new Map();
 function renderList() {
   const focused = document.activeElement;
@@ -93,6 +100,7 @@ function renderList() {
     (control || row?.querySelector('a') || search).focus({ preventScroll: true });
   }
 }
+// @relation(RF-SW-FLOOR-061,RF-SW-FLOOR-063,RF-SW-FLOOR-085, scope=range_end)
 
 // @relation(RF-SW-FLOOR-062, scope=range_start, role=Implementation)
 function applySessions(upserts, removals = []) {
@@ -122,12 +130,14 @@ async function updateSessionList() {
 
 // @relation(RF-SW-FLOOR-062, scope=range_end)
 
+// @relation(RF-SW-FLOOR-171, scope=range_start, role=Implementation)
 async function reload() {
   refresh.disabled = true;
   try { await updateSessionList(); }
   catch (error) { listStatus.textContent = error.message; delete listStatus.dataset.loaded; }
   finally { refresh.disabled = false; }
 }
+// @relation(RF-SW-FLOOR-171, scope=range_end)
 
 // @relation(RF-SW-FLOOR-063, scope=range_start, role=Implementation)
 async function markEverythingRead() {
@@ -144,9 +154,11 @@ async function markEverythingRead() {
 search.addEventListener('input', renderList);
 unreadOnly.addEventListener('change', renderList);
 // @relation(RF-SW-FLOOR-061, scope=range_end)
+// @relation(RF-SW-FLOOR-062, scope=line, role=Implementation)
 refresh.addEventListener('click', reload);
 // @relation(RF-SW-FLOOR-063, scope=line, role=Implementation)
 markAll.addEventListener('click', markEverythingRead);
+// @relation(RF-SW-FLOOR-168, scope=range_start, role=Implementation)
 const redirectLegacySession = () => {
   const key = location.hash.slice(1);
   if (!sessionKeyPattern.test(key)) return false;
@@ -155,8 +167,12 @@ const redirectLegacySession = () => {
 };
 
 window.addEventListener('hashchange', redirectLegacySession);
+// @relation(RF-SW-FLOOR-168, scope=range_end)
+// @relation(RF-SW-FLOOR-168, scope=line, role=Implementation)
 if (!redirectLegacySession()) {
+  // @relation(RF-SW-FLOOR-062,RF-SW-FLOOR-085, scope=line, role=Implementation)
   void reload();
+  // @relation(RF-SW-FLOOR-064, scope=line, role=Implementation)
   const queueEvent = next => window.dispatchEvent(new CustomEvent('refainery-queue', { detail: next }));
   // @relation(RF-SW-FLOOR-062, scope=range_start, role=Implementation)
   connected = visibleSessionStream('/api/pi-sessions/events', 'snapshot', {
@@ -175,4 +191,5 @@ if (!redirectLegacySession()) {
     window.dispatchEvent(new Event('refainery-queue-fallback'));
   });
   // @relation(RF-SW-FLOOR-062, scope=range_end)
+// @relation(RF-SW-FLOOR-062,RF-SW-FLOOR-085, scope=line, role=Implementation)
 }

@@ -110,6 +110,7 @@ try {
   assert.equal(await list.getByText('Desktop conversation').count(), 0);
   assert.equal(await row(/Managed conversation/).locator('time[datetime]').count(), 1);
   const detail = await row(/Managed conversation/).getByRole('link').getAttribute('href');
+  // @relation(RF-SWT-FLOOR-121, scope=range_start, role=Test)
   const markOnOpen = page.waitForRequest(request => request.method() === 'POST' &&
     new URL(request.url()).pathname === `/api/pi-sessions/${detail.split('/').pop()}/read`);
   await row(/Managed conversation/).getByRole('link').click();
@@ -117,6 +118,7 @@ try {
   await markOnOpen;
   assert.equal(new URL(page.url()).pathname, detail);
   await page.getByText('Latest reply', { exact: true }).waitFor();
+  // @relation(RF-SWT-FLOOR-121, scope=range_end)
   const detailRequests = [];
   const trackRequest = request => detailRequests.push(new URL(request.url()).pathname);
   page.on('request', trackRequest);
@@ -128,6 +130,7 @@ try {
   assert.equal(await page.getByText('Alternative reply', { exact: true }).count(), 0);
   assert.equal(await page.evaluate(() => window.pwned), undefined);
   assert.equal(await page.locator('#session-entries script').count(), 0);
+  // @relation(RF-SWT-FLOOR-119, scope=range_start, role=Test)
   const stats = page.getByRole('region', { name: 'Session Statistics' });
   const headline = stats.locator('#statistics-headline');
   await headline.getByText('Reported cost · 1 of 57 records').waitFor();
@@ -138,7 +141,9 @@ try {
   assert.match(await baselineCard.getAttribute('title'), /Partial · 1 of 57 saved usage records priced/);
   const activityChart = stats.getByRole('img', { name: /^Saved activity per/ });
   await activityChart.waitFor();
+  // @relation(RF-SWT-FLOOR-118, scope=line, role=Test)
   assert.match(await activityChart.locator('g title').first().textContent(), /Assistant Responses: 57.*Tool Errors: 1/);
+  // @relation(RF-SWT-FLOOR-118, scope=line, role=Test)
   assert.equal(await activityChart.locator('.statistics-rose').count(), 1);
   const tokenMix = stats.getByRole('figure', { name: 'Tokens' });
   assert.equal(await tokenMix.locator('circle.statistics-stroke').count(), 3);
@@ -159,6 +164,7 @@ try {
   await stats.getByText('By Tool', { exact: true }).click();
   await stats.getByText('fixture_tool', { exact: true }).waitFor();
   await stats.getByText('Exact Figures and Breakdowns', { exact: true }).click();
+  // @relation(RF-SWT-FLOOR-119, scope=range_end)
   const timeline = page.getByRole('region', { name: 'Transcript', exact: true });
   const tier = page.getByRole('combobox', { name: 'Detail tier' });
   const order = page.getByRole('combobox', { name: 'Order' });
@@ -172,6 +178,7 @@ try {
   await timeline.locator('strong', { hasText: 'Formatted reply' }).waitFor();
   const longReply = mixedGroup.locator('[data-kind="answer"]');
   const preview = longReply.locator('.transcript-preview');
+  // @relation(RF-SWT-FLOOR-111, scope=range_start, role=Test)
   const expand = longReply.getByRole('button', { name: 'Show more', exact: true });
   const collapse = longReply.getByRole('button', { name: 'Show less', exact: true });
   await expand.waitFor();
@@ -187,6 +194,8 @@ try {
   assert.equal((await preview.boundingBox()).height, compactHeight);
   await longReply.getByRole('link', { name: 'End of reply' }).focus();
   assert.equal(await collapse.getAttribute('aria-expanded'), 'true');
+  // @relation(RF-SWT-FLOOR-111, scope=range_end)
+  // @relation(RF-SWT-FLOOR-111, scope=range_start, role=Test)
   assert.equal(await alwaysUsage.isChecked(), false);
   assert.equal(await usageCards.count(), 1);
   assert.deepEqual(await kinds(mixedGroup), [['answer'], 'usage']);
@@ -204,21 +213,26 @@ try {
   await mixedGroup.getByText('Breakdown', { exact: true }).click();
   await mixedGroup.getByText('Reasoning (in output)').waitFor();
   await mixedGroup.getByRole('table').getByRole('columnheader', { name: 'Result' }).waitFor();
+  // @relation(RF-SWT-FLOOR-111, scope=range_end)
   const pastedTable = timeline.locator('table.transcript-box-table');
   await pastedTable.getByRole('columnheader', { name: 'Record' }).waitFor();
   const wrappedCell = pastedTable.getByRole('cell', { name: /literal/ });
+  // @relation(RF-SWT-FLOOR-111, scope=line, role=Test)
   assert.equal(await wrappedCell.textContent(), 'Ready\n<b>literal</b>');
   assert.equal(await wrappedCell.evaluate(cell => getComputedStyle(cell).whiteSpace), 'pre-line');
   assert.deepEqual(external, []);
   assert.equal(await timeline.getByRole('link', { name: 'App link' }).count(), 0);
   assert.equal(await timeline.getByText('Activity arguments', { exact: false }).count(), 0);
+  // @relation(RF-SWT-FLOOR-114, scope=range_start, role=Test)
   const existingCard = await mixedGroup.elementHandle();
   await appendFile(f.managed, jsonl(message('assistant', 'live-reply', 'page-49', 'Saved live reply')));
   const liveTail = page.getByRole('region', { name: 'Live entries after unloaded history' });
   await liveTail.getByText('Saved live reply', { exact: true }).waitFor();
+  // @relation(RF-SWT-FLOOR-120, scope=line, role=Test)
   await headline.getByText('Reported cost · 1 of 58 records').waitFor();
   assert.match(await activityChart.locator('g title').first().textContent(), /Assistant Responses: 58/);
   await page.getByRole('button', { name: 'New messages' }).waitFor();
+  // @relation(RF-SWT-FLOOR-115, scope=line, role=Test)
   assert.equal(await existingCard.evaluate(node => node.isConnected), true);
   assert.equal(await collapse.getAttribute('aria-expanded'), 'true');
   assert.equal(await mixedGroup.getByText('Reasoning (in output)').isVisible(), true);
@@ -229,15 +243,18 @@ try {
   assert.equal(await timeline.getByText('Saved live reply', { exact: true }).count(), 1);
 
   const filtered = page.waitForResponse(r => new URL(r.url()).searchParams.get('tier') === '1' && r.url().includes('/api/pi-sessions/'));
+  // @relation(RF-SWT-FLOOR-114, scope=range_end)
   await tier.selectOption('1');
   assert.doesNotMatch(await (await filtered).text(), /Formatted reply|Thinking with|Activity arguments/);
   await timeline.getByText('Report was rejected').waitFor();
+  // @relation(RF-SWT-FLOOR-113, scope=range_start, role=Test)
   assert.equal(await timeline.getByText('Formatted reply').count(), 0);
   await alwaysErrors.uncheck();
   await page.getByRole('status').getByText('2 entries shown').waitFor();
   assert.equal(await timeline.getByText('Report was rejected').count(), 0);
   assert.equal(await more.isVisible(), false);
   await alwaysUsage.check();
+  // @relation(RF-SWT-FLOOR-113, scope=range_end)
   await page.getByRole('status').getByText('4 entries shown').waitFor();
   assert.equal(await usageCards.count(), 2);
   assert.equal(await timeline.locator('.transcript-scope').count(), 0);
@@ -249,12 +266,14 @@ try {
   await tier.selectOption('3');
   await timeline.getByText(/Keep me verbatim/).waitFor();
   const toolOutput = timeline.locator('[data-kind="result"]').filter({ hasText: 'Successful tool output' });
+  // @relation(RF-SWT-FLOOR-111, scope=line, role=Test)
   await toolOutput.getByRole('button', { name: 'Show more', exact: true }).click();
   assert.ok((await toolOutput.locator('pre').boundingBox()).height > 2 * compactHeight);
   assert.equal(await toolOutput.locator('pre').evaluate(node => node.scrollHeight <= node.clientHeight), true);
   assert.equal(await timeline.locator('[data-kind="thinking"]').count(), 0);
   assert.equal(await usageCards.count(), 1);
   await tier.selectOption('4');
+  // @relation(RF-SWT-FLOOR-111, scope=range_start, role=Test)
   await timeline.locator('em', { hasText: 'emphasis' }).waitFor();
   assert.equal(await usageCards.count(), 2);
   assert.deepEqual(await kinds(mixedGroup), [['thinking', 'answer', 'call', 'thinking'], 'usage']);
@@ -264,38 +283,84 @@ try {
   assert.ok((await mixedGroup.locator('.transcript-usage .transcript-source').textContent()).endsWith(linkedSources[0]));
   assert.equal(await timeline.locator('script').count(), 0);
 
+  // @relation(RF-SWT-FLOOR-111, scope=range_end)
   await alwaysUsage.check();
+  // @relation(RF-SWT-FLOOR-112, scope=range_start, role=Test)
   await order.selectOption('desc');
   await timeline.locator('article').first().getByText('Saved live reply').waitFor();
   await page.reload();
   await timeline.locator('article').first().getByText('Saved live reply').waitFor();
   const latestCard = await timeline.locator('article').first().elementHandle();
+  // @relation(RF-SWT-FLOOR-114, scope=range_start, role=Test)
   await appendFile(f.managed, jsonl(message('assistant', 'live-newest', 'live-reply', 'Newest saved reply')));
   await timeline.locator('article').first().getByText('Newest saved reply').waitFor();
   assert.equal(await latestCard.evaluate(node => node.isConnected), true);
   assert.equal(await tier.inputValue(), '4');
+  // @relation(RF-SWT-FLOOR-114, scope=range_end)
   assert.equal(await order.inputValue(), 'desc');
   assert.equal(await alwaysErrors.isChecked(), false);
   assert.equal(await alwaysUsage.isChecked(), true);
+  // @relation(RF-SWT-FLOOR-115, scope=range_start, role=Test)
+  const heldCard = await timeline.locator('article').nth(3).elementHandle();
+  await page.evaluate(() => {
+    const selection = getSelection();
+    selection.removeAllRanges();
+    const range = document.createRange();
+    range.selectNodeContents(document.querySelector('#session-entries > article:nth-child(4) h2'));
+    selection.addRange(range);
+  });
+  await heldCard.evaluate(node => window.scrollBy(0, node.getBoundingClientRect().top - 120));
+  assert.equal(await page.evaluate(() => document.querySelector('#session-entries > article').getBoundingClientRect().top < 0), true);
+  const heldTop = await heldCard.evaluate(node => node.getBoundingClientRect().top);
+  const scrollBefore = await page.evaluate(() => window.scrollY);
+  await appendFile(f.managed, jsonl(message('assistant', 'desc-held', 'live-newest', 'Held newest reply')));
+  await timeline.locator('article').first().getByText('Held newest reply', { exact: true }).waitFor();
+  const inserted = await page.evaluate(() => document.querySelector('#session-entries > *').getBoundingClientRect().height);
+  const heldAfter = await heldCard.evaluate(node => node.getBoundingClientRect().top);
+  const scrolled = await page.evaluate(() => window.scrollY) - scrollBefore;
+  // Without compensation the reader would drop by the whole inserted card.
+  assert.ok(Math.abs(heldAfter - heldTop) < inserted / 2, `reading position moved ${heldAfter - heldTop}px for a ${inserted}px card`);
+  assert.ok(scrolled > inserted / 2, `scroll did not compensate (${scrolled}px for a ${inserted}px card)`);
+  const held = page.getByRole('button', { name: 'New messages' });
+  assert.equal(await held.isVisible(), true);
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await held.click();
+  assert.equal(await held.isVisible(), false);
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent?.includes('Held newest reply')), true);
+  // @relation(RF-SWT-FLOOR-115, scope=range_end)
+  const olderShown = await timeline.evaluate(node => node.children.length);
+  await more.focus();
   await more.click();
+  // @relation(RF-SWT-FLOOR-112, scope=range_end)
+  // @relation(RF-SWT-FLOOR-113, scope=range_start, role=Test)
   await timeline.getByRole('heading', { name: 'Submitted goal' }).waitFor();
+  assert.equal(await timeline.evaluate((node, shown) => node.children[shown] === document.activeElement, olderShown), true);
   assert.deepEqual(await kinds(mixedGroup), ['usage', ['thinking', 'answer', 'call', 'thinking']]);
   const branch = page.getByRole('combobox', { name: 'Branch' });
+  // @relation(RF-SWT-FLOOR-113, scope=range_end)
+  // @relation(RF-SWT-FLOOR-112, scope=range_start, role=Test)
   await branch.selectOption({ label: await branch.locator('option').filter({ hasText: '· old ·' }).textContent() });
   await page.getByText('Alternative reply', { exact: true }).waitFor();
-  await headline.getByText('Reported cost · 1 of 59 records').waitFor();
+  // @relation(RF-SWT-FLOOR-120, scope=line, role=Test)
+  await headline.getByText('Reported cost · 1 of 60 records').waitFor();
   assert.equal(await page.getByText('Latest reply', { exact: true }).count(), 0);
   await tier.selectOption('2');
+  // @relation(RF-SWT-FLOOR-112, scope=range_end)
   await timeline.getByText('Alternative reply', { exact: true }).waitFor();
   assert.equal(await timeline.getByText('Latest reply', { exact: true }).count(), 0);
   await appendFile(f.managed, jsonl(entry('session_info', 'new-title', 'live-newest', { name: 'Live rename' })));
+  // @relation(RF-SWT-FLOOR-114, scope=line, role=Test)
   await page.getByRole('heading', { name: 'Live rename' }).waitFor();
   assert.equal(await timeline.getByText('Alternative reply').count(), 1);
   assert.equal(await timeline.getByText('Newest saved reply').count(), 0);
   // Manual refresh still follows latest and marks the viewed revision read.
+  // @relation(RF-SWT-FLOOR-121, scope=range_start, role=Test)
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
   await timeline.getByText('Newest saved reply').waitFor();
+  // @relation(RF-SWT-FLOOR-115, scope=line, role=Test)
+  assert.equal(await page.getByRole('button', { name: 'New messages' }).isVisible(), false);
   await page.locator('#session-header .session-unread').waitFor({ state: 'detached' });
+  // @relation(RF-SWT-FLOOR-121, scope=range_end)
   await page.goBack();
   await page.getByRole('heading', { name: 'Pi sessions', exact: true }).waitFor();
   await page.getByRole('button', { name: 'All', exact: true }).click();
@@ -327,18 +392,23 @@ try {
   await page.getByRole('heading', { name: 'Live rename' }).waitFor();
   await page.setViewportSize({ width: 375, height: 812 });
   await timeline.getByText('Formatted reply').waitFor();
+  // @relation(RF-SWT-FLOOR-116, scope=line, role=Test)
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.goto(`${origin}/sessions/${'0'.repeat(64)}`);
   await page.getByRole('status').getByText('Session not found.').waitFor();
   await page.getByRole('link', { name: '← All sessions' }).click();
   await list.getByRole('link', { name: /Live rename/ }).waitFor();
+  // @relation(RF-SWT-FLOOR-116, scope=line, role=Test)
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   const desktopLink = row(/Desktop conversation/).getByRole('link');
   const desktopURL = await desktopLink.getAttribute('href');
   await desktopLink.click();
+  // @relation(RF-SWT-FLOOR-110, scope=range_start, role=Test)
   const composer = page.locator('#session-followup');
   const prompt = page.getByRole('textbox', { name: 'Send a follow-up' });
+  const send = composer.getByRole('button', { name: 'Submit Reply', exact: true });
   await prompt.waitFor();
+  assert.equal(await send.isDisabled(), true);
   const precedes = (a, b) => page.evaluate(([a, b]) => !!(document.querySelector(a).compareDocumentPosition(document.querySelector(b)) &
     Node.DOCUMENT_POSITION_FOLLOWING), [a, b]);
   await order.selectOption('asc');
@@ -348,13 +418,19 @@ try {
   await order.selectOption('desc');
   assert.ok(await precedes('#session-followup', '#session-entries'));
   assert.equal(await prompt.inputValue(), draft);
+  assert.equal(await send.isEnabled(), true);
+  // @relation(RF-SWT-FLOOR-110, scope=range_end)
   let attempts = 0;
+  let releaseSend;
+  const sendHeld = new Promise(resolve => { releaseSend = resolve; });
   await page.route(`**/api/pi-sessions/${desktopURL.split('/').pop()}/prompt`, async route => {
     assert.deepEqual(route.request().postDataJSON(), { prompt: draft });
-    if (++attempts === 1) await route.fulfill({ status: 503, json: { error: 'Fixture failed to start.' } });
-    else await route.fulfill({ status: 202, json: { accepted: true } });
+    if (++attempts === 1) {
+      await sendHeld;
+      await route.fulfill({ status: 503, json: { error: 'Fixture failed to start.' } });
+    } else await route.fulfill({ status: 202, json: { accepted: true } });
   });
-  const send = composer.getByRole('button', { name: 'Submit Reply', exact: true });
+  // @relation(RF-SWT-FLOOR-116, scope=range_start, role=Test)
   // Measure both in the same frame; the filter refresh can move the whole form.
   const [promptBox, sendBox] = await composer.evaluate(form =>
     ['#followup-prompt', '#followup-send'].map(selector => form.querySelector(selector).getBoundingClientRect().toJSON()));
@@ -363,19 +439,30 @@ try {
   assert.equal(promptBox.height, sendBox.height);
   assert.deepEqual(await buttonStyle(send), goalButtonStyle);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  await send.click();
+  // @relation(RF-SWT-FLOOR-116, scope=range_end)
+  // @relation(RF-SWT-FLOOR-110, scope=range_start, role=Test)
+  const firstSend = send.click();
+  await composer.getByText('Sending…').waitFor();
+  assert.equal(await send.isDisabled(), true);
+  releaseSend();
+  await firstSend;
   await composer.getByText('Fixture failed to start.').waitFor();
   assert.equal(await prompt.inputValue(), draft);
   await send.click();
   await page.waitForFunction(() => document.querySelector('#followup-prompt').value === '');
   await appendFile(f.desktop, jsonl(message('assistant', 'composer-reply', 'newer-reply', 'Saved composer reply')));
   await timeline.getByText('Saved composer reply').waitFor();
+  // @relation(RF-SWT-FLOOR-110, scope=range_end)
+  // @relation(RF-SWT-FLOOR-110, scope=range_start, role=Test)
   await page.goto(`${origin}${desktopURL}?tip=3`);
   await timeline.getByText('Desktop conversation', { exact: true }).waitFor();
   assert.equal(await composer.isVisible(), false);
+  assert.equal(await page.evaluate(() => document.querySelector('#branch-tip').value), '3');
+  assert.equal(await composer.evaluate(form => form.hidden), true);
   await page.goto(`${origin}${detail}`);
   await timeline.getByText('Formatted reply').waitFor();
   assert.equal(await composer.isVisible(), false);
+  // @relation(RF-SWT-FLOOR-110, scope=range_end)
   // Exercise lifecycle signals explicitly: headless tabs don't necessarily
   // hide when another tab is opened. Observe the actual server-side SSE close.
   let eventResponse;
@@ -470,15 +557,20 @@ try {
   await page.goto(`${origin}/sessions/${rootKey}`);
   const scope = page.getByLabel('Statistics Scope');
   const total = value => stats.locator('#statistics-headline').getByText(String(value), { exact: true });
+  // @relation(RF-SWT-FLOOR-119, scope=range_start, role=Test)
   await total('$0.087').waitFor();
   await headline.getByText(/^Estimated real cost/).waitFor();
   await baselineCard.getByText('—', { exact: true }).waitFor();
   assert.match(await baselineCard.getAttribute('title'), /^No saved usage could be priced/);
+  // @relation(RF-SWT-FLOOR-119, scope=range_end)
   const subagents = stats.getByRole('img', { name: /^Subagents:/ });
   await subagents.waitFor();
+  // @relation(RF-SWT-FLOOR-118, scope=line, role=Test)
   assert.equal(await subagents.locator('g').count(), 3);
+  // @relation(RF-SWT-FLOOR-118, scope=line, role=Test)
   assert.equal(await subagents.locator('line:not(.statistics-spawn-tick)').count(), 1);
   const returnDot = subagents.locator('path.statistics-return-dot');
+  // @relation(RF-SWT-FLOOR-118, scope=line, role=Test)
   assert.equal(await returnDot.count(), 1);
   assert.deepEqual(await returnDot.evaluate(node => {
     const style = getComputedStyle(node);
@@ -487,9 +579,11 @@ try {
   const spawnTicks = await subagents.locator('line.statistics-spawn-tick').evaluateAll(nodes => nodes.map(node => ({
     x1: node.getAttribute('x1'), x2: node.getAttribute('x2'), y1: node.getAttribute('y1'),
   })));
+  // @relation(RF-SWT-FLOOR-118, scope=line, role=Test)
   assert.equal(spawnTicks.length, 3);
   assert.ok(spawnTicks.every(({ x1, x2 }) => x1 === x2));
   assert.equal(new Set(spawnTicks.map(({ y1 }) => y1)).size, 3);
+  // @relation(RF-SWT-FLOOR-120, scope=range_start, role=Test)
   assert.equal(await scope.inputValue(), 'tree');
   await stats.getByText('By Agent', { exact: true }).click();
   await stats.getByRole('row').filter({ hasText: 'Inspect the index' }).getByRole('link').waitFor();
@@ -498,7 +592,9 @@ try {
   assert.equal(await subagents.locator('g').count(), 2);
   await scope.selectOption('tree');
   await total('$0.087').waitFor();
+  // @relation(RF-SWT-FLOOR-120, scope=range_end)
 
+  // @relation(RF-SWT-FLOOR-117, scope=range_start, role=Test)
   const childCard = timeline.locator('[data-delegation="agent-002"]');
   await childCard.getByText('Child reply 0', { exact: true }).waitFor();
   assert.equal(await childCard.locator(':scope > details').count(), 0);
@@ -510,6 +606,7 @@ try {
   const moreChild = panel.locator(':scope > button').and(panel.getByRole('button', { name: 'Load more child entries' }));
   await moreChild.click();
   await childCard.getByText('Child reply 48', { exact: true }).waitFor();
+  assert.equal(await panel.evaluate(node => node.querySelector('.transcript-child-timeline').contains(document.activeElement)), true);
   await moreChild.click();
   await childCard.getByText('Child reply 51', { exact: true }).waitFor();
   const nested = childCard.locator('[data-delegation="agent-003"]');
@@ -526,6 +623,8 @@ try {
   await alternate.selectOption({ index: 1 });
   await timeline.locator('[data-delegation="agent-004"]').getByText('No saved child transcript available.').waitFor();
   assert.equal(await childCard.count(), 0);
+  // @relation(RF-SWT-FLOOR-117, scope=range_end)
+  // @relation(RF-SWT-FLOOR-120, scope=line, role=Test)
   await total('$0.095').waitFor();
   assert.deepEqual(errors, []);
   console.log('Browser session checks passed.');

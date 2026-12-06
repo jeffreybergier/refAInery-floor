@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import { connect as netConnect } from 'node:net';
 import { test } from 'node:test';
 import { stringify } from 'yaml';
 import { once } from 'node:events';
 import { request } from 'node:http';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAppServer } from '../source/server.ts';
@@ -329,3 +330,328 @@ test('the settings view prefers the live dispatcher configuration and formats mo
   assert.equal(data.agents.find(agent => agent.id === 'reader').model, null);
   assert.equal(data.agents.find(agent => agent.id === 'reader').skills, null);
 });
+
+// ---------------------------------------------------------------------------
+// The same HTTP surface driven by a real RequestDispatcher: the coordinator
+// store, provider scheduler, launch path and failure settlement all execute.
+// Only the Pi process itself is absent, so no run can ever start here.
+// ---------------------------------------------------------------------------
+async function liveCoordinator(t, agents, capacity = 1, stateDirectory) {
+  const { CoordinatorState } = await import('../source/backend/coordinator-state.ts');
+  const { ProviderScheduler } = await import('../source/backend/scheduler.ts');
+  const { RequestDispatcher } = await import('../source/backend/web-dispatch.ts');
+  const dispatcher = new RequestDispatcher();
+  // A file-backed store lets a test reopen the queue after the dispatcher closed it.
+  const db = stateDirectory ? await CoordinatorState.open(stateDirectory) : CoordinatorState.memory();
+  const scheduler = new ProviderScheduler({ acme: capacity });
+  dispatcher.runtime = {
+    db, scheduler, models: [],
+    agents: { schemaVersion: 3, rootAgent: 'orchestrator', guidance: {}, toolCatalogVersion: 'fixture',
+      runtime: { schemaVersion: 1, promptTimeoutMs: 0 },
+      agents: agents ?? [
+        { id: 'orchestrator', name: 'Orchestrator', availableTools: ['get_goal', 'update_goal'], allowedAgents: [] },
+        // Bindable to a provider the pool does not know, so its run fails before Pi.
+        { id: 'drifter', name: 'Drifter', availableTools: ['get_goal', 'update_goal'], allowedAgents: [],
+          model: { provider: 'nowhere', model: 'ghost' } },
+      ] },
+    pi: { version: 'fixture', defaultModel: { provider: 'acme', model: 'opus' },
+      resolve: (list) => ({ agents: list, models: [] }) },
+  };
+  t.after(() => dispatcher.stop());
+  return { db, scheduler, dispatcher };
+}
+
+// @relation(RF-SWT-FLOOR-102, scope=line, role=Test)
+test('the real coordinator acknowledges queued intake, replays its retry key and settles cancellation', async t => {
+  const { db, scheduler, dispatcher } = await liveCoordinator(t);
+  // Occupy the only seat so an accepted goal stays durably queued, exactly as a
+  // full provider pool does in production.
+  const seat = scheduler.session({ requestId: 'request-holder', agentId: 'agent-001',
+    provider: 'acme', model: 'opus', priority: 'user-interactive' });
+  await seat.acquire();
+  const { origin, headers, post } = await setup(t, dispatcher);
+
+  const accepted = await post({ prompt: '  Keep my exact goal\n', priority: 'background', sourceRequestId: 'retry-1' });
+  assert.equal(accepted.status, 202);
+  const receipt = await accepted.json();
+  assert.match(receipt.requestId, /^request-[A-Za-z0-9-]+$/);
+  assert.equal(receipt.runId, null);
+  assert.equal(receipt.status, 'queued');
+  assert.equal(receipt.requestId, db.active()[0].request.id);
+  assert.equal(db.active()[0].request.source, 'web', 'intake without an explicit source is labelled web');
+
+  const list = await (await fetch(origin + '/api/requests')).json();
+  assert.deepEqual(list.requests, [{ id: receipt.requestId, title: 'Keep my exact goal', rootAgent: 'orchestrator',
+    priority: 'background', status: 'queued', runId: null, cancelRequested: false, error: null }]);
+  assert.deepEqual(await (await fetch(`${origin}/api/requests/${receipt.requestId}`)).json(), list.requests[0]);
+  const status = await (await fetch(origin + '/api/status')).json();
+  assert.deepEqual(status, { access: 'local', enabled: true, busy: true, halted: false });
+
+  // The unchanged retry returns the original identity and inserts nothing.
+  const replay = await post({ prompt: '  Keep my exact goal\n', priority: 'background', sourceRequestId: 'retry-1' });
+  assert.equal(replay.status, 202);
+  assert.deepEqual(await replay.json(), receipt);
+  assert.equal(db.active().length, 1);
+  // Reusing the key for other work conflicts instead of inserting a second row.
+  const conflict = await post({ prompt: 'Different goal', priority: 'background', sourceRequestId: 'retry-1' });
+  assert.equal(conflict.status, 409);
+  assert.match((await conflict.json()).error, /already used for different work/);
+  assert.equal(db.active().length, 1);
+
+  // Cancellation is committed before the waiting task is signalled.
+  const cancelled = await fetch(`${origin}/api/requests/${receipt.requestId}/cancel`, { method: 'POST', headers });
+  assert.equal(cancelled.status, 200);
+  assert.deepEqual(await cancelled.json(), { cancelled: true });
+  assert.equal(db.get(receipt.requestId).status, 'cancelled');
+  assert.equal(db.get(receipt.requestId).cancelRequested, true);
+  assert.deepEqual((await (await fetch(origin + '/api/requests')).json()).requests, []);
+  // Repeating an accepted cancellation stays accepted, while an unguarded POST
+  // never reaches it.
+  assert.equal((await fetch(`${origin}/api/requests/${receipt.requestId}/cancel`, { method: 'POST', headers })).status, 200);
+  assert.equal((await fetch(`${origin}/api/requests/${receipt.requestId}/cancel`, { method: 'POST' })).status, 403);
+
+  // A run whose model cannot be admitted fails that request only, with no echo
+  // of the internal scheduler message.
+  const doomed = await (await post({ prompt: 'Never admitted', rootAgent: 'drifter' })).json();
+  for (let idle = 0; idle < 50 && db.get(doomed.requestId).status === 'queued'; idle++) {
+    await new Promise(resolve => setTimeout(resolve, 2));
+  }
+  assert.equal(db.get(doomed.requestId).status, 'failed');
+  const detail = await (await fetch(`${origin}/api/requests/${doomed.requestId}`)).json();
+  assert.equal(detail.status, 'failed');
+  assert.match(detail.error, /Execution stopped before opening a Pi session/);
+  assert.equal(JSON.stringify(detail).includes('Unknown provider'), false);
+  assert.equal(dispatcher.halted(), false, 'one failed run does not halt the coordinator');
+  await seat.close();
+});
+
+// @relation(RF-SWT-FLOOR-103, scope=line, role=Test)
+test('a degraded coordinator store rejects intake and cancellation instead of acknowledging them', async t => {
+  const { db, dispatcher } = await liveCoordinator(t);
+  const { origin, headers, post } = await setup(t, dispatcher);
+  const stored = db.submit({ prompt: 'Accepted before the fault', rootAgent: 'orchestrator', source: 'web' });
+  db.degraded = true;              // the store reports a failed transaction, as a real fault would
+
+  const submission = await post({ prompt: 'Cannot be recorded' });
+  assert.equal(submission.status, 503);
+  assert.match((await submission.json()).error, /Coordinator state write failed/);
+  assert.equal(db.active().length, 1, 'the failed intake inserted nothing');
+  await assert.rejects(dispatcher.submit('Cannot be recorded'),
+    error => error instanceof SubmissionError && error.status === 503);
+  // A durable command cannot be confirmed either, and says so with 504.
+  await assert.rejects(dispatcher.submitCommand('Goal', undefined, undefined, 'module', 'op-degraded'),
+    error => error instanceof SubmissionError && error.status === 504);
+
+  assert.equal((await fetch(origin + '/api/requests/request-unknown/cancel', { method: 'POST', headers })).status, 404);
+  const cancellation = await fetch(`${origin}/api/requests/${stored.request.id}/cancel`, { method: 'POST', headers });
+  assert.equal(cancellation.status, 503);
+  assert.match((await cancellation.json()).error, /Could not durably record cancellation/);
+  assert.equal(db.get(stored.request.id).cancelRequested, false, 'no abort was signalled for an uncommitted cancellation');
+});
+
+// @relation(RF-SWT-FLOOR-104, scope=line, role=Test)
+test('durable command receipts replay unchanged retries and refuse reused identifiers', async t => {
+  const { db, scheduler, dispatcher } = await liveCoordinator(t);
+  // Hold the only seat so accepted commands stay durably queued for the asserts.
+  const seat = scheduler.session({ requestId: 'request-holder', agentId: 'agent-001',
+    provider: 'acme', model: 'opus', priority: 'user-interactive' });
+  await seat.acquire();
+  t.after(() => seat.close());
+  const goal = '  Durable module goal \n';
+  const first = await dispatcher.submitCommand(goal, 'orchestrator', 'background', 'module', 'op-1');
+  assert.equal(first.status, 'queued');
+  assert.deepEqual(await dispatcher.submitCommand(goal, 'orchestrator', 'background', 'module', 'op-1'), first);
+  await assert.rejects(dispatcher.submitCommand('Changed goal', 'orchestrator', 'background', 'module', 'op-1'),
+    error => error instanceof SubmissionError && error.status === 409);
+  // A pre-ledger intake key reserves its operation ID instead of applying it twice.
+  db.submit({ prompt: 'Earlier goal', rootAgent: 'orchestrator', source: 'web', sourceRequestId: 'op-legacy' });
+  await assert.rejects(dispatcher.submitCommand(goal, 'orchestrator', 'background', 'module', 'op-legacy'),
+    error => error instanceof SubmissionError && error.status === 409);
+
+  const queued = db.active().find(item => item.request.source === 'module');
+  const cancellation = await dispatcher.cancelCommand(queued.request.id, 'op-2');
+  assert.deepEqual(cancellation, { requestId: queued.request.id, cancellationAccepted: true });
+  assert.deepEqual(await dispatcher.cancelCommand(queued.request.id, 'op-2'), cancellation);
+  await assert.rejects(dispatcher.cancelCommand('request-other', 'op-2'),
+    error => error instanceof SubmissionError && error.status === 409);
+  assert.equal(db.get(queued.request.id).status, 'cancelled');
+  assert.equal(db.active().length, 1, 'replayed commands never applied a second time');
+  assert.equal(db.get(queued.request.id).request.source, 'module', 'the module intake source is stored');
+
+  // The invalid fields the module contract cannot express are refused, not stored.
+  for (const [options, status] of [[{ priority: 'urgent' }, 400], [{ sourceRequestId: '../key' }, 400],
+    [{ source: 'has spaces' }, 400]]) {
+    await assert.rejects(dispatcher.submit('Goal', 'orchestrator', options),
+      error => error instanceof SubmissionError && error.status === status);
+  }
+  await assert.rejects(dispatcher.submit('Goal', 'no-such-agent'),
+    error => error instanceof SubmissionError && error.status === 400);
+});
+
+// @relation(RF-SWT-FLOOR-105, scope=line, role=Test)
+test('stopping the coordinator retires every capability the web surface reads', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'refainery-shutdown-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { CoordinatorState } = await import('../source/backend/coordinator-state.ts');
+  const { db, scheduler, dispatcher } = await liveCoordinator(t, undefined, 1, join(root, 'state'));
+  const seat = scheduler.session({ requestId: 'request-holder', agentId: 'agent-001',
+    provider: 'acme', model: 'opus', priority: 'background' });
+  await seat.acquire();
+  const { origin, post } = await setup(t, dispatcher);
+  const receipt = await (await post({ prompt: 'Running when the service stops' })).json();
+  assert.equal((await (await fetch(origin + '/api/status')).json()).busy, true);
+
+  // Stop is idempotent and never reports the coordinator as failed.
+  const stopping = dispatcher.stop();
+  assert.equal(dispatcher.stop(), stopping);
+  await stopping;
+  await dispatcher.stop();
+  assert.equal(dispatcher.halted(), false);
+  assert.equal(dispatcher.busy(), false);
+  assert.deepEqual(dispatcher.activeRequests(), []);
+  assert.equal(dispatcher.requestStatus(receipt.requestId), undefined);
+  assert.equal(dispatcher.catalog(), undefined);
+  assert.equal(dispatcher.agents(), undefined);
+  assert.equal(dispatcher.pi(), undefined);
+  assert.equal(dispatcher.followupPi(), undefined);
+  assert.equal(dispatcher.sessionReads(), undefined);
+  assert.equal(dispatcher.workflow('run-none'), undefined);
+  assert.equal(dispatcher.onQueueChange(() => {}), undefined);
+  assert.equal((await (await fetch(origin + '/api/status')).json()).enabled, false);
+  assert.equal((await post({ prompt: 'After shutdown' })).status, 503);
+  await seat.close();
+
+  // Reopening the durable queue shows shutdown left the accepted work queued
+  // instead of settling it as a failure or a cancellation.
+  const reopened = await CoordinatorState.open(join(root, 'state'));
+  try {
+    assert.equal(reopened.get(receipt.requestId).status, 'queued');
+    assert.equal(reopened.get(receipt.requestId).cancelRequested, false);
+    assert.equal(reopened.degraded, false);
+  } finally { reopened.close(); }
+});
+
+// @relation(RF-SWT-FLOOR-106, scope=line, role=Test)
+test('the workflow checkpoint keeps execution state out of the reader projection', async t => {
+  const { db, dispatcher } = await liveCoordinator(t);
+  const { request } = db.submit({ prompt: 'Checkpointed goal', rootAgent: 'orchestrator', source: 'web' });
+  assert(db.claim(request.id));
+  db.checkpoint({ runId: 'run-project', requestId: request.id, status: 'running',
+    recovery: { version: 1, provider: 'acme', model: 'opus' }, receipts: {},
+    agents: [{ id: 'agent-001', status: 'running', sessionFile: '/home/example/.pi/sessions/private.jsonl' }] }, true);
+
+  const view = dispatcher.workflow('run-project');
+  assert.equal(view.status, 'running');
+  assert.equal(view.recovery, undefined, 'the recovery hint is execution-only state');
+  assert.equal(view.agents[0].sessionFile, undefined, 'native transcript paths stay out of the reader view');
+  assert.equal(view.agents[0].status, 'running');
+  assert.equal(db.workflow('run-project').recovery.version, 1, 'recovery still reads what it stored');
+  assert.equal(dispatcher.workflow('run-missing'), undefined);
+});
+
+// @relation(RF-SWT-FLOOR-106, scope=range_start, role=Test)
+test('a surface without a live runtime withholds every capability and every secret', async t => {
+  const { RequestDispatcher } = await import('../source/backend/web-dispatch.ts');
+  const cold = new RequestDispatcher();
+  assert.equal(cold.enabled(), false);
+  assert.equal(cold.busy(), false);
+  assert.equal(cold.catalog(), undefined);
+  assert.equal(cold.agents(), undefined);
+  assert.equal(cold.pi(), undefined);
+  assert.equal(cold.followupPi(), undefined);
+  assert.equal(cold.sessionReads(), undefined);
+  assert.equal(cold.workflow('run-none'), undefined);
+  assert.equal(cold.requestStatus('request-none'), undefined);
+  assert.equal(cold.onQueueChange(() => {}), undefined);
+  assert.deepEqual(cold.activeRequests(), []);
+  await assert.rejects(cold.submit('Nothing is running'),
+    error => error instanceof SubmissionError && error.status === 503);
+  await assert.rejects(cold.cancel('request-none'),
+    error => error instanceof SubmissionError && error.status === 503);
+
+  // The settings view still describes the saved agents, without a probed host.
+  const { origin } = await setup(t, cold);
+  const settings = await (await fetch(origin + '/api/config')).json();
+  assert.deepEqual(Object.keys(settings).sort(), ['agents', 'pi', 'rootAgent', 'skills', 'toolCatalogVersion', 'tools']);
+  assert.deepEqual(settings.pi, { version: null, catalog: null });
+  assert.equal(settings.tools, null);
+  assert.ok(settings.agents.length > 0);
+  assert.equal(JSON.stringify(settings).includes('instructions'), false,
+    'agent instructions are never part of the settings view');
+  const head = await fetch(origin + '/api/config', { method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), '');
+  assert.deepEqual((await (await fetch(origin + '/api/requests')).json()).requests, []);
+
+  // A configuration root the loader refuses is reported, never replaced by defaults.
+  const empty = await mkdtemp(join(tmpdir(), 'refainery-unconfigured-'));
+  const broken = createAppServer(undefined, join(empty, 'missing'));
+  broken.listen(0, '127.0.0.1'); await once(broken, 'listening');
+  t.after(async () => {
+    await new Promise(resolve => { broken.close(resolve); broken.closeAllConnections(); });
+    await rm(empty, { recursive: true, force: true });
+  });
+  const unavailable = await fetch(`http://127.0.0.1:${broken.address().port}/api/config`);
+  assert.equal(unavailable.status, 503);
+  assert.match((await unavailable.json()).error, /Agent configuration is unavailable/);
+});
+// @relation(RF-SWT-FLOOR-106, scope=range_end)
+
+// @relation(RF-SWT-FLOOR-108, scope=range_start, role=Test)
+test('the private control channel answers exactly one frame per connection', async t => {
+  const { RequestDispatcher, listenForControl, controlRequest } = await import('../source/backend/web-dispatch.ts');
+  const directory = await mkdtemp(join(tmpdir(), 'refainery-control-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'control.sock');
+  const dispatcher = new RequestDispatcher();
+  const server = await listenForControl(dispatcher, path);
+  t.after(async () => { await new Promise(resolve => { server.close(resolve); }); });
+  assert.equal((await stat(path)).mode & 0o777, 0o600, 'the reply socket is private to the service user');
+  // A cold coordinator refuses mutations over the channel with the same message as HTTP.
+  assert.equal(await controlRequest({ type: 'submit', prompt: 'No runtime' }, path),
+    'rejected: The coordinator is not ready to accept submissions.');
+  assert.equal(await controlRequest({ type: 'cancel', requestId: 'request-none' }, path),
+    'rejected: The coordinator is not ready to cancel jobs.');
+  assert.equal(await controlRequest({ type: 'status', requestId: 'request-none' }, path), 'null');
+  assert.equal(await controlRequest({ type: 'shutdown' }, path), 'rejected: Unknown control command');
+  for (const frame of ['not json\n', '[1,2]\n', '"text"\n', '\n']) {
+    const raw = await new Promise((resolve, reject) => {
+      const socket = netConnect(path); let text = '';
+      socket.setEncoding('utf8');
+      socket.on('connect', () => socket.write(frame));
+      socket.on('data', chunk => { text += chunk; });
+      socket.on('end', () => resolve(text.trim())); socket.on('error', reject);
+    });
+    assert.equal(raw, 'rejected: Malformed control frame', JSON.stringify(frame));
+  }
+  // Only the first newline-terminated frame on a connection is answered.
+  const firstLine = await new Promise((resolve, reject) => {
+    const socket = netConnect(path); let text = '';
+    socket.setEncoding('utf8');
+    socket.on('connect', () => socket.write('{"type":"status","requestId":"a"}\n{"type":"unknown"}\n'));
+    socket.on('data', chunk => { text += chunk; });
+    socket.on('end', () => resolve(text.trim())); socket.on('error', reject);
+  });
+  assert.equal(firstLine, 'null');
+
+  // With a live coordinator the channel is the same intake, status and cancel surface.
+  const live = await liveCoordinator(t);
+  const held = live.scheduler.session({ requestId: 'request-holder', agentId: 'agent-001',
+    provider: 'acme', model: 'opus', priority: 'user-interactive' });
+  await held.acquire();
+  t.after(() => held.close());
+  const control = await listenForControl(live.dispatcher, join(directory, 'live.sock'));
+  t.after(async () => { await new Promise(resolve => { control.close(resolve); }); });
+  const accepted = JSON.parse(await controlRequest({ type: 'submit', prompt: 'Queued over the socket',
+    priority: 'background', sourceRequestId: 'op-socket' }, join(directory, 'live.sock')));
+  assert.equal(accepted.status, 'queued');
+  assert.equal(accepted.runId, null);
+  assert.deepEqual(JSON.parse(await controlRequest({ type: 'status', requestId: accepted.requestId },
+    join(directory, 'live.sock'))).request.prompt, 'Queued over the socket');
+  assert.equal(await controlRequest({ type: 'cancel', requestId: accepted.requestId },
+    join(directory, 'live.sock')), 'cancelled');
+  assert.equal(live.db.get(accepted.requestId).status, 'cancelled');
+  assert.equal(await controlRequest({ type: 'submit', rootAgent: 'orchestrator' }, join(directory, 'live.sock')),
+    'rejected: Invalid request, priority, or source request ID.');
+});
+// @relation(RF-SWT-FLOOR-108, scope=range_end)

@@ -5,9 +5,9 @@ import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { PiSessionIndex } from '../source/backend/pi-session-index.ts';
+import { PiSessionIndex, cursorPattern } from '../source/backend/pi-session-index.ts';
 import { createAppServer } from '../source/server.ts';
-import { entry, header, jsonl, message, piSessionsFixture, sampleUsage, transcriptEntries } from './helpers/pi-sessions.mjs';
+import { entry, header, jsonl, marker, message, piSessionsFixture, sampleUsage, transcriptEntries } from './helpers/pi-sessions.mjs';
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-sessions-'));
@@ -18,7 +18,7 @@ async function fixture(t) {
 const byId = (sessions, id) => sessions.find(item => item.sessionId === id);
 const activity = { tier: 3, errors: true, usage: false, order: 'asc' };
 
-// @relation(RF-SWT-FLOOR-034, RF-SWT-FLOOR-058, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-034, RF-SWT-FLOOR-058, RF-SWT-FLOOR-100, scope=line, role=Test)
 test('indexes native sessions, pins branch snapshots, and projects unknown records as activity', async t => {
   const f = await fixture(t), index = new PiSessionIndex(f.sessions, f.cache);
   t.after(() => index.close());
@@ -186,6 +186,7 @@ test('statistics account for saved branches and background usage without assumin
   assert.deepEqual(appended.activity.undated, { ...emptyBucket, responses: 1, toolCalls: 1 });
 });
 
+// @relation(RF-SWT-FLOOR-095, scope=line, role=Test)
 test('statistics endpoints return metadata only and page saved responses', async t => {
   const f = await fixture(t);
   await appendFile(f.desktop, jsonl(...Array.from({ length: 52 }, (_, i) =>
@@ -214,7 +215,7 @@ test('statistics endpoints return metadata only and page saved responses', async
   assert.equal((await fetch(path, { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 404);
 });
 
-// @relation(RF-SWT-FLOOR-006, RF-SWT-FLOOR-009, RF-SWT-FLOOR-014, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-006, RF-SWT-FLOOR-009, RF-SWT-FLOOR-014, RF-SWT-FLOOR-101, scope=line, role=Test)
 test('HTTP projects cumulative tiers without leaking other parts of mixed Pi records', async t => {
   const f = await fixture(t);
   const [mixed, ...rest] = transcriptEntries();
@@ -231,6 +232,9 @@ test('HTTP projects cumulative tiers without leaking other parts of mixed Pi rec
   });
   const first = await view('tier=1&errors=0');
   assert.deepEqual(first.entries.map(card => card.kind), ['goal', 'report']);
+  assert.equal(first.summary.title, 'Managed conversation');
+  assert.equal(first.summary.promptPreview, undefined);
+  assert.equal(first.summary.answerPreview, undefined);
   assert.equal(first.unreadable, 0);
   assert.equal(first.entries.at(-1).context, 'blocked');
   assert.match(first.entries.at(-1).body[0].html, /<strong>saved report<\/strong>/);
@@ -275,6 +279,8 @@ test('HTTP projects cumulative tiers without leaking other parts of mixed Pi rec
 
   const unmanaged = await view('tier=1&errors=1', desktop);
   assert.deepEqual(unmanaged.entries, []);
+  assert.equal(unmanaged.summary.title, 'Untitled session');
+  assert.equal(unmanaged.summary.promptPreview, undefined);
   assert.doesNotMatch(unmanaged.raw, /Desktop conversation/);
   assert.equal((await view('tier=2', desktop)).entries[0].kind, 'prompt');
 });
@@ -385,6 +391,245 @@ test('pagination applies filters and order first and pins a live branch in both 
     assert.doesNotMatch(JSON.stringify(second.entries), /Appended live/);
   }
   assert.match((await index.detail(key, null, 0, desc)).entries[0].body[0].html, /Appended live/);
+});
+
+// @relation(RF-SWT-FLOOR-096, scope=line, role=Test)
+test('indexes only newline-terminated records and counts the damaged ones', async t => {
+  const f = await fixture(t), index = new PiSessionIndex(f.sessions, f.cache);
+  t.after(() => index.close());
+  const directory = join(f.sessions, 'framing');
+  await mkdir(directory);
+  const file = join(directory, 'framing.jsonl');
+  const managedKey = byId(await index.list(), 'managed').key;
+  await writeFile(file, jsonl(header('framing')) +
+    `${JSON.stringify(message('user', 'ask', null, 'Question \u2028 with a separator'))}\n` +
+    '{"type":"broken"\n\n   \n[1,2,3]\n' +
+    jsonl(message('assistant', 'reply', 'ask', 'Answer before the tail')) +
+    jsonl(message('assistant', 'tail', 'reply', 'Half-written reply')).trimEnd());
+  const row = byId(await index.list(), 'framing');
+  assert.equal(row.title, 'Question with a separator');
+  assert.equal(row.answerPreview, 'Answer before the tail');
+  const view = await index.detail(row.key, null, 0, activity);
+  assert.equal(view.unreadable, 2);
+  assert.deepEqual(view.entries.map(card => card.line), [2, 7]);
+  assert.deepEqual(view.tips.map(tip => tip.id), ['reply']);
+  assert.deepEqual([view.tip, view.latest, view.pageTip], [7, 7, 7]);
+  assert.match(row.revision, /^\d+:\d+:\d+:\d+:\d+$/);
+  assert.match(view.cursor, cursorPattern);
+  assert.equal((await index.detail(row.key, null, 0, { tier: 1, errors: false, usage: false, order: 'asc' })).unreadable, 0);
+
+  await appendFile(file, '\n');
+  assert.equal(byId(await index.list(), 'framing').answerPreview, 'Half-written reply');
+  const completed = await index.detail(row.key, null, 0, activity);
+  assert.deepEqual(completed.entries.map(card => card.line), [2, 7, 8]);
+  assert.equal(completed.unreadable, 2);
+
+  await writeFile(join(directory, 'empty.jsonl'), '');
+  await writeFile(join(directory, 'not-json.jsonl'), 'nope\n');
+  await writeFile(join(directory, 'no-header.jsonl'), jsonl(message('user', 'x', null, 'Stored before any header')));
+  await writeFile(join(directory, 'no-identity.jsonl'), '{"type":"session","version":3}\n');
+  assert.deepEqual((await index.list()).map(session => session.sessionId).sort(), ['desktop', 'framing', 'managed']);
+  await writeFile(join(directory, 'empty.jsonl'), jsonl(header('later')));
+  assert.ok((await index.list()).some(session => session.sessionId === 'later'));
+  await writeFile(f.managed, jsonl(message('user', 'x', null, 'Header removed')) + jsonl(...transcriptEntries().slice(1)));
+  assert.equal((await index.list()).some(session => session.sessionId === 'managed'), false);
+  await assert.rejects(index.detail(managedKey, null, 0, activity), { status: 404 });
+});
+
+// @relation(RF-SWT-FLOOR-097, scope=line, role=Test)
+test('accepts a managed marker only when it names this session and links it to its request', async t => {
+  const f = await fixture(t);
+  const directory = join(f.sessions, 'markers');
+  await mkdir(directory);
+  const file = join(directory, 'marker.jsonl');
+  const stamp = (data, id = 'mark', parentId = null) => entry('custom', id, parentId, { customType: marker.customType, data });
+  const valid = { v: 1, sessionId: 'marker', runId: 'run-marker', agentId: 'agent-001' };
+  const index = new PiSessionIndex(f.sessions, f.cache);
+  t.after(() => index.close());
+  const row = async () => (await index.list()).find(session => session.sessionId === 'marker');
+  await writeFile(file, jsonl(header('marker'),
+    stamp({ ...valid, v: 2 }), stamp({ ...valid, sessionId: 'another-session' }),
+    stamp({ ...valid, runId: 7 }), stamp({ ...valid, agentId: true }),
+    entry('custom', 'other-kind', null, { customType: 'some-other-marker', data: valid })));
+  assert.equal((await row()).managed, null);
+  assert.equal((await row()).title, 'Untitled session');
+
+  const spawn = (callId, agentId, title, accepted, parent) => {
+    const call = entry('message', `${callId}-call`, parent, { message: { role: 'assistant', content: [
+      { type: 'toolCall', name: 'spawn_agent', id: callId, arguments: { title, kind: 'worker', goal: `Goal: ${title}` } }] } });
+    const result = { role: 'toolResult', toolCallId: callId, toolName: 'spawn_agent',
+      ...(accepted ? { details: { agentID: agentId, status: 'staged', title } }
+        : { isError: true, content: [{ type: 'text', text: 'Spawn rejected' }] }) };
+    return [call, entry('message', `${callId}-ack`, `${callId}-call`, { message: result })];
+  };
+  await writeFile(file, jsonl(header('marker'), stamp({ ...valid, requestId: 'request-1' }),
+    entry('session_info', 'named', 'mark', { name: '  Orchestrated run  ' }),
+    message('user', 'goal', 'named', 'Marker goal'),
+    ...spawn('spawn-child', 'agent-002', 'Child task', true, 'goal'),
+    ...spawn('spawn-orphan', 'agent-004', 'Rejected task', false, 'spawn-child-ack'),
+    message('assistant', 'done', 'spawn-orphan-ack', 'Marker answer')));
+  const managed = await row();
+  assert.deepEqual(managed.managed, { ...valid, requestId: 'request-1' });
+  assert.equal(managed.title, 'Orchestrated run');
+  assert.equal(managed.hasCustomTitle, undefined);
+  assert.equal(managed.promptPreview, undefined);
+  assert.equal(managed.answerPreview, undefined);
+  const detail = await index.detail(managed.key, null, 0, activity);
+  assert.deepEqual(detail.entries.filter(card => card.kind === 'goal').map(card => card.line), [4]);
+  assert.deepEqual(detail.tips.map(tip => tip.id), ['done']);
+  await assert.rejects(index.followupTarget(managed.key), { status: 409 });
+
+  const run = {
+    runId: 'run-marker', requestId: 'request-1', objective: 'Goal', status: 'running', pending: {},
+    agents: [{ id: 'agent-001', sessionId: 'marker', parentId: null, agent: 'root', title: 'Request', status: 'waiting' },
+      { id: 'agent-002', sessionId: 'child-session', parentId: 'agent-001', agent: 'worker', title: 'Child task', status: 'running' },
+      { id: 'agent-004', sessionId: null, parentId: 'agent-001', agent: 'worker', title: 'Rejected task', status: 'ready' }],
+    receipts: { 'marker:spawn-child': { action: 'spawn_agent', result: { agentID: 'agent-002' } },
+      'marker:spawn-orphan': { action: 'spawn_agent', result: { agentID: 'agent-004' } } },
+  };
+  const linked = new PiSessionIndex(f.sessions, join(f.root, 'linked-cache'), id => id === run.runId ? run : undefined);
+  t.after(() => linked.close());
+  const linkedKey = (await linked.list()).find(session => session.sessionId === 'marker').key;
+  const spawned = await linked.detail(linkedKey, null, 0, activity);
+  assert.deepEqual(spawned.delegations.map(({ id, transcript }) => [id, transcript]), [['agent-002', null]]);
+  assert.deepEqual(spawned.entries.filter(card => card.kind === 'spawn').map(card => [card.line, card.delegationId]),
+    [[6, 'agent-002']]);
+  assert.deepEqual((await linked.statistics(linkedKey)).rollup.agents.map(agent => [agent.id, agent.key]),
+    [['agent-001', linkedKey], ['agent-002', null], ['agent-004', null]]);
+
+  const childFile = join(directory, 'child.jsonl');
+  const childHeader = { ...header('child-session'), cwd: '/test/child' };
+  await writeFile(childFile, jsonl(childHeader,
+    stamp({ ...valid, sessionId: 'child-session', agentId: 'agent-002' }, 'child-mark'),
+    message('user', 'child-goal', 'child-mark', 'Child assignment with no request')));
+  assert.equal((await linked.list()).find(session => session.sessionId === 'child-session').managed.requestId, undefined);
+  assert.equal((await linked.statistics(linkedKey)).rollup.agents.find(agent => agent.id === 'agent-002').key, null);
+  await writeFile(childFile, jsonl(childHeader,
+    stamp({ ...valid, sessionId: 'child-session', agentId: 'agent-002', requestId: 'request-1' }, 'child-mark'),
+    message('user', 'child-goal', 'child-mark', 'Child assignment'),
+    entry('message', 'child-reply', 'child-goal', { timestamp: '2026-11-29T16:03:05Z',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Child answer' }], usage: { totalTokens: 77 } } })));
+  const childKey = (await linked.list()).find(session => session.sessionId === 'child-session').key;
+  assert.notEqual(childKey, linkedKey);
+  assert.equal((await linked.statistics(linkedKey)).rollup.agents.find(agent => agent.id === 'agent-002').key, childKey);
+  const bound = (await linked.detail(linkedKey, null, 0, activity)).delegations;
+  assert.deepEqual(bound.map(({ id, status, transcript: { key, sessionId } }) => [id, status, key, sessionId]),
+    [['agent-002', 'running', childKey, 'child-session']]);
+  assert.match(bound[0].transcript.revision, /^[A-Za-z0-9_-]{43}$/);
+
+  const copy = join(directory, 'child-copy.jsonl');
+  await writeFile(copy, await readFile(childFile, 'utf8'));
+  const stale = await linked.statistics(linkedKey);
+  assert.equal(stale.rollup.agents.find(agent => agent.id === 'agent-002').key, childKey);
+  await linked.list();
+  const duplicate = await linked.statistics(linkedKey);
+  assert.equal(duplicate.rollup.agents.find(agent => agent.id === 'agent-002').key, null);
+  assert.equal(duplicate.rollup.missing, 1);
+  assert.equal(duplicate.rollup.usage.metrics.totalTokens.value, null);
+  await rm(copy);
+  await linked.list();
+  assert.equal((await linked.statistics(linkedKey)).rollup.agents.find(agent => agent.id === 'agent-002').key, childKey);
+
+  await writeFile(join(directory, 'other-run.jsonl'), jsonl({ ...header('other-run'), cwd: '/test/other' },
+    stamp({ v: 1, sessionId: 'other-run', runId: 'run-other', agentId: 'agent-001', requestId: 'request-1' }, 'other-mark'),
+    message('user', 'other-goal', 'other-mark', 'A different run with the same agent id')));
+  const outsider = await linked.statistics(linkedKey);
+  assert.equal(outsider.rollup.usage.metrics.totalTokens.value, 77);
+  assert.equal(outsider.rollup.agents.length, 3);
+});
+
+// @relation(RF-SWT-FLOOR-098, scope=line, role=Test)
+test('reconciles delegated transcript revisions and refuses unsafe follow-up targets', async t => {
+  const f = await fixture(t), index = new PiSessionIndex(f.sessions, f.cache);
+  t.after(() => index.close());
+  const ordinary = byId(await index.list(), 'desktop');
+  assert.deepEqual(await index.followupTarget(ordinary.key), { file: f.desktop, cwd: '/test/project' });
+  await assert.rejects(index.followupTarget(byId(await index.list(), 'managed').key), { status: 409 });
+  for (const cwd of ['relative/project', 'bad\u0000cwd']) {
+    await writeFile(f.desktop, jsonl({ ...header('desktop'), cwd }, message('user', 'ask', null, 'Desktop conversation')));
+    await assert.rejects(index.followupTarget(ordinary.key), { status: 409 }, cwd);
+  }
+  await writeFile(f.desktop, jsonl(header('desktop'), message('user', 'ask', null, 'Desktop conversation'), 'broken\n'));
+  await assert.rejects(index.followupTarget(ordinary.key), { status: 409 });
+
+  const run = {
+    runId: 'run-tree', requestId: 'request-tree', objective: 'Goal', status: 'running', pending: {},
+    agents: [{ id: 'agent-001', sessionId: 'tree-root', parentId: null, agent: 'root', title: 'Request', status: 'waiting' },
+      { id: 'agent-002', sessionId: 'tree-child', parentId: 'agent-001', agent: 'worker', title: 'Child task', status: 'running' }],
+    receipts: { 'tree-root:spawn-child': { action: 'spawn_agent', result: { agentID: 'agent-002' } } },
+  };
+  const tree = new PiSessionIndex(f.sessions, join(f.root, 'tree-cache'), id => id === run.runId ? run : undefined);
+  t.after(() => tree.close());
+  const directory = join(f.sessions, 'nested');
+  await mkdir(directory);
+  const head = sessionId => ({ ...header(sessionId), cwd: '/test/tree' });
+  const stamp = (sessionId, agentId) => entry('custom', `mark-${sessionId}`, null,
+    { customType: marker.customType, data: { v: 1, sessionId, runId: run.runId, agentId, requestId: run.requestId } });
+  await writeFile(join(directory, 'root.jsonl'), jsonl(head('tree-root'), stamp('tree-root', 'agent-001'),
+    message('user', 'root-goal', 'mark-tree-root', 'Root assignment')));
+  const rootKey = (await tree.list()).find(session => session.sessionId === 'tree-root').key;
+  const withoutChild = await tree.statistics(rootKey);
+  assert.deepEqual(withoutChild.rollup.agents.map(agent => [agent.id, agent.key === null]), [['agent-001', false], ['agent-002', true]]);
+  assert.equal(withoutChild.rollup.missing, 1);
+
+  const childFile = join(directory, 'child.jsonl');
+  await writeFile(childFile, jsonl(head('tree-child'), stamp('tree-child', 'agent-002'),
+    message('user', 'child-goal', 'mark-tree-child', 'Child assignment')));
+  assert.equal((await tree.statistics(rootKey)).rollup.missing, 1);
+  await tree.list();
+  const withChild = await tree.statistics(rootKey);
+  assert.deepEqual(withChild.rollup.agents.map(agent => [agent.id, agent.key === null]), [['agent-001', false], ['agent-002', false]]);
+  assert.equal(withChild.rollup.missing, 0);
+  assert.notEqual(withChild.revision, withoutChild.revision);
+  const childKey = (await tree.list()).find(session => session.sessionId === 'tree-child').key;
+  const childRow = (await tree.list()).find(session => session.sessionId === 'tree-child');
+  assert.equal(await tree.revision(childKey), childRow.revision);
+
+  await appendFile(childFile, jsonl(message('assistant', 'late', 'child-goal', 'Child persisted more work')));
+  const appended = await tree.statistics(rootKey);
+  assert.notEqual(appended.revision, withChild.revision);
+  assert.equal((await tree.statistics(childKey)).assistantResponses, 1);
+  await rm(childFile);
+  const vanished = await tree.statistics(rootKey);
+  assert.equal(vanished.rollup.missing, 1);
+  assert.equal(vanished.rollup.agents.find(agent => agent.id === 'agent-002').key, null);
+  assert.notEqual(vanished.revision, appended.revision);
+  assert.equal(await tree.revision(childKey), null);
+});
+
+// @relation(RF-SWT-FLOOR-099, scope=line, role=Test)
+test('keys each session by its own path and stops serving detail once that identity is gone', async t => {
+  const f = await fixture(t), index = new PiSessionIndex(f.sessions, f.cache);
+  t.after(() => index.close());
+  const before = Object.fromEntries((await index.list()).map(session => [session.sessionId, session]));
+  const other = join(f.sessions, '--other-project--');
+  await mkdir(other);
+  await rename(join(f.directory, 'desktop.jsonl'), join(other, 'desktop.jsonl'));
+  const moved = byId(await index.list(), 'desktop');
+  assert.notEqual(moved.key, before.desktop.key);
+  assert.equal(moved.sessionId, 'desktop');
+  await assert.rejects(index.detail(before.desktop.key, null, 0, activity), { status: 404 });
+  assert.equal(await index.revision(before.desktop.key), null);
+  assert.equal((await index.detail(moved.key, null, 0, activity)).summary.sessionId, 'desktop');
+  assert.match(await index.revision(moved.key), /^\d+:\d+:\d+:\d+:\d+$/);
+  await rename(join(other, 'desktop.jsonl'), join(f.directory, 'desktop.jsonl'));
+  assert.equal(byId(await index.list(), 'desktop').key, before.desktop.key);
+  const identity = value => value.split(':').slice(0, 3).join(':');
+  assert.equal(identity(await index.revision(before.desktop.key)), identity(before.desktop.revision));
+
+  await rm(f.managed);
+  assert.deepEqual((await index.list()).map(session => session.sessionId), ['desktop']);
+  await assert.rejects(index.detail(before.managed.key, null, 0, activity), { status: 404 });
+  assert.equal(await index.revision(before.managed.key), null);
+  await rm(f.directory, { recursive: true, force: true });
+  assert.deepEqual(await index.list(), []);
+  await assert.rejects(index.detail(before.desktop.key, null, 0, activity), { status: 404 });
+  assert.equal(await index.revision(before.desktop.key), null);
+  const missingRoot = new PiSessionIndex(join(f.root, 'no-such-root'), join(f.root, 'absent-cache'));
+  t.after(() => missingRoot.close());
+  assert.deepEqual(await missingRoot.list(), []);
+  await assert.rejects(missingRoot.detail(before.desktop.key, null, 0, activity), { status: 404 });
+  assert.equal(await missingRoot.revision(before.desktop.key), null);
 });
 
 test('the same page and session data are available on both binds regardless of client address', async t => {

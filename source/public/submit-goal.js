@@ -1,7 +1,9 @@
+// @relation(RF-SW-FLOOR-066,RF-SW-FLOOR-067, scope=range_start, role=Implementation)
 {
   const form = byId('goal-form'), dialog = byId('goal-dialog'), prompt = byId('goal-prompt');
   const agent = byId('root-agent'), priority = byId('goal-priority'), send = byId('send-goal'), close = byId('close-goal');
   const feedback = byId('goal-status'), notice = byId('goal-notice');
+  // @relation(RF-SW-FLOOR-066,RF-SW-FLOOR-067, scope=range_end)
   // @relation(RF-SW-FLOOR-066, scope=range_start, role=Implementation)
   const storageKey = 'refainery.pendingSubmission';
   let pending = false, ready = false, retry, watching;
@@ -25,32 +27,44 @@
 
   // @relation(RF-SW-FLOOR-066, scope=range_end)
 
+  // @relation(RF-SW-FLOOR-066, scope=range_start, role=Implementation)
   byId('open-goal').addEventListener('click', async () => {
     dialog.showModal();
     ready = false;
     controls();
     feedback.textContent = 'Loading agents…';
+    // @relation(RF-SW-FLOOR-066, scope=range_end)
+    // @relation(RF-SW-FLOOR-066, scope=line, role=Implementation)
     try {
+      // @relation(RF-SW-FLOOR-005,RF-SW-FLOOR-064,RF-SW-FLOOR-066, scope=range_start, role=Implementation)
       const [catalog, service] = await Promise.all([read('/api/agents'), read('/api/status')]);
       const previous = [agent.value, retry?.rootAgent, catalog.rootAgent].find(id => catalog.agents.some(item => item.id === id));
+      // @relation(RF-SW-FLOOR-005,RF-SW-FLOOR-064,RF-SW-FLOOR-066, scope=range_end)
       // @relation(RF-SW-FLOOR-005, scope=line, role=Implementation)
       agent.replaceChildren(...catalog.agents.map(({ id, name }) => new Option(`${name} (${id})`, id)));
+      // @relation(RF-SW-FLOOR-005, scope=line, role=Implementation)
       agent.value = previous ?? '';
+      // @relation(RF-SW-FLOOR-005, scope=range_start, role=Implementation)
       ready = Boolean(agent.value && service.enabled);
       feedback.textContent = !ready ? 'Submission is unavailable. Check the coordinator and agent configuration.' :
         retry ? 'An earlier submission was not confirmed. Retry unchanged to avoid duplicating the goal.' :
           'Goals are queued by priority. Pi sessions appear when work starts.';
     } catch (error) { feedback.textContent = error.message; }
+    // @relation(RF-SW-FLOOR-005, scope=range_end)
+    // @relation(RF-SW-FLOOR-066, scope=range_start, role=Implementation)
     controls();
   });
   close.addEventListener('click', () => dialog.close());
   dialog.addEventListener('cancel', event => { if (pending) event.preventDefault(); });
   prompt.addEventListener('input', () => prompt.setCustomValidity(''));
+  // @relation(RF-SW-FLOOR-066, scope=range_end)
 
+  // @relation(RF-SW-FLOOR-064,RF-SW-FLOOR-065, scope=range_start, role=Implementation)
   const queue = byId('active-goals'), queueList = byId('active-goals-list'), queueStatus = byId('active-goals-status');
   const cancelPending = new Set();
   let refreshing = false, requests = [], queueVersion = 0, rendered;
   const queueUnavailable = 'Active goals are unavailable. Retrying…';
+  // @relation(RF-SW-FLOOR-064,RF-SW-FLOOR-065, scope=range_end)
   // @relation(RF-SW-FLOOR-064, scope=line, role=Implementation)
   const rootSession = id => sessions.find(session => session.managed?.requestId === id && session.managed.agentId === 'agent-001');
   // @relation(RF-SW-FLOOR-065, scope=range_start, role=Implementation)
@@ -207,4 +221,5 @@
     finally { pending = false; controls(); }
   });
   // @relation(RF-SW-FLOOR-066, scope=range_end)
+// @relation(RF-SW-FLOOR-066, scope=line, role=Implementation)
 }

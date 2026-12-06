@@ -1,11 +1,15 @@
+<!-- @relation(RF-SW-FLOOR-162, scope=range_start, role=Implementation) -->
 <!doctype html>
 <html lang="en" data-bs-theme="dark">
   <head>
     <meta charset="utf-8">
+    <!-- @relation(RF-SW-FLOOR-078, scope=line, role=Implementation) -->
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="dark">
     <title>Pi sessions · refAInery</title>
     <link rel="icon" href="data:,">
+    <!-- @relation(RF-SW-FLOOR-162, scope=range_end) -->
+    <!-- @relation(RF-SW-FLOOR-077, scope=range_start, role=Implementation) -->
     <link rel="stylesheet" href="/assets/bootstrap.min.css">
     <link rel="stylesheet" href="/assets/refainery.css">
     <link rel="stylesheet" href="/assets/sessions.css">
@@ -14,8 +18,12 @@
     <script src="/assets/sessions.js" defer></script>
     <script src="/assets/submit-goal.js" defer></script>
     <script src="/assets/config-view.js" defer></script>
+    <!-- @relation(RF-SW-FLOOR-077, scope=range_end) -->
+  <!-- @relation(RF-SW-FLOOR-162, scope=line, role=Implementation) -->
   </head>
+  <!-- @relation(RF-SW-FLOOR-162, scope=line, role=Implementation) -->
   <body>
+    <!-- @relation(RF-SW-FLOOR-162, scope=range_start, role=Implementation) -->
     <a class="skip-link" href="#main">Skip to Content</a>
     <header class="site-header">
       <div class="navbar container-xl py-3">
@@ -23,7 +31,9 @@
           <span class="brand-mark" aria-hidden="true">r/</span><span class="wordmark">ref<span>AI</span>nery</span>
         </a>
         <div class="d-flex align-items-center gap-2">
+          <!-- @relation(RF-SW-FLOOR-172, scope=line, role=Implementation) -->
           <button id="open-config" class="btn btn-outline-secondary" type="button" aria-label="Active configuration">&#9881; Settings</button>
+          <!-- @relation(RF-SW-FLOOR-066, scope=line, role=Implementation) -->
           <button id="open-goal" class="btn btn-submit" type="button">Submit Goal</button>
         </div>
       </div>
@@ -31,6 +41,8 @@
     <main id="main" class="container-xl py-4">
       <h1 class="display-6 fw-semibold">Pi sessions</h1>
       <p class="text-body-secondary mb-4">Track goals and outcomes, or browse saved Pi conversations.</p>
+      <!-- @relation(RF-SW-FLOOR-162, scope=range_end) -->
+      <!-- @relation(RF-SW-FLOOR-067, scope=line, role=Implementation) -->
       <p id="goal-notice" role="status" class="text-body-secondary" hidden></p>
       <!-- @relation(RF-SW-FLOOR-064, scope=range_start, role=Implementation) -->
       <section id="active-goals" class="mb-3" aria-labelledby="active-goals-title" hidden>
@@ -57,7 +69,9 @@
         <div id="sessions" class="session-list"></div>
       </section>
       <!-- @relation(RF-SW-FLOOR-061, scope=range_end) -->
+    <!-- @relation(RF-SW-FLOOR-162, scope=line, role=Implementation) -->
     </main>
+    <!-- @relation(RF-SW-FLOOR-066, scope=range_start, role=Implementation) -->
     <dialog id="goal-dialog" class="bg-body text-body border rounded p-4" aria-labelledby="goal-title">
       <form id="goal-form">
         <h2 id="goal-title" class="h4">Submit Goal</h2>
@@ -78,6 +92,8 @@
         </div>
       </form>
     </dialog>
+    <!-- @relation(RF-SW-FLOOR-066, scope=range_end) -->
+    <!-- @relation(RF-SW-FLOOR-172, scope=range_start, role=Implementation) -->
     <dialog id="config-dialog" class="bg-body text-body border rounded p-4" aria-labelledby="config-title">
       <h2 id="config-title" class="h4">Active Configuration</h2>
       <p id="config-status" class="text-body-secondary small" role="status"></p>
@@ -86,6 +102,10 @@
         <button id="close-config" class="btn btn-outline-secondary" type="button">Close</button>
       </div>
     </dialog>
+    <!-- @relation(RF-SW-FLOOR-172, scope=range_end) -->
+    <!-- @relation(RF-SW-FLOOR-162, scope=line, role=Implementation) -->
     <noscript><p class="container-xl">Enable JavaScript to submit goals and browse Pi sessions.</p></noscript>
+  <!-- @relation(RF-SW-FLOOR-162, scope=range_start, role=Implementation) -->
   </body>
 </html>
+<!-- @relation(RF-SW-FLOOR-162, scope=range_end) -->

@@ -1,3 +1,4 @@
+// @relation(RF-SW-FLOOR-116, scope=range_start, role=Implementation)
 import { readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -43,7 +44,9 @@ export async function listProfileSkills(): Promise<ProfileSkill[]> {
   const seen = new Set<string>();
   return found.filter(skill => !seen.has(skill.name) && seen.add(skill.name));
 }
+// @relation(RF-SW-FLOOR-116, scope=range_end)
 
+// @relation(RF-SW-FLOOR-117, scope=range_start, role=Implementation)
 /**
  * Spawn arguments closing an agent's skill set to its granted names.
  * Undefined grants keep the Pi profile default; an empty list loads nothing.
@@ -59,3 +62,4 @@ export function skillFlags(granted: string[] | undefined, available: ProfileSkil
   }
   return flags;
 }
+// @relation(RF-SW-FLOOR-117, scope=range_end)

@@ -1,3 +1,4 @@
+// @relation(RF-SW-FLOOR-143, RF-SW-FLOOR-144, scope=range_start, role=Implementation)
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { isIPv4 } from "node:net";
@@ -18,6 +19,7 @@ import { SessionReadState, type SessionRead } from "./backend/session-read-state
 import { SessionFollowups } from "./backend/session-followup.ts";
 import { managedRunViews, rollupRevision, workflowTree, type ManagedRunView, type ManagedTranscript } from "./backend/session-rollup.ts";
 import { goalContext } from "./backend/noc-sessions.ts";
+// @relation(RF-SW-FLOOR-143, RF-SW-FLOOR-144, scope=range_end)
 
 // @relation(RF-SW-FLOOR-079, scope=range_start, role=Implementation)
 const assets = new Map([
@@ -35,10 +37,12 @@ const assets = new Map([
 ]);
 // @relation(RF-SW-FLOOR-079, scope=range_end)
 
+// @relation(RF-SW-FLOOR-026, RF-SW-FLOOR-143, scope=range_start, role=Implementation)
 /** The transcript revision stays server-side; readers only get the derived state. */
 type SessionView = Omit<SessionSummary, "revision"> & { readAt: number | null; unread: boolean };
 type RunSessionView = Omit<SessionView, "managed"> &
   { managed: (NonNullable<SessionView["managed"]> & Partial<ManagedRunView>) | null };
+// @relation(RF-SW-FLOOR-026, RF-SW-FLOOR-143, scope=range_end)
 
 // @relation(RF-SW-FLOOR-026, scope=range_start, role=Implementation)
 function withReadState({ revision, ...session }: SessionSummary, receipt?: SessionRead) {
@@ -64,19 +68,29 @@ function requestSummary(item: QueueItem) {
 
 // @relation(RF-SW-FLOOR-007, scope=range_end)
 
+// @relation(RF-SW-FLOOR-038, RF-SW-FLOOR-134, RF-SW-FLOOR-143, scope=range_start, role=Implementation)
 export function createAppServer(dispatch?: WebDispatch, configurationRoot = configRoot,
   cacheDirectory?: string, piSessionsDirectory?: string, readStateDirectory?: string, pricing?: OpenRouterPricing) {
+  // @relation(RF-SW-FLOOR-038, RF-SW-FLOOR-134, RF-SW-FLOOR-143, scope=range_end)
+  // @relation(RF-SW-FLOOR-143, scope=line, role=Implementation)
   const network = process.env.REFAINERY_BIND === "0.0.0.0";
+  // @relation(RF-SW-FLOOR-143, scope=line, role=Implementation)
   const workflow = dispatch?.workflow?.bind(dispatch);
+  // @relation(RF-SW-FLOOR-143, scope=line, role=Implementation)
   const piSessions = piSessionsDirectory ? new PiSessionIndex(piSessionsDirectory, cacheDirectory, workflow, pricing) : undefined;
+  // @relation(RF-SW-FLOOR-027, RF-SW-FLOOR-080, RF-SW-FLOOR-036, scope=range_start, role=Implementation)
   // Read receipts are user data: they live in the coordinator database, never in the
   // disposable session index cache. Without a coordinator or a state directory the
   // viewer still works, only forgetting unread state when the process stops.
   const reads = piSessions ? (dispatch?.sessionReads?.() ?? new SessionReadState(readStateDirectory ? { directory: readStateDirectory } : {})) : undefined;
+  // @relation(RF-SW-FLOOR-027, RF-SW-FLOOR-080, RF-SW-FLOOR-036, scope=range_end)
+  // @relation(RF-SW-FLOOR-007, RF-SW-FLOOR-143, scope=line, role=Implementation)
   const job = (id?: string) => id ? dispatch?.requestStatus?.(id) : undefined;
   // @relation(RF-SW-FLOOR-085, scope=line, role=Implementation)
   const goal = (requestId?: string) => goalContext(job(requestId));
+  // @relation(RF-SW-FLOOR-020, RF-SW-FLOOR-143, scope=line, role=Implementation)
   const followups = new SessionFollowups(() => live?.invalidate());
+  // @relation(RF-SW-FLOOR-143, scope=range_start, role=Implementation)
   const live: SessionLive | undefined = piSessions && reads && piSessionsDirectory ? new SessionLive({
     directory: piSessionsDirectory,
     async load() {
@@ -91,6 +105,8 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           requestId: session.managed?.requestId, transcript: session.managed ? session : undefined };
       });
     },
+    // @relation(RF-SW-FLOOR-143, scope=range_end)
+    // @relation(RF-SW-FLOOR-007, RF-SW-FLOOR-028, scope=range_start, role=Implementation)
     loadQueue: () => (dispatch?.activeRequests?.() ?? []).map(requestSummary),
     followupRevision: key => followups.revision(key),
     rollupRevisions(keys, rows) {
@@ -116,6 +132,8 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
       return item && JSON.stringify([item.status, item.cancelRequested]);
     },
   }) : undefined;
+  // @relation(RF-SW-FLOOR-007, RF-SW-FLOOR-028, scope=range_end)
+  // @relation(RF-SW-FLOOR-143, scope=range_start, role=Implementation)
   // The settings view shows what the installed Pi really loads, so it asks Pi once a minute.
   const catalogs = new PiCatalogCache(async () => {
     const pi = dispatch?.pi?.();
@@ -126,20 +144,28 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
       descriptions: configuration.guidance?.toolDescriptions ?? {},
     });
   });
+  // @relation(RF-SW-FLOOR-143, scope=line, role=Implementation)
   const machine = hostname().toLowerCase();
+  // @relation(RF-SW-FLOOR-143, scope=range_end)
+  // @relation(RF-SW-FLOOR-143, RF-SW-FLOOR-029, scope=range_start, role=Implementation)
   const hostnames = new Set(["localhost", machine, `${machine.split(".")[0]}.local`,
     ...(process.env.REFAINERY_NETWORK_HOSTNAMES ?? "").toLowerCase().split(",").map(name => name.trim()).filter(Boolean)]);
   const assetResponses = new AssetResponses(assets);
+  // @relation(RF-SW-FLOOR-143, RF-SW-FLOOR-029, scope=range_end)
+  // @relation(RF-SW-FLOOR-143, scope=line, role=Implementation)
   const server = createServer(async (request, response) => {
+    // @relation(RF-SW-FLOOR-143, scope=line, role=Implementation)
     response.setHeader("X-Content-Type-Options", "nosniff");
     // @relation(RF-SW-FLOOR-044, scope=range_start, role=Implementation)
     response.setHeader("Content-Security-Policy",
       "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; " +
       "frame-ancestors 'none'; form-action 'self'");
     // @relation(RF-SW-FLOOR-044, scope=range_end)
+    // @relation(RF-SW-FLOOR-143, scope=line, role=Implementation)
     response.setHeader("Referrer-Policy", "no-referrer");
     // @relation(RF-SW-FLOOR-077, scope=line, role=Implementation)
     response.setHeader("Cache-Control", "no-store");
+    // @relation(RF-SW-FLOOR-079, scope=range_start, role=Implementation)
     const pathname = (request.url ?? "/").split("?")[0];
     const sendJSON = (status: number, data: unknown) => {
       void sendBytes(request, response, status, Buffer.from(JSON.stringify(data)), "application/json; charset=utf-8");
@@ -150,9 +176,14 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
     const fetchSite = request.headers["sec-fetch-site"], origin = request.headers.origin;
     const piSessionAPI = pathname === "/api/pi-sessions" || pathname.startsWith("/api/pi-sessions/");
     const detail = /^\/api\/requests\/(request-[A-Za-z0-9-]+)$/.exec(pathname);
+    // @relation(RF-SW-FLOOR-079, scope=range_end)
+    // @relation(RF-SW-FLOOR-039, RF-SW-FLOOR-029, RF-SW-FLOOR-079, scope=line, role=Implementation)
     const cancellation = /^\/api\/requests\/(request-[A-Za-z0-9-]+)\/cancel$/.exec(pathname);
+    // @relation(RF-SW-FLOOR-079, scope=line, role=Implementation)
     const requestAPI = pathname === "/api/requests" || detail;
+    // @relation(RF-SW-FLOOR-039, RF-SW-FLOOR-029, RF-SW-FLOOR-079, scope=line, role=Implementation)
     const promptRoute = /^\/api\/pi-sessions\/([a-f0-9]{64})\/prompt$/.exec(pathname);
+    // @relation(RF-SW-FLOOR-079, scope=line, role=Implementation)
     if ((pathname === "/api/requests" || cancellation || promptRoute) && request.method === "POST") {
       // @relation(RF-SW-FLOOR-039, scope=range_start, role=Implementation)
       if (!(network ? acceptedHost : name === "127.0.0.1" || name === "localhost") || origin !== `http://${host}` || request.headers["x-refainery-request"] !== "submit" ||
@@ -164,11 +195,14 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
       // @relation(RF-SW-FLOOR-001, RF-SW-FLOOR-036, scope=range_start, role=Implementation)
       if (!dispatch?.enabled()) { sendJSON(503, { error: "Submission is unavailable. Check the server status." }); return; }
       // @relation(RF-SW-FLOOR-001, RF-SW-FLOOR-036, scope=range_end)
+      // @relation(RF-SW-FLOOR-143, scope=range_start, role=Implementation)
       try {
         if (cancellation) {
           if (!dispatch.cancel) throw new SubmissionError(503, "Cancellation is unavailable.");
+          // @relation(RF-SW-FLOOR-143, scope=range_end)
           // @relation(RF-SW-FLOOR-031, scope=line, role=Implementation)
           await dispatch.cancel(cancellation[1]); sendJSON(200, { cancelled: true }); return;
+        // @relation(RF-SW-FLOOR-144, scope=range_start, role=Implementation)
         }
         const chunks: Buffer[] = [];
         let size = 0;
@@ -187,11 +221,15 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
             if (!body || Object.keys(body).length !== 1) throw new Error("Invalid body");
             prompt = requireText(body.prompt);
           } catch { throw new SubmissionError(400, "Enter a follow-up of 1–65,536 characters."); }
+          // @relation(RF-SW-FLOOR-144, scope=range_end)
+          // @relation(RF-SW-FLOOR-019, RF-SW-FLOOR-020, scope=range_start, role=Implementation)
           const key = promptRoute[1];
           await followups.send(key, prompt, pi, () => piSessions.followupTarget(key));
           sendJSON(202, { accepted: true });
           return;
         }
+        // @relation(RF-SW-FLOOR-019, RF-SW-FLOOR-020, scope=range_end)
+        // @relation(RF-SW-FLOOR-144, scope=range_start, role=Implementation)
         let prompt: string;
         let rootAgent: string | undefined;
         let priority: Priority = "user-initiated";
@@ -211,6 +249,7 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
               !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(body.sourceRequestId))) throw new Error("Invalid source request ID");
           sourceRequestId = body.sourceRequestId;
         } catch { sendJSON(400, { error: "Enter a goal of 1–65,536 characters and a valid root agent." }); return; }
+        // @relation(RF-SW-FLOOR-144, scope=range_end)
         // @relation(RF-SW-FLOOR-005, scope=range_start, role=Implementation)
         const catalog = dispatch.catalog?.() ?? selectableRootCatalog(await loadAgentConfiguration(configurationRoot));
         rootAgent ??= catalog.rootAgent ?? undefined;
@@ -220,14 +259,19 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
         // @relation(RF-SW-FLOOR-005, scope=range_end)
         // @relation(RF-SW-FLOOR-002, scope=line, role=Implementation)
         sendJSON(202, await dispatch.submit(prompt, rootAgent, { priority, sourceRequestId }));
+      // @relation(RF-SW-FLOOR-141, scope=range_start, role=Implementation)
       } catch (error) {
         // @relation(RF-SW-FLOOR-006, RF-SW-FLOOR-031, RF-SW-FLOOR-036, scope=line, role=Implementation)
         if (error instanceof SubmissionError || error instanceof PiSessionError) sendJSON(error.status, { error: error.message });
         else sendJSON(503, { error: promptRoute ? "The follow-up could not be confirmed. Check the transcript before retrying."
           : "Submission could not be confirmed. Retry unchanged to avoid duplication." });
       }
+      // @relation(RF-SW-FLOOR-141, scope=range_end)
+      // @relation(RF-SW-FLOOR-079, scope=range_start, role=Implementation)
       return;
     }
+    // @relation(RF-SW-FLOOR-079, scope=range_end)
+    // @relation(RF-SW-FLOOR-027, RF-SW-FLOOR-029, scope=range_start, role=Implementation)
     const readReceipt = /^\/api\/pi-sessions\/(?:([a-f0-9]{64})\/read|read)$/.exec(pathname);
     if (readReceipt && request.method === "POST") {
       if (!piSessions || !reads) { sendJSON(503, { error: "Pi sessions are unavailable." }); return; }
@@ -235,6 +279,8 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           (fetchSite && fetchSite !== "same-origin") || (origin && origin !== `http://${host}`)) {
         sendJSON(403, { error: "Same-origin request required." }); return;
       }
+      // @relation(RF-SW-FLOOR-027, RF-SW-FLOOR-029, scope=range_end)
+      // @relation(RF-SW-FLOOR-144, scope=line, role=Implementation)
       try {
         // @relation(RF-SW-FLOOR-027, scope=range_start, role=Implementation)
         if (readReceipt[1]) {
@@ -247,25 +293,34 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           sendJSON(200, { marked: sessions.length });
         }
         // @relation(RF-SW-FLOOR-027, scope=range_end)
+        // @relation(RF-SW-FLOOR-027, scope=line, role=Implementation)
         live?.invalidate();
+      // @relation(RF-SW-FLOOR-027, RF-SW-FLOOR-141, scope=line, role=Implementation)
       } catch { sendJSON(503, { error: "Read state could not be saved." }); }
+      // @relation(RF-SW-FLOOR-079, scope=range_start, role=Implementation)
       return;
     }
+    // @relation(RF-SW-FLOOR-079, scope=range_end)
     // @relation(RF-SW-FLOOR-079, scope=range_start, role=Implementation)
     if (request.method !== "GET" && request.method !== "HEAD") {
       response.writeHead(405, { Allow: "GET, HEAD", "Content-Type": "text/plain; charset=utf-8" });
       response.end("Method not allowed\n"); return;
     }
     // @relation(RF-SW-FLOOR-079, scope=range_end)
+    // @relation(RF-SW-FLOOR-079, RF-SW-FLOOR-029, scope=range_start, role=Implementation)
     if (piSessionAPI || requestAPI) {
       response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
       if (!acceptedHost || (fetchSite && fetchSite !== "none" && fetchSite !== "same-origin") || (origin && origin !== `http://${host}`)) {
         sendJSON(404, { error: "Not found." }); return;
       }
     }
+    // @relation(RF-SW-FLOOR-079, RF-SW-FLOOR-029, scope=range_end)
+    // @relation(RF-SW-FLOOR-144, scope=range_start, role=Implementation)
     if (piSessionAPI && piSessions && reads) {
       try {
         const params = new URL(request.url!, "http://localhost").searchParams;
+        // @relation(RF-SW-FLOOR-144, scope=range_end)
+        // @relation(RF-SW-FLOOR-046, RF-SW-FLOOR-028, scope=range_start, role=Implementation)
         if (pathname === "/api/pi-sessions/events" && live) {
           const key = params.get("key");
           if (params.size && (params.size !== 1 || !key || !/^[a-f0-9]{64}$/.test(key))) {
@@ -273,6 +328,7 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           }
           if (request.method === "HEAD") { response.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" }).end(); return; }
           live.connect(response, key ?? undefined);
+        // @relation(RF-SW-FLOOR-046, RF-SW-FLOOR-028, scope=range_end)
         // @relation(RF-SW-FLOOR-021, scope=range_start, role=Implementation)
         } else if (pathname === "/api/pi-sessions" && !params.size) {
           const sessions = await piSessions.list();
@@ -285,6 +341,7 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
             ...withRunView(withReadState(session, receipts.get(session.key)), runViews.get(session.key)),
             ...(session.managed && { job: goal(session.managed.requestId) }) })) });
         // @relation(RF-SW-FLOOR-021, scope=range_end)
+        // @relation(RF-SW-FLOOR-144, scope=range_start, role=Implementation)
         } else {
           const statistics = /^\/api\/pi-sessions\/([a-f0-9]{64})\/statistics(\/responses)?$/.exec(pathname);
           if (statistics) {
@@ -296,6 +353,8 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
             sendJSON(200, responses ? await piSessions.responseUsage(key, Number(offset)) : await piSessions.statistics(key));
             return;
           }
+          // @relation(RF-SW-FLOOR-144, scope=range_end)
+          // @relation(RF-SW-FLOOR-144, scope=range_start, role=Implementation)
           const key = /^\/api\/pi-sessions\/([a-f0-9]{64})$/.exec(pathname)?.[1];
           if (!key) throw new PiSessionError(404, "Session not found.");
           const offset = params.get("offset") ?? "0", tip = params.get("tip");
@@ -307,23 +366,32 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
               !/^[1-4]$/.test(tier) || (order !== "asc" && order !== "desc") || !/^[01]$/.test(errors) || !/^[01]$/.test(usage)) {
             throw new PiSessionError(400, "Invalid session page.");
           }
+          // @relation(RF-SW-FLOOR-144, scope=range_end)
+          // @relation(RF-SW-FLOOR-021, RF-SW-FLOOR-042, RF-SW-FLOOR-026, scope=range_start, role=Implementation)
           const detail = await piSessions.detail(key, tip === null ? null : Number(tip), Number(offset),
             { tier: Number(tier) as 1 | 2 | 3 | 4, order, errors: errors === "1", usage: usage === "1" }, after ?? undefined);
           const item = job(detail.summary.managed?.requestId);
-          // @relation(RF-SW-FLOOR-085, scope=line, role=Implementation)
+          // @relation(RF-SW-FLOOR-021, RF-SW-FLOOR-042, RF-SW-FLOOR-026, scope=range_end)
+          // @relation(RF-SW-FLOOR-007, RF-SW-FLOOR-085, scope=line, role=Implementation)
           const runViews = managedRunViews(await piSessions.list(), workflow);
+          // @relation(RF-SW-FLOOR-026, RF-SW-FLOOR-042, RF-SW-FLOOR-020, RF-SW-FLOOR-085, scope=range_start, role=Implementation)
           sendJSON(200, { ...detail, summary: {
             ...withRunView(withReadState(detail.summary, await reads.get(key)), runViews.get(key)),
             ...(detail.summary.managed && { job: goal(detail.summary.managed.requestId) }) },
             job: item ? { status: item.status, cancelRequested: item.cancelRequested } : null,
             followup: tip === null && !detail.summary.managed && dispatch?.followupPi?.() ? followups.status(key) : null });
         }
+      // @relation(RF-SW-FLOOR-026, RF-SW-FLOOR-042, RF-SW-FLOOR-020, RF-SW-FLOOR-085, scope=range_end)
+      // @relation(RF-SW-FLOOR-141, scope=range_start, role=Implementation)
       } catch (error) {
         sendJSON(error instanceof PiSessionError ? error.status : 503,
           { error: error instanceof PiSessionError ? error.message : "Pi sessions are unavailable." });
       }
       return;
+    // @relation(RF-SW-FLOOR-141, scope=range_end)
+    // @relation(RF-SW-FLOOR-079, scope=line, role=Implementation)
     }
+    // @relation(RF-SW-FLOOR-007, scope=range_start, role=Implementation)
     if (requestAPI) {
       try {
         if (detail) {
@@ -334,18 +402,27 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
       } catch { sendJSON(503, { error: "Coordinator state is unavailable." }); }
       return;
     }
+    // @relation(RF-SW-FLOOR-007, scope=range_end)
+    // @relation(RF-SW-FLOOR-079, RF-SW-FLOOR-036, scope=line, role=Implementation)
     if (pathname === "/api/status") {
       // @relation(RF-SW-FLOOR-036, scope=range_start, role=Implementation)
       sendJSON(200, { access: network ? "network" : "local", enabled: !!dispatch?.enabled(),
         busy: dispatch?.busy() ?? false, halted: dispatch?.halted?.() ?? false }); return;
       // @relation(RF-SW-FLOOR-036, scope=range_end)
+    // @relation(RF-SW-FLOOR-079, scope=line, role=Implementation)
     }
+    // @relation(RF-SW-FLOOR-005, RF-SW-FLOOR-138, scope=range_start, role=Implementation)
     if (pathname === "/api/agents") {
       // @relation(RF-SW-FLOOR-005, scope=line, role=Implementation)
       try { sendJSON(200, dispatch?.catalog?.() ?? selectableRootCatalog(await loadAgentConfiguration(configurationRoot))); }
+      // @relation(RF-SW-FLOOR-005, RF-SW-FLOOR-138, scope=range_end)
+      // @relation(RF-SW-FLOOR-005, RF-SW-FLOOR-138, scope=line, role=Implementation)
       catch { sendJSON(503, { error: "Agent configuration is unavailable or invalid. Submission is unavailable." }); }
+      // @relation(RF-SW-FLOOR-005, RF-SW-FLOOR-138, scope=line, role=Implementation)
       return;
+    // @relation(RF-SW-FLOOR-079, scope=line, role=Implementation)
     }
+    // @relation(RF-SW-FLOOR-145, scope=range_start, role=Implementation)
     if (pathname === "/api/config") {
       // Read-only settings view: resolved agents and profile skills, never instructions, prompts or credentials.
       try {
@@ -374,6 +451,8 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
         });
       } catch { sendJSON(503, { error: "Agent configuration is unavailable or invalid." }); }
       return;
+    // @relation(RF-SW-FLOOR-145, scope=range_end)
+    // @relation(RF-SW-FLOOR-079, scope=line, role=Implementation)
     }
     // @relation(RF-SW-FLOOR-079, scope=range_start, role=Implementation)
     const asset = /^\/sessions\/[a-f0-9]{64}$/.test(pathname)
@@ -390,7 +469,9 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
       response.end(request.method === "HEAD" ? undefined : "Page unavailable\n");
     }
     // @relation(RF-SW-FLOOR-079, scope=range_end)
+  // @relation(RF-SW-FLOOR-143, scope=line, role=Implementation)
   });
+  // @relation(RF-SW-FLOOR-019, RF-SW-FLOOR-028, RF-SW-FLOOR-045, RF-SW-FLOOR-143, scope=range_start, role=Implementation)
   let unsubscribe: (() => void) | undefined;
   server.on("listening", () => { if (live) unsubscribe = dispatch?.onQueueChange?.(() => live.queueChanged()); });
   server.on("close", () => {
@@ -402,3 +483,4 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
   });
   return Object.assign(server, { closeLive: () => live?.close(), closeFollowups: () => followups.close() });
 }
+// @relation(RF-SW-FLOOR-019, RF-SW-FLOOR-028, RF-SW-FLOOR-045, RF-SW-FLOOR-143, scope=range_end)

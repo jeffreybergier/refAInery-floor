@@ -1,7 +1,10 @@
+/* @relation(RF-SW-FLOOR-066,RF-SW-FLOOR-078, scope=range_start, role=Implementation) */
 #goal-dialog { width: min(36rem, calc(100% - 2rem)); }
 #goal-dialog::backdrop { background: #0009; }
 #config-dialog { width: min(46rem, calc(100% - 2rem)); max-height: min(80vh, 46rem); overflow-y: auto; }
 #config-dialog::backdrop { background: #0009; }
+/* @relation(RF-SW-FLOOR-066,RF-SW-FLOOR-078, scope=range_end) */
+/* @relation(RF-SW-FLOOR-172, scope=range_start, role=Implementation) */
 .config-badge { color: #17110d; background: var(--furnace); }
 /* The tool catalog is read-only reference material: every entry stays collapsed by default. */
 .config-tool > summary { cursor: pointer; }
@@ -11,6 +14,7 @@
 }
 .config-schema-table { --bs-table-bg: transparent; }
 .config-schema-table th, .config-schema-table td { vertical-align: top; }
+/* @relation(RF-SW-FLOOR-172, scope=range_end) */
 /* @relation(RF-SW-FLOOR-078, scope=range_start, role=Implementation) */
 .session-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.25rem; background: #171819; }
 .session-toolbar input[type="search"] { flex: 1 1 18rem; width: auto; min-width: 0; }
@@ -51,8 +55,10 @@
 .session-actions .btn { font-size: .8rem; }
 .session-card-header > .session-unread { width: .48rem; height: .48rem; border-radius: 50%; background: var(--furnace); margin-top: .45rem; }
 .session-card-header > .session-status { line-height: 1.25; }
+/* @relation(RF-SW-FLOOR-174, scope=range_start, role=Implementation) */
 .session-kind { background: var(--bs-tertiary-bg); color: var(--bs-secondary-color); border: 1px solid var(--bs-border-color); }
 .session-kind-managed { background: #30221b; color: var(--bs-link-color); border-color: #594032; }
+/* @relation(RF-SW-FLOOR-174, scope=range_end) */
 .session-unread { background: var(--furnace); color: #17110d; font-weight: 650; }
 /* @relation(RF-SW-FLOOR-078, scope=range_end) */
 /* @relation(RF-SW-FLOOR-085, scope=range_start, role=Implementation) */

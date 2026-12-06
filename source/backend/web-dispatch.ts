@@ -1,3 +1,4 @@
+// @relation(RF-SW-FLOOR-134, RF-SW-FLOOR-135, RF-SW-FLOOR-138, RF-SW-FLOOR-139, RF-SW-FLOOR-140, RF-SW-FLOOR-142, scope=range_start, role=Implementation)
 import { createHash } from "node:crypto";
 import { createServer, connect } from "node:net";
 import { chmod, rm, lstat, mkdir } from "node:fs/promises";
@@ -14,7 +15,9 @@ import { discoverHostPi, type HostPi } from "./host-models.ts";
 import { listProfileSkills, skillFlags } from "./pi-skills.ts";
 import { SessionReadState } from "./session-read-state.ts";
 import { coordinatorShutdown, type WorkflowCheckpoint } from "./agent-workflow.ts";
+// @relation(RF-SW-FLOOR-134, RF-SW-FLOOR-135, RF-SW-FLOOR-138, RF-SW-FLOOR-139, RF-SW-FLOOR-140, RF-SW-FLOOR-142, scope=range_end)
 
+// @relation(RF-SW-FLOOR-134, scope=range_start, role=Implementation)
 export const controlSocket = join(controlDirectory, "control.sock");
 export interface Acceptance { requestId: string; runId: string | null; status?: QueueStatus }
 export interface SubmitOptions { priority?: Priority; sourceRequestId?: string; source?: string }
@@ -41,7 +44,9 @@ export class SubmissionError extends Error {
   readonly status: number;
   constructor(status: number, message: string) { super(message); this.status = status; }
 }
+// @relation(RF-SW-FLOOR-134, scope=range_end)
 
+// @relation(RF-SW-FLOOR-135, scope=range_start, role=Implementation)
 /** One coordinator owns storage, intake and all provider capacity pools. */
 export class RequestDispatcher implements WebDispatch {
   private runtime?: { pi: HostPi; db: CoordinatorState; scheduler: ProviderScheduler; agents: AgentConfiguration;
@@ -51,9 +56,11 @@ export class RequestDispatcher implements WebDispatch {
   private failed = false;
   private reads?: SessionReadState;
   private shutdown?: Promise<void>;
+// @relation(RF-SW-FLOOR-135, scope=range_end)
 
   // @relation(RF-SW-FLOOR-036, scope=line, role=Implementation)
   enabled() { return !!this.runtime && !this.stopping && !this.failed; }
+  // @relation(RF-SW-FLOOR-136, scope=range_start, role=Implementation)
   busy() { return this.active.size > 0; }
   catalog() { return this.runtime && selectableRootCatalog(this.runtime.agents); }
   agents() { return this.runtime?.agents; }
@@ -61,6 +68,8 @@ export class RequestDispatcher implements WebDispatch {
   activeRequests() { return this.runtime?.db.active() ?? []; }
   onQueueChange(listener: () => void) { return this.runtime?.db.onChange(listener); }
   requestStatus(id: string) { return typeof id === "string" ? this.runtime?.db.get(id) : undefined; }
+  // @relation(RF-SW-FLOOR-136, scope=range_end)
+  // @relation(RF-SW-FLOOR-137, scope=range_start, role=Implementation)
   workflow(runId: string) {
     const checkpoint = this.runtime?.db.workflow(runId);
     if (!checkpoint) return;
@@ -69,8 +78,10 @@ export class RequestDispatcher implements WebDispatch {
     for (const agent of checkpoint.agents ?? []) delete agent.sessionFile;
     return checkpoint;
   }
+  // @relation(RF-SW-FLOOR-137, scope=range_end)
   // @relation(RF-SW-FLOOR-036, scope=line, role=Implementation)
   halted() { return this.failed; }
+  // @relation(RF-SW-FLOOR-136, scope=range_start, role=Implementation)
   followupPi() { return this.enabled() ? this.runtime?.pi : undefined; }
   sessionReads() {
     const file = this.runtime?.db.stateFile;
@@ -78,9 +89,12 @@ export class RequestDispatcher implements WebDispatch {
     // @relation(RF-SW-FLOOR-027, scope=line, role=Implementation)
     return this.reads ??= new SessionReadState({ file, directory: stateRoot });
   }
+  // @relation(RF-SW-FLOOR-136, scope=range_end)
+  // @relation(RF-SW-FLOOR-049, scope=line, role=Implementation)
   async start() {
     // @relation(RF-SW-FLOOR-049, scope=line, role=Implementation)
     const agents = await loadAgentConfiguration(configRoot);
+    // @relation(RF-SW-FLOOR-138, scope=range_start, role=Implementation)
     const pi = await discoverHostPi(configRoot);
     const { agents: definitions, models } = pi.resolve(agents.agents);
     // Unknown skill grants fail startup, before the service can accept work.
@@ -88,16 +102,21 @@ export class RequestDispatcher implements WebDispatch {
       const available = await listProfileSkills();
       for (const agent of definitions) skillFlags(agent.skills, available);
     }
+    // @relation(RF-SW-FLOOR-138, scope=range_end)
     // @relation(RF-SW-FLOOR-036, scope=line, role=Implementation)
     const db = await CoordinatorState.open(stateRoot, () => this.halt());
+    // @relation(RF-SW-FLOOR-049, RF-SW-FLOOR-032, RF-SW-FLOOR-135, scope=range_start, role=Implementation)
     try {
       await db.waitForWorkers();
       // @relation(RF-SW-FLOOR-031, RF-SW-FLOOR-032, scope=line, role=Implementation)
       db.recoverOnStartup();
+      // @relation(RF-SW-FLOOR-010, scope=line, role=Implementation)
       const scheduler = new ProviderScheduler(pi.capacity);
       this.runtime = { pi, db, scheduler, agents: { ...agents, agents: definitions }, models };
     } catch (error) { db.close(); throw error; }
   }
+  // @relation(RF-SW-FLOOR-049, RF-SW-FLOOR-032, RF-SW-FLOOR-135, scope=range_end)
+  // @relation(RF-SW-FLOOR-032, scope=line, role=Implementation)
   resumeQueue() {
     // @relation(RF-SW-FLOOR-032, scope=range_start, role=Implementation)
     for (const item of this.activeRequests().filter(i => i.status === "queued" || i.status === "running").sort((a, b) =>
@@ -113,6 +132,7 @@ export class RequestDispatcher implements WebDispatch {
     for (const task of this.active.values()) task.controller.abort();
   }
   // @relation(RF-SW-FLOOR-036, scope=range_end)
+  // @relation(RF-SW-FLOOR-139, scope=range_start, role=Implementation)
   private commandKey(id: string, content: unknown[]): CommandKey {
     return { id, fingerprint: createHash("sha256").update(JSON.stringify(content)).digest("hex") };
   }
@@ -128,8 +148,10 @@ export class RequestDispatcher implements WebDispatch {
     return this.replay("submit", key) ?? this.submit(goal, root, { priority, source }, key);
   }
   async submit(prompt: string, rootAgent?: string, options: SubmitOptions = {}, command?: CommandKey): Promise<Acceptance> {
+    // @relation(RF-SW-FLOOR-139, scope=range_end)
     // @relation(RF-SW-FLOOR-036, scope=line, role=Implementation)
     if (!this.enabled()) throw new SubmissionError(503, "The coordinator is not ready to accept submissions.");
+    // @relation(RF-SW-FLOOR-136, scope=line, role=Implementation)
     const catalog = this.catalog()!;
     // @relation(RF-SW-FLOOR-005, scope=range_start, role=Implementation)
     rootAgent ??= catalog.rootAgent ?? undefined;
@@ -137,15 +159,19 @@ export class RequestDispatcher implements WebDispatch {
       throw new SubmissionError(400, "Choose a selectable root agent from the current catalog.");
     }
     // @relation(RF-SW-FLOOR-005, scope=range_end)
+    // @relation(RF-SW-FLOOR-135, scope=line, role=Implementation)
     const { db } = this.runtime!;
+    // @relation(RF-SW-FLOOR-030, scope=line, role=Implementation)
     try {
       // @relation(RF-SW-FLOOR-004, RF-SW-FLOOR-030, scope=range_start, role=Implementation)
       const item = db.submit({ prompt, rootAgent, source: options.source ?? "web",
         priority: options.priority, sourceRequestId: options.sourceRequestId }, command);
       // @relation(RF-SW-FLOOR-004, RF-SW-FLOOR-030, scope=range_end)
+      // @relation(RF-SW-FLOOR-140, scope=line, role=Implementation)
       if (item.status === "queued") this.launch(item);
       // @relation(RF-SW-FLOOR-030, scope=line, role=Implementation)
       return { requestId: item.request.id, runId: item.runId, status: item.status };
+    // @relation(RF-SW-FLOOR-141, scope=range_start, role=Implementation)
     } catch (error) {
       // @relation(RF-SW-FLOOR-006, scope=line, role=Implementation)
       if (error instanceof IntakeConflict) throw new SubmissionError(409, error.message);
@@ -156,6 +182,8 @@ export class RequestDispatcher implements WebDispatch {
       throw new SubmissionError(400, "Invalid request, priority, or source request ID.");
     }
   }
+  // @relation(RF-SW-FLOOR-141, scope=range_end)
+  // @relation(RF-SW-FLOOR-140, scope=range_start, role=Implementation)
   private launch(item: QueueItem) {
     // @relation(RF-SW-FLOOR-036, scope=line, role=Implementation)
     if (!this.enabled() || this.active.has(item.request.id)) return;
@@ -166,6 +194,8 @@ export class RequestDispatcher implements WebDispatch {
       this.active.delete(item.request.id);
     });
   }
+  // @relation(RF-SW-FLOOR-140, scope=range_end)
+  // @relation(RF-SW-FLOOR-140, scope=range_start, role=Implementation)
   private async execute({ request, runId }: QueueItem, signal: AbortSignal) {
     const { pi, db, scheduler, agents, models } = this.runtime!;
     let slot: ReturnType<ProviderScheduler["session"]> | undefined;
@@ -189,6 +219,8 @@ export class RequestDispatcher implements WebDispatch {
       const options: RunOptions = { db, request, pi, models: runModels, signal, checkpoint,
         configuration: agents, execution: { scheduler, priority: request.priority, initialSlot: slot } };
       await runAgentTree(options);
+    // @relation(RF-SW-FLOOR-140, scope=range_end)
+    // @relation(RF-SW-FLOOR-140, RF-SW-FLOOR-141, scope=range_start, role=Implementation)
     } catch {
       // Never expose arbitrary provider/tool errors (they can echo secrets).
       if (!db.degraded && (signal.reason !== coordinatorShutdown || db.get(request.id)?.cancelRequested)) {
@@ -198,6 +230,8 @@ export class RequestDispatcher implements WebDispatch {
     // @relation(RF-SW-FLOOR-037, scope=line, role=Implementation)
     } finally { slot?.close(); }
   }
+  // @relation(RF-SW-FLOOR-140, RF-SW-FLOOR-141, scope=range_end)
+  // @relation(RF-SW-FLOOR-139, scope=range_start, role=Implementation)
   async cancelCommand(requestId: string, id: string): Promise<CommandReceipts["cancel"]> {
     const key = this.commandKey(id, [requestId]);
     const original = this.replay("cancel", key);
@@ -205,7 +239,10 @@ export class RequestDispatcher implements WebDispatch {
     this.recordCancellation(requestId, key);
     return { requestId, cancellationAccepted: true };
   }
+  // @relation(RF-SW-FLOOR-139, scope=range_end)
+  // @relation(RF-SW-FLOOR-139, scope=line, role=Implementation)
   async cancel(requestId: string) { this.recordCancellation(requestId); }
+  // @relation(RF-SW-FLOOR-139, scope=range_start, role=Implementation)
   private recordCancellation(requestId: string, command?: CommandKey) {
     if (!this.enabled()) throw new SubmissionError(503, "The coordinator is not ready to cancel jobs.");
     const { db } = this.runtime!;
@@ -222,6 +259,8 @@ export class RequestDispatcher implements WebDispatch {
     this.active.get(requestId)?.controller.abort();
     // @relation(RF-SW-FLOOR-031, scope=range_end)
   }
+  // @relation(RF-SW-FLOOR-139, scope=range_end)
+  // @relation(RF-SW-FLOOR-135, scope=range_start, role=Implementation)
   stop(): Promise<void> {
     if (this.shutdown) return this.shutdown;
     this.stopping = true;
@@ -237,9 +276,12 @@ export class RequestDispatcher implements WebDispatch {
     return this.shutdown;
   }
 }
+// @relation(RF-SW-FLOOR-135, scope=range_end)
 
+// @relation(RF-SW-FLOOR-142, scope=range_start, role=Implementation)
 /** Private local CLI channel. One JSON frame per socket. */
 export async function listenForControl(dispatcher: RequestDispatcher, path = controlSocket) {
+  // @relation(RF-SW-FLOOR-142, scope=range_end)
   // @relation(RF-SW-FLOOR-040, scope=range_start, role=Implementation)
   if (path === controlSocket) {
     await mkdir(controlDirectory, { mode: 0o700, recursive: true });
@@ -252,6 +294,7 @@ export async function listenForControl(dispatcher: RequestDispatcher, path = con
     const existing = await lstat(path);
     if (!existing.isSocket()) throw new Error("Refusing to replace a non-socket control path");
     // @relation(RF-SW-FLOOR-040, scope=range_end)
+    // @relation(RF-SW-FLOOR-142, scope=range_start, role=Implementation)
     const stale = await new Promise<boolean>((resolve, reject) => {
       const probe = connect(path);
       probe.once("connect", () => { probe.destroy(); resolve(false); });
@@ -285,6 +328,8 @@ export async function listenForControl(dispatcher: RequestDispatcher, path = con
               { priority: data.priority, sourceRequestId: data.sourceRequestId, source: "cli" });
             socket.end(JSON.stringify(accepted) + "\n");
           // @relation(RF-SW-FLOOR-003, scope=range_end)
+          // @relation(RF-SW-FLOOR-142, scope=range_end)
+          // @relation(RF-SW-FLOOR-142, scope=range_start, role=Implementation)
           } else if (data.type === "status") {
             socket.end(JSON.stringify(dispatcher.requestStatus(data.requestId) ?? null) + "\n");
           } else if (data.type === "cancel") {
@@ -302,6 +347,8 @@ export async function listenForControl(dispatcher: RequestDispatcher, path = con
   catch (error) { server.close(); throw error; }
   return server;
 }
+// @relation(RF-SW-FLOOR-142, scope=range_end)
+// @relation(RF-SW-FLOOR-142, scope=range_start, role=Implementation)
 export function controlRequest(message: unknown, path = controlSocket): Promise<string> {
   return new Promise((resolve, reject) => {
     const socket = connect(path); let text = "";
@@ -311,3 +358,4 @@ export function controlRequest(message: unknown, path = controlSocket): Promise<
     socket.on("end", () => resolve(text.trim())); socket.on("error", reject);
   });
 }
+// @relation(RF-SW-FLOOR-142, scope=range_end)
