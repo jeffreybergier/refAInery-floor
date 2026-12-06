@@ -14,6 +14,7 @@ async function root(t) {
   return path;
 }
 
+// @relation(RF-SWT-FLOOR-125, scope=range_start, role=Test)
 test('guidance is required, validated, and preserves authored whitespace', async t => {
   const path = await root(t);
   await rm(join(path, 'guidance.json'));
@@ -25,7 +26,9 @@ test('guidance is required, validated, and preserves authored whitespace', async
   await writeGuidance(path, { ...fixtureGuidance, childResultPrefix: '  Custom prefix:\n' });
   assert.equal((await loadConfiguration(path)).guidance.childResultPrefix, '  Custom prefix:\n');
 });
+// @relation(RF-SWT-FLOOR-125, scope=range_end)
 
+// @relation(RF-SWT-FLOOR-124, scope=range_start, role=Test)
 test('absent runtime configuration defaults to unlimited', async t => {
   assert.deepEqual((await loadConfiguration(await root(t))).runtime,
     { schemaVersion: 1, promptTimeoutMs: 0 });
@@ -68,3 +71,4 @@ test('dangling runtime symlink does not fall back to unlimited', async t => {
   await symlink(join(path, 'missing.json'), join(path, 'runtime.json'));
   await assert.rejects(loadConfiguration(path));
 });
+// @relation(RF-SWT-FLOOR-124, scope=range_end)
