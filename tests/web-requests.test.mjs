@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { connect as netConnect } from 'node:net';
 import { test } from 'node:test';
 import { stringify } from 'yaml';
 import { once } from 'node:events';
 import { request } from 'node:http';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAppServer } from '../source/server.ts';
-import { SubmissionError } from '../source/backend/web-dispatch.ts';
+import { CoordinatorState } from '../source/backend/coordinator-state.ts';
+import { controlRequest, listenForControl, SubmissionError } from '../source/backend/web-dispatch.ts';
 import { webConfig } from './helpers/web-config.mjs';
 import { createFakePi } from './fake-pi.mjs';
 import { fixtureGuidance } from './helpers/guidance.mjs';
@@ -659,3 +662,305 @@ test('the private control channel answers exactly one frame per connection', asy
     'rejected: Invalid request, priority, or source request ID.');
 });
 // @relation(RF-SWT-FLOOR-108, scope=range_end)
+
+// ---------------------------------------------------------------------------
+// Durable intake identity: the same retry key through the web surface and the
+// local control socket, asserted against the committed rows of a file-backed
+// coordinator state that is closed and reopened. The provider pool stays full,
+// so an accepted goal can only ever be observed durably queued here.
+// ---------------------------------------------------------------------------
+
+// Two selectable roots so a retry may differ in root alone. The second identity
+// is deliberately ordinary: the conflict must come from the key, not the agent.
+const retryRoots = [
+  { id: 'orchestrator', name: 'Orchestrator', availableTools: ['get_goal', 'update_goal'], allowedAgents: [] },
+  { id: 'alternate', name: 'Alternate', availableTools: ['get_goal', 'update_goal'], allowedAgents: [] },
+];
+
+/** Committed rows for one intake key, read on a separate connection so the
+ * store under test cannot be its own witness. */
+const rowsForKey = (stateDirectory, key) => {
+  const reader = new DatabaseSync(join(stateDirectory, 'coordinator.sqlite'), { readOnly: true });
+  try {
+    return reader.prepare('SELECT source, id, prompt, root_agent, priority FROM requests WHERE source_key = ? ORDER BY source')
+      .all(key).map(({ source, id, prompt, root_agent, priority }) => ({ source, id, prompt, rootAgent: root_agent, priority }));
+  } finally { reader.close(); }
+};
+
+// @relation(RF-SWT-FLOOR-126, scope=line, role=Test)
+test('an unchanged keyed web retry replays the original acceptance while a change to text, root, or priority is refused', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'refainery-retry-conflicts-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const state = join(root, 'state');
+  const { db, scheduler, dispatcher } = await liveCoordinator(t, retryRoots, 1, state);
+  const seat = scheduler.session({ requestId: 'request-holder', agentId: 'agent-001',
+    provider: 'acme', model: 'opus', priority: 'user-interactive' });
+  await seat.acquire();
+  t.after(() => seat.close());
+  const { post } = await setup(t, dispatcher);
+
+  const prompt = '  Durable retry identity 雪\n';
+  const payload = { prompt, rootAgent: 'orchestrator', priority: 'background', sourceRequestId: 'retry-matrix' };
+  const accepted = await post(payload);
+  assert.equal(accepted.status, 202);
+  const receipt = await accepted.json();
+
+  // The unchanged retry is answered from the stored row, and nothing is inserted.
+  const replay = await post(payload);
+  assert.equal(replay.status, 202);
+  assert.deepEqual(await replay.json(), receipt, 'the replayed acceptance is the original one');
+  assert.equal(db.active().length, 1);
+  assert.deepEqual(rowsForKey(state, 'retry-matrix'),
+    [{ source: 'web', id: receipt.requestId, prompt, rootAgent: 'orchestrator', priority: 'background' }]);
+
+  // Each payload that differs in exactly one identity field conflicts instead
+  // of reusing the row or overwriting what the row stores.
+  for (const change of [{ prompt: 'Same key, different goal' }, { rootAgent: 'alternate' }, { priority: 'user-interactive' }]) {
+    const conflict = await post({ ...payload, ...change });
+    assert.equal(conflict.status, 409, JSON.stringify(change));
+    assert.match((await conflict.json()).error, /already used for different work/);
+    assert.equal(db.active().length, 1, `${JSON.stringify(change)} inserted a row`);
+    assert.deepEqual(rowsForKey(state, 'retry-matrix'),
+      [{ source: 'web', id: receipt.requestId, prompt, rootAgent: 'orchestrator', priority: 'background' }],
+      `${JSON.stringify(change)} changed the committed row`);
+  }
+});
+
+// @relation(RF-SWT-FLOOR-127, RF-SYST-020, scope=line, role=Test)
+test('keyed intake identity and its per-source rows survive closing and reopening the same coordinator state', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'refainery-retry-reopen-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const state = join(root, 'state');
+  const { db, scheduler, dispatcher } = await liveCoordinator(t, retryRoots, 1, state);
+  const seat = scheduler.session({ requestId: 'request-holder', agentId: 'agent-001',
+    provider: 'acme', model: 'opus', priority: 'user-interactive' });
+  await seat.acquire();
+  t.after(() => seat.close());
+  const { post } = await setup(t, dispatcher);
+
+  const prompt = '  Repeated after the restart 雪\n';
+  const payload = { prompt, rootAgent: 'orchestrator', priority: 'background', sourceRequestId: 'retry-durable' };
+  const receipt = await (await post(payload)).json();
+
+  // The same key through the private control socket is a different intake
+  // source, so it lands as its own row instead of colliding with the web row.
+  const control = join(root, 'control.sock');
+  const listener = await listenForControl(dispatcher, control);
+  const socket = JSON.parse(await controlRequest({ type: 'submit', ...payload }, control));
+  assert.match(socket.requestId, /^request-[A-Za-z0-9-]+$/);
+  assert.notEqual(socket.requestId, receipt.requestId, 'the CLI row must not reuse the web request identity');
+  assert.deepEqual(rowsForKey(state, 'retry-durable'), [
+    { source: 'cli', id: socket.requestId, prompt, rootAgent: 'orchestrator', priority: 'background' },
+    { source: 'web', id: receipt.requestId, prompt, rootAgent: 'orchestrator', priority: 'background' },
+  ]);
+
+  // Shut this coordinator down completely, then bring a new one up on the same
+  // durable state exactly as a service restart does.
+  await dispatcher.stop();
+  await new Promise(resolve => { listener.close(resolve); });
+  const reopened = await liveCoordinator(t, retryRoots, 1, state);
+  const heldAgain = reopened.scheduler.session({ requestId: 'request-holder', agentId: 'agent-001',
+    provider: 'acme', model: 'opus', priority: 'user-interactive' });
+  await heldAgain.acquire();
+  t.after(() => heldAgain.close());
+  const second = await setup(t, reopened.dispatcher);
+
+  // Identity is read back from the committed row: unchanged retries still return
+  // the original acceptance for each source and insert nothing.
+  const again = await second.post(payload);
+  assert.equal(again.status, 202);
+  assert.deepEqual(await again.json(), receipt, 'the reopened web acceptance is the original one');
+  const restartedControl = join(root, 'restarted.sock');
+  const restartedListener = await listenForControl(reopened.dispatcher, restartedControl);
+  t.after(() => new Promise(resolve => { restartedListener.close(resolve); }));
+  const cliAgain = JSON.parse(await controlRequest({ type: 'submit', ...payload }, restartedControl));
+  assert.equal(cliAgain.requestId, socket.requestId, 'the reopened CLI acceptance is the original one');
+  assert.deepEqual(rowsForKey(state, 'retry-durable').map(row => row.source), ['cli', 'web'],
+    'reopening replayed the keys instead of inserting more rows');
+  assert.equal(reopened.db.active().length, 2);
+
+  // The conflict rules survived the restart as well: a payload that differs only
+  // in priority is refused against the row recovered from disk.
+  const conflict = await second.post({ ...payload, priority: 'user-interactive' });
+  assert.equal(conflict.status, 409);
+  assert.match((await conflict.json()).error, /already used for different work/);
+  assert.deepEqual(rowsForKey(state, 'retry-durable').map(row => row.source), ['cli', 'web']);
+});
+
+// ---------------------------------------------------------------------------
+// Durable cancellation. The queue is a file-backed state directory, so a
+// cancellation asserted here is observed on disk, across a full coordinator
+// close-and-reopen, and through the startup path that resumes accepted work.
+// ---------------------------------------------------------------------------
+
+const cancelledInput = { prompt: '  Cancel this before it ever runs 雪\n', rootAgent: 'orchestrator', priority: 'background' };
+
+// The resume scenario needs a root whose model cannot be admitted, so the goal
+// the coordinator really does pick up settles as a start-up failure before any
+// Pi process exists. No provider is contacted either way.
+const resumeRoots = [...retryRoots,
+  { id: 'drifter', name: 'Drifter', availableTools: ['get_goal', 'update_goal'], allowedAgents: [],
+    model: { provider: 'nowhere', model: 'ghost' } }];
+
+// @relation(RF-SWT-FLOOR-128, RF-SYST-021, scope=line, role=Test)
+test('a queued cancellation is committed, stays unclaimable through reopen, and is never resumed', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'refainery-cancel-queued-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const state = join(root, 'state');
+  const { db, scheduler, dispatcher } = await liveCoordinator(t, resumeRoots, 1, state);
+  const seat = scheduler.session({ requestId: 'request-holder', agentId: 'agent-001',
+    provider: 'acme', model: 'opus', priority: 'user-interactive' });
+  await seat.acquire();
+  t.after(() => seat.close());
+  const { origin, headers, post } = await setup(t, dispatcher);
+
+  const cancelled = await (await post(cancelledInput)).json();
+  // A second queued goal that nobody cancels, so the resume path below has to
+  // prove it did something instead of passing on an empty queue.
+  const sibling = await (await post({ prompt: 'Still queued after the restart' })).json();
+  const committed = () => {
+    const reader = new DatabaseSync(join(state, 'coordinator.sqlite'), { readOnly: true });
+    try { return { ...reader.prepare('SELECT status, cancel_requested, error FROM requests WHERE id = ?').get(cancelled.requestId) }; }
+    finally { reader.close(); }
+  };
+  assert.deepEqual(committed(), { status: 'queued', cancel_requested: 0, error: null });
+
+  assert.deepEqual(await (await fetch(`${origin}/api/requests/${cancelled.requestId}/cancel`,
+    { method: 'POST', headers })).json(), { cancelled: true });
+  assert.deepEqual(committed(), { status: 'cancelled', cancel_requested: 1, error: null },
+    'the cancellation is the committed queue state, not only an in-memory abort');
+  assert.equal(db.claim(cancelled.requestId), false, 'a cancelled request cannot be claimed');
+  assert.equal(db.get(sibling.requestId).status, 'queued', 'cancelling one goal left the other queued');
+
+  // Full coordinator stop, then reopen the same state exactly as a restart does.
+  await dispatcher.stop();
+  const reopened = await CoordinatorState.open(state);
+  let resumed;
+  try {
+    reopened.recoverOnStartup();
+    assert.equal(reopened.get(cancelled.requestId).status, 'cancelled');
+    assert.equal(reopened.get(cancelled.requestId).cancelRequested, true);
+    assert.equal(reopened.get(cancelled.requestId).error, null, 'a cancellation is not reported as a failure');
+    assert.equal(reopened.claim(cancelled.requestId), false, 'the reopened request is still unclaimable');
+    assert.deepEqual(reopened.active().map(item => item.request.id), [sibling.requestId],
+      'the cancelled goal never returns to the active queue');
+    // A repeated cancellation must not write the settled row again.
+    assert.equal(reopened.cancel(cancelled.requestId), false, 'an already cancelled row is not written twice');
+    // Intake after the restart, so the resume path has fresh work to take up.
+    resumed = reopened.submit({ prompt: 'Queued after the restart', rootAgent: 'drifter', source: 'web' }).request.id;
+  } finally { reopened.close(); }
+
+  // The restarted coordinator resumes the queue: the untouched sibling and the
+  // new goal reach the launch path, the cancelled one never does.
+  const restarted = await liveCoordinator(t, resumeRoots, 1, state);
+  // Records which requests the restarted coordinator hands to its launch path.
+  const launched = [];
+  const execute = restarted.dispatcher.execute.bind(restarted.dispatcher);
+  restarted.dispatcher.execute = item => { launched.push(item.request.id); return execute(item, new AbortController().signal, () => {}); };
+  // Release the capacity the first coordinator held, so resumption is decided by
+  // the queue alone: the untouched sibling is admitted, the cancelled goal is not.
+  await seat.close();
+  restarted.dispatcher.resumeQueue();
+  for (let idle = 0; idle < 100 && restarted.db.get(sibling.requestId).status === 'queued'; idle++) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.deepEqual(launched, [sibling.requestId, resumed],
+    'resume took the queued work only, never the cancelled goal');
+  assert.equal(restarted.db.get(cancelled.requestId).status, 'cancelled');
+  assert.equal(restarted.db.get(cancelled.requestId).cancelRequested, true);
+  assert.equal(restarted.db.get(cancelled.requestId).error, null, 'the cancelled goal stayed a clean cancellation');
+  assert.equal(restarted.db.get(sibling.requestId).status, 'failed',
+    'the untouched goal was genuinely resumed and settled without ever opening a Pi session');
+  assert.equal(restarted.db.get(resumed).status, 'failed', 'the post-restart goal was genuinely resumed too');
+});
+
+// @relation(RF-SWT-FLOOR-129, scope=line, role=Test)
+test('a cancellation committed during execution survives a crash at the abort boundary and is neither resumed nor re-settled', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'refainery-cancel-crash-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const state = join(root, 'state');
+  const module = new URL('../source/backend/coordinator-state.ts', import.meta.url).href;
+
+  // Build the exact durable state of a coordinator killed while delivering the
+  // abort its cancellation committed: the row is still 'running' with
+  // cancel_requested set, beside a run that already settled and one still queued.
+  const crash = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { writeSync } from 'node:fs';
+    import { CoordinatorState } from ${JSON.stringify(module)};
+    const db = await CoordinatorState.open(process.argv[1]);
+    const running = db.submit({ prompt: 'Killed while the abort was being delivered.',
+      rootAgent: 'orchestrator', source: 'web', priority: 'background' });
+    assert(db.claim(running.request.id));
+    db.checkpoint({ runId: 'run-crash', requestId: running.request.id, status: 'running',
+      recovery: { version: 1 }, receipts: {} }, true);
+    assert(db.cancel(running.request.id), 'the cancellation intent must be committed');
+    assert.equal(db.get(running.request.id).status, 'running', 'cancelling running work only records intent');
+    const settled = db.submit({ prompt: 'Finished before the crash.', rootAgent: 'orchestrator', source: 'web' });
+    assert(db.claim(settled.request.id));
+    db.checkpoint({ runId: 'run-settled', requestId: settled.request.id, status: 'running',
+      recovery: { version: 1 }, receipts: {} }, true);
+    db.checkpoint({ runId: 'run-settled', requestId: settled.request.id, status: 'completed',
+      recovery: { version: 1 }, receipts: {} }, false);
+    const queued = db.submit({ prompt: 'Queued when the coordinator died.', rootAgent: 'drifter', source: 'web' });
+    writeSync(1, JSON.stringify([running.request.id, settled.request.id, queued.request.id]));
+    process.kill(process.pid, 'SIGKILL');
+  `, state], { encoding: 'utf8', timeout: 20_000 });
+  assert.equal(crash.signal, 'SIGKILL', crash.stderr);
+  const [killed, settledId, queuedId] = JSON.parse(crash.stdout);
+
+  // Restart path: recover the queue, then serve cancellation from the reopened store.
+  const recovering = await CoordinatorState.open(state);
+  try { recovering.recoverOnStartup(); } finally { recovering.close(); }
+  const restarted = await liveCoordinator(t, resumeRoots, 1, state);
+  const launched = [];
+  const execute = restarted.dispatcher.execute.bind(restarted.dispatcher);
+  restarted.dispatcher.execute = item => { launched.push(item.request.id); return execute(item, new AbortController().signal, () => {}); };
+  const durable = () => {
+    const reader = new DatabaseSync(join(state, 'coordinator.sqlite'), { readOnly: true });
+    try {
+      return Object.fromEntries(reader.prepare('SELECT id, status, cancel_requested, error, run_id FROM requests').all()
+        .map(row => [row.id, { ...row }]));
+    } finally { reader.close(); }
+  };
+  const before = durable();
+  const savedRuns = (() => {
+    const reader = new DatabaseSync(join(state, 'coordinator.sqlite'), { readOnly: true });
+    try {
+      return reader.prepare('SELECT request_id, status, checkpoint FROM runs ORDER BY request_id').all()
+        .map(row => ({ ...row }));
+    } finally { reader.close(); }
+  })();
+  assert.deepEqual([before[killed].status, before[killed].cancel_requested, before[killed].error],
+    ['cancelled', 1, null], 'the crash-boundary cancellation is recovered as the final outcome');
+  assert.equal(before[killed].run_id, 'run-crash', 'recovery kept the crash-boundary identity');
+
+  // Neither a settled request nor an already cancelled one is re-settled by a later cancellation.
+  await assert.rejects(restarted.dispatcher.cancel(settledId),
+    error => error instanceof SubmissionError && error.status === 409 && /no longer active/.test(error.message));
+  await restarted.dispatcher.cancel(killed);
+
+  // And the restarted coordinator does not resurrect the cancelled run: only the
+  // genuinely queued goal reaches the launch path.
+  restarted.dispatcher.resumeQueue();
+  for (let idle = 0; idle < 100 && restarted.db.get(queuedId).status === 'queued'; idle++) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.deepEqual(launched, [queuedId], 'cancelled work is never resumed');
+  const after = durable();
+  assert.deepEqual([after[killed], after[settledId]], [before[killed], before[settledId]],
+    'a later cancellation neither rewrote the cancelled outcome nor re-settled the completed one');
+  assert.equal(Object.keys(after).length, 3, 'recovery and the later cancellations inserted no request');
+  assert.equal(after[queuedId].status, 'failed', 'the queued sibling was genuinely resumed');
+
+  // Nothing was replayed either: the same single run, its checkpoint untouched.
+  const runs = () => {
+    const reader = new DatabaseSync(join(state, 'coordinator.sqlite'), { readOnly: true });
+    try {
+      return reader.prepare('SELECT request_id, status, checkpoint FROM runs ORDER BY request_id').all()
+        .map(row => ({ ...row }));
+    } finally { reader.close(); }
+  };
+  assert.deepEqual(runs(), savedRuns, 'restart neither re-ran nor rewrote the cancelled or completed run');
+});
