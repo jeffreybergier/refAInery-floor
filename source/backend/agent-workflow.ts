@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import { identity, localIdentity, requireText } from "./storage.ts";
+import { identity, localIdentity, now, requireText } from "./storage.ts";
+// @relation(RF-SW-FLOOR-178, scope=line, role=Implementation)
+import { budgetElapsedMs, defaultTimeBound, timeBoundMs, type RunBudget } from "./time-bound.ts";
 import type { CommandKey, CommandReceipts, CoordinatorState, RequestRecord } from "./coordinator-state.ts";
 
 export type SteeringKind = "steer" | "wrap-up";
@@ -9,6 +11,8 @@ const skipReport = "Skipped by Wrap up before the assignment started.";
 type Delivery = "pending" | "delivered" | "not-delivered";
 interface Steering {
   operationId: string; kind: SteeringKind; message: string; targets: Record<string, Delivery>;
+  /** Set only when the RF-SW-FLOOR-178 bound clock started the wrap-up, never by the GOAL Desk. */
+  trigger?: "time-bound";
 }
 import type { AgentConfiguration } from "./agent-config.ts";
 
@@ -33,6 +37,8 @@ export interface WorkflowCheckpoint {
   agents: AgentInstance[]; pending: Record<string, Pending>;
   receipts: Record<string, Receipt>;
   steering?: Steering[];
+  /** Absent for unbound goals and for checkpoints saved before RF-SW-FLOOR-178. */
+  budget?: RunBudget;
   recovery?: { version: 1; cwd: string; configuration: AgentConfiguration };
 }
 export interface PersistedMessage {
@@ -53,11 +59,15 @@ export class AgentWorkflow {
       this.state = checkpoint;
       return;
     }
+    // @relation(RF-SW-FLOOR-178, scope=range_start, role=Implementation)
+    const limitMs = timeBoundMs(request.timeBound ?? defaultTimeBound);
     this.state = { runId: identity("run"), requestId: request.id, objective: request.prompt,
       status: "running", pending: {}, receipts: {},
+      ...(limitMs === null ? {} : { budget: { limitMs, accumulatedMs: 0, activeSince: null } }),
       ...(cwd === undefined ? {} : { recovery: { version: 1, cwd, configuration } }),
       agents: [{ id: "agent-001", agent: request.rootAgent, parentId: null, title: "Request",
         assignment: request.prompt, status: "ready", sessionId: null, result: null }] };
+    // @relation(RF-SW-FLOOR-178, scope=range_end)
     db.checkpoint(this.state, true);
   }
 
@@ -67,7 +77,9 @@ export class AgentWorkflow {
 
   get wrappingUp() { return this.state.steering?.some(item => item.kind === "wrap-up") ?? false; }
 
-  steer(kind: SteeringKind, message: string | undefined, key: CommandKey): CommandReceipts["steer"] | undefined {
+  // @relation(RF-SW-FLOOR-178, scope=line, role=Implementation)
+  steer(kind: SteeringKind, message: string | undefined, key: CommandKey,
+    trigger?: "time-bound"): CommandReceipts["steer"] | undefined {
     const previous = this.state.steering ?? [];
     if (this.state.status !== "running" || this.wrappingUp || (kind === "steer" && previous.length >= steeringLimit)) return;
     const targets: Steering["targets"] = {};
@@ -79,7 +91,9 @@ export class AgentWorkflow {
         targets[agent.id] = "not-delivered";
       } else targets[agent.id] = "pending";
     }
-    this.state.steering = [...previous, { operationId: key.id, kind, message: message ?? wrapUpMessage, targets }];
+    // @relation(RF-SW-FLOOR-178, scope=line, role=Implementation)
+    this.state.steering = [...previous, { operationId: key.id, kind, message: message ?? wrapUpMessage, targets,
+      ...(trigger === undefined ? {} : { trigger }) }];
     const receipt = { requestId: this.state.requestId, operationId: key.id, kind, steeringAccepted: true as const };
     this.db.checkpoint(this.state, false, { key, receipt });
     return receipt;
@@ -133,6 +147,40 @@ export class AgentWorkflow {
     agent.inferenceStarted = true;
     this.save();
   }
+
+  // @relation(RF-SW-FLOOR-178, scope=range_start, role=Implementation)
+  /** In-memory count of prompted phases currently holding a provider seat.
+   * The wall-clock budget runs only while this count is positive, so queue and
+   * seat waits never consume it and the clock starts at the first prompted phase. */
+  private budgetHolders = 0;
+  private saveBudget() {
+    // Accounting is best effort: a settled or degraded store must not mask the phase result.
+    try { this.save(); } catch { /* Terminal transition or degraded coordinator. */ }
+  }
+  budgetPhaseBegin() {
+    const budget = this.state.budget;
+    if (!budget) return;
+    this.budgetHolders++;
+    if (!budget.activeSince && this.state.status === "running") {
+      budget.activeSince = now();
+      this.saveBudget();
+    }
+  }
+  budgetPhaseEnd() {
+    const budget = this.state.budget;
+    if (!budget) return;
+    this.budgetHolders = Math.max(0, this.budgetHolders - 1);
+    if (this.budgetHolders === 0 && budget.activeSince) {
+      budget.accumulatedMs += Math.max(0, Date.now() - Date.parse(budget.activeSince));
+      budget.activeSince = null;
+      this.saveBudget();
+    }
+  }
+  budgetExpired(at = Date.now()) {
+    const budget = this.state.budget;
+    return !!budget && this.state.status === "running" && budgetElapsedMs(budget, at) >= budget.limitMs;
+  }
+  // @relation(RF-SW-FLOOR-178, scope=range_end)
 
   recordHandoff(id: string, assistantEntryId: string) {
     const agent = this.instance(id);

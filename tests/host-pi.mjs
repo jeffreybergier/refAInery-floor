@@ -368,8 +368,10 @@ test('FLOOR completes a running goal while NOC is stopped and reconciles its ter
     const body = await response.json();
     return response.ok && body;
   });
+  // @relation(RF-SWT-FLOOR-122, scope=line, role=Test)
   assert.deepEqual(current, { id, status: 'completed', runId: running.runId, cancelRequested: false,
-    canSteer: false, canWrapUp: false, steering: [] });
+    canSteer: false, canWrapUp: false, steering: [], timeBound: '8h', timeBoundRemainingMs: null,
+    timeBoundTriggered: false });
   assert.equal(f.calls.length, 1);
   assert.deepEqual(f.fixtureErrors, []);
 });
@@ -424,7 +426,8 @@ test('PAT-free local NOC cancellation remains durable across a FLOOR restart', {
   await f.stop();
   await f.start(settings, hub);
   assert.deepEqual(await state(id), { id, runId: running.runId, status: 'cancelled', cancelRequested: true,
-    canSteer: false, canWrapUp: false, steering: [] });
+    canSteer: false, canWrapUp: false, steering: [], timeBound: '8h', timeBoundRemainingMs: null,
+    timeBoundTriggered: false });
   const next = await submit('Confirm the restarted coordinator can run new work.', 'after-restart');
   await until(async () => (await state(next)).status === 'completed');
   assert.equal(f.calls.length, 2);
@@ -946,7 +949,7 @@ test('both intake acknowledgments survive immediate coordinator SIGKILL', { time
     assert.equal(item.status, 'completed');
     const { receivedAt, ...request } = item.request;
     assert.ok(Number.isFinite(Date.parse(receivedAt)));
-    assert.deepEqual(request, { id: accepted.requestId, rootAgent: 'parent', prompt, source, priority: 'background', sourceRequestId: key });
+    assert.deepEqual(request, { id: accepted.requestId, rootAgent: 'parent', prompt, source, priority: 'background', sourceRequestId: key, timeBound: '8h' });
     assert.equal((await f.settled(first.requestId)).status, 'completed');
     assert.equal(f.calls.length, 3);
     assert.deepEqual(f.fixtureErrors, []);

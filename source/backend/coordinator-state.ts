@@ -7,11 +7,15 @@ import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { now, requestIdentity, requireText, syncDirectory } from "./storage.ts";
 import { priorities, type Priority } from "./scheduler.ts";
+// @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
+import { defaultTimeBound, timeBounds, type TimeBound } from "./time-bound.ts";
 import type { WorkflowCheckpoint } from "./agent-workflow.ts";
 
 export interface RequestRecord {
   id: string; prompt: string; receivedAt: string; source: string;
   rootAgent: string; priority: Priority; sourceRequestId?: string;
+  /** Per-goal wall-clock budget selected at intake (RF-SW-FLOOR-177). */
+  timeBound: TimeBound;
 }
 export type QueueStatus = "queued" | "starting" | "running" | "completed" | "failed" | "blocked" | "interrupted" | "cancelled";
 export interface QueueItem {
@@ -21,7 +25,7 @@ export interface QueueItem {
 export class IntakeConflict extends Error {}
 export type CommandKey = { id: string; fingerprint: string };
 export type CommandReceipts = {
-  submit: { requestId: string; runId: null; status: "queued" };
+  submit: { requestId: string; runId: null; status: "queued"; timeBound: TimeBound };
   cancel: { requestId: string; cancellationAccepted: true };
   steer: { requestId: string; steeringAccepted: true; operationId: string; kind: "steer" | "wrap-up" };
 };
@@ -30,12 +34,13 @@ export const activeStatus = (status: QueueStatus) => status === "queued" || stat
 interface RequestRow {
   id: string; prompt: string; received_at: string; source: string; root_agent: string;
   priority: Priority; source_key: string | null; status: QueueStatus; run_id: string | null;
-  updated_at: string; error: string | null; cancel_requested: number;
+  updated_at: string; error: string | null; cancel_requested: number; time_bound: TimeBound;
 }
 function item(row?: RequestRow): QueueItem | undefined {
   if (!row) return undefined;
   const { id, prompt, received_at, source, root_agent, priority, source_key } = row;
   return { request: { id, prompt, receivedAt: received_at, source, rootAgent: root_agent, priority,
+    timeBound: row.time_bound,
     ...(source_key === null ? {} : { sourceRequestId: source_key }) }, status: row.status,
     runId: row.run_id, updatedAt: row.updated_at, error: row.error, cancelRequested: row.cancel_requested === 1 };
 }
@@ -54,6 +59,7 @@ CREATE TABLE requests (
   root_agent TEXT NOT NULL, priority TEXT NOT NULL, source_key TEXT, status TEXT NOT NULL,
   run_id TEXT UNIQUE, updated_at TEXT NOT NULL, error TEXT,
   cancel_requested INTEGER NOT NULL DEFAULT 0 CHECK(cancel_requested IN (0,1)),
+  time_bound TEXT NOT NULL DEFAULT '8h',
   UNIQUE(source, source_key)
 ) STRICT;
 CREATE INDEX request_status ON requests(status, received_at);
@@ -63,7 +69,10 @@ CREATE TABLE runs (
 ) STRICT;
 ${sessionReadsTable}
 ${commandReceiptsTable}
-PRAGMA user_version = 3;`;
+PRAGMA user_version = 4;`;
+
+// @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
+const timeBoundColumn = "ALTER TABLE requests ADD COLUMN time_bound TEXT NOT NULL DEFAULT '8h'";
 
 /** A lock file is only a name the OS can hand to one process at a time, so it is a
  * 0-byte PID file, not a database: Node has no flock()/fcntl() binding, and SQLite
@@ -172,11 +181,14 @@ export class CoordinatorState {
       db = new DatabaseSync(file);
       // @relation(RF-SW-FLOOR-030, scope=line, role=Implementation)
       db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;");
-      const version = db.prepare("PRAGMA user_version").get()?.user_version;
+      const version = db.prepare("PRAGMA user_version").get()?.user_version as number | undefined;
       if (version === 0) db.exec(`BEGIN; ${schema} COMMIT;`);
-      else if (version === 1 || version === 2) {
-        db.exec(`BEGIN; ${sessionReadsTable} ${commandReceiptsTable} PRAGMA user_version = 3; COMMIT;`);
-      } else if (version !== 3) throw new Error("Unsupported coordinator database version");
+      else if (typeof version === "number" && version >= 1 && version <= 3) {
+        // A downgrade test fixture can leave a later column in place, so add it only when absent.
+        const hasTimeBound = db.prepare("SELECT 1 FROM pragma_table_info('requests') WHERE name = 'time_bound'").get();
+        db.exec(["BEGIN", ...(version === 1 || version === 2 ? [sessionReadsTable, commandReceiptsTable] : []),
+          ...(hasTimeBound ? [] : [timeBoundColumn]), "PRAGMA user_version = 4", "COMMIT"].join("; "));
+      } else if (version !== 4) throw new Error("Unsupported coordinator database version");
       await syncDirectory(root);
       if (firstCreated) {
         for (let directory = root; directory !== firstCreated; directory = dirname(directory)) {
@@ -282,11 +294,15 @@ export class CoordinatorState {
       .run(key.id, method, key.fingerprint, JSON.stringify(receipt));
   }
 
-  submit(input: { prompt: string; rootAgent: string; source: string; priority?: Priority; sourceRequestId?: string },
-    command?: CommandKey): QueueItem {
+  submit(input: { prompt: string; rootAgent: string; source: string; priority?: Priority; sourceRequestId?: string;
+    timeBound?: TimeBound }, command?: CommandKey): QueueItem {
     // @relation(RF-SW-FLOOR-050, scope=line, role=Implementation)
     const prompt = requireText(input.prompt), priority = input.priority ?? "user-initiated";
-    if (!priorities.includes(priority) || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(input.rootAgent) ||
+    // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
+    const timeBound = input.timeBound === undefined ? defaultTimeBound : input.timeBound;
+    // An omitted bound becomes the stored eight-hour default; anything outside the set is rejected.
+    if (!priorities.includes(priority) || !timeBounds.includes(timeBound) ||
+        !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(input.rootAgent) ||
         !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(input.source) ||
         (input.sourceRequestId !== undefined && (typeof input.sourceRequestId !== "string" ||
           !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(input.sourceRequestId)))) throw new Error("Invalid request");
@@ -295,7 +311,9 @@ export class CoordinatorState {
     const existing = input.sourceRequestId === undefined ? undefined : item(this.db.prepare(
       "SELECT * FROM requests WHERE source = ? AND source_key = ?").get(input.source, input.sourceRequestId) as unknown as RequestRow | undefined);
     if (existing) {
-      if (existing.request.prompt !== prompt || existing.request.rootAgent !== input.rootAgent || existing.request.priority !== priority) {
+      // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
+      if (existing.request.prompt !== prompt || existing.request.rootAgent !== input.rootAgent ||
+          existing.request.priority !== priority || existing.request.timeBound !== timeBound) {
         throw new IntakeConflict("Source request ID was already used for different work");
       }
       return existing;
@@ -304,11 +322,13 @@ export class CoordinatorState {
     const at = now(), id = requestIdentity();
     // @relation(RF-SW-FLOOR-004, RF-SW-FLOOR-030, scope=range_start, role=Implementation)
     this.transaction(() => {
+      // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
       this.db.prepare(`INSERT INTO requests
-        (id, prompt, received_at, source, root_agent, priority, source_key, status, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)`).run(id, prompt, at, input.source, input.rootAgent, priority,
-          command?.id ?? input.sourceRequestId ?? null, at);
-      if (command) this.saveCommand("submit", command, { requestId: id, runId: null, status: "queued" });
+        (id, prompt, received_at, source, root_agent, priority, source_key, status, updated_at, time_bound)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`).run(id, prompt, at, input.source, input.rootAgent, priority,
+          command?.id ?? input.sourceRequestId ?? null, at, timeBound);
+      // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
+      if (command) this.saveCommand("submit", command, { requestId: id, runId: null, status: "queued", timeBound });
     });
     // @relation(RF-SW-FLOOR-004, RF-SW-FLOOR-030, scope=range_end)
     // @relation(RF-SW-FLOOR-030, scope=line, role=Implementation)

@@ -15,12 +15,18 @@ import { discoverHostPi, type HostPi } from "./host-models.ts";
 import { listProfileSkills, skillFlags } from "./pi-skills.ts";
 import { SessionReadState } from "./session-read-state.ts";
 import { coordinatorShutdown, steeringLimit, type SteeringKind, type WorkflowCheckpoint } from "./agent-workflow.ts";
+// @relation(RF-SW-FLOOR-177, RF-SW-FLOOR-178, scope=range_start, role=Implementation)
+import { budgetElapsedMs, defaultTimeBound, timeBounds, type TimeBound } from "./time-bound.ts";
+
+/** How often running work is compared against its per-goal time bound. */
+export const timeBoundCheckMs = 5000;
+// @relation(RF-SW-FLOOR-177, RF-SW-FLOOR-178, scope=range_end)
 // @relation(RF-SW-FLOOR-134, RF-SW-FLOOR-135, RF-SW-FLOOR-138, RF-SW-FLOOR-139, RF-SW-FLOOR-140, RF-SW-FLOOR-142, scope=range_end)
 
 // @relation(RF-SW-FLOOR-134, scope=range_start, role=Implementation)
 export const controlSocket = join(controlDirectory, "control.sock");
-export interface Acceptance { requestId: string; runId: string | null; status?: QueueStatus }
-export interface SubmitOptions { priority?: Priority; sourceRequestId?: string; source?: string }
+export interface Acceptance { requestId: string; runId: string | null; status?: QueueStatus; timeBound?: TimeBound }
+export interface SubmitOptions { priority?: Priority; sourceRequestId?: string; source?: string; timeBound?: TimeBound }
 export interface WebDispatch {
   enabled(): boolean;
   busy(): boolean;
@@ -55,6 +61,7 @@ export class RequestDispatcher implements WebDispatch {
     control?: Parameters<NonNullable<RunOptions["onControl"]>>[0] }>();
   private stopping = false;
   private failed = false;
+  private budgetCheck?: ReturnType<typeof setInterval>;
   private reads?: SessionReadState;
   private shutdown?: Promise<void>;
 // @relation(RF-SW-FLOOR-135, scope=range_end)
@@ -115,6 +122,9 @@ export class RequestDispatcher implements WebDispatch {
       // @relation(RF-SW-FLOOR-010, scope=line, role=Implementation)
       const scheduler = new ProviderScheduler(pi.capacity);
       this.runtime = { pi, db, scheduler, agents: { ...agents, agents: definitions }, models };
+      // @relation(RF-SW-FLOOR-178, scope=line, role=Implementation)
+      this.budgetCheck = setInterval(() => this.checkTimeBounds(), timeBoundCheckMs);
+      this.budgetCheck.unref();
     } catch (error) { db.close(); throw error; }
   }
   // @relation(RF-SW-FLOOR-049, RF-SW-FLOOR-032, RF-SW-FLOOR-135, scope=range_end)
@@ -138,6 +148,22 @@ export class RequestDispatcher implements WebDispatch {
   private commandKey(id: string, content: unknown[]): CommandKey {
     return { id, fingerprint: createHash("sha256").update(JSON.stringify(content)).digest("hex") };
   }
+  // @relation(RF-SW-FLOOR-178, scope=range_start, role=Implementation)
+  /** One pass over executing work: a goal whose bound has elapsed is wrapped up
+   * exactly like a GOAL Desk Wrap up, tagged with its trigger. Unbound goals
+   * carry no run budget and are never timed. A wrap-up already in progress
+   * (user-requested or a prior expiry) prevents a second trigger. */
+  checkTimeBounds(at = Date.now()) {
+    for (const [requestId, task] of this.active) {
+      const control = task.control;
+      try {
+        if (!control || !control.workflow.budgetExpired(at)) continue;
+        const key = this.commandKey(`time-bound-${control.workflow.state.runId}`, [requestId, "time-bound-expiry"]);
+        if (control.workflow.steer("wrap-up", undefined, key, "time-bound")) control.skipUnstarted();
+      } catch { this.halt(); }
+    }
+  }
+  // @relation(RF-SW-FLOOR-178, scope=range_end)
   private replay<K extends keyof CommandReceipts>(method: K, key: CommandKey) {
     try { return this.runtime?.db.replayCommand(method, key); }
     catch (error) {
@@ -145,9 +171,12 @@ export class RequestDispatcher implements WebDispatch {
       throw error;
     }
   }
-  async submitCommand(goal: string, root: string | undefined, priority: Priority | undefined, source: string, id: string) {
-    const key = this.commandKey(id, [goal, root, priority]);
-    return this.replay("submit", key) ?? this.submit(goal, root, { priority, source }, key);
+  // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
+  async submitCommand(goal: string, root: string | undefined, priority: Priority | undefined, source: string,
+    id: string, timeBound?: TimeBound) {
+    // The selected bound participates in retry identity alongside goal, root, and priority.
+    const key = this.commandKey(id, [goal, root, priority, timeBound ?? defaultTimeBound]);
+    return this.replay("submit", key) ?? this.submit(goal, root, { priority, source, timeBound }, key);
   }
   async submit(prompt: string, rootAgent?: string, options: SubmitOptions = {}, command?: CommandKey): Promise<Acceptance> {
     // @relation(RF-SW-FLOOR-139, scope=range_end)
@@ -167,12 +196,13 @@ export class RequestDispatcher implements WebDispatch {
     try {
       // @relation(RF-SW-FLOOR-004, RF-SW-FLOOR-030, scope=range_start, role=Implementation)
       const item = db.submit({ prompt, rootAgent, source: options.source ?? "web",
-        priority: options.priority, sourceRequestId: options.sourceRequestId }, command);
+        // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
+        priority: options.priority, sourceRequestId: options.sourceRequestId, timeBound: options.timeBound }, command);
       // @relation(RF-SW-FLOOR-004, RF-SW-FLOOR-030, scope=range_end)
       // @relation(RF-SW-FLOOR-140, scope=line, role=Implementation)
       if (item.status === "queued") this.launch(item);
-      // @relation(RF-SW-FLOOR-030, scope=line, role=Implementation)
-      return { requestId: item.request.id, runId: item.runId, status: item.status };
+      // @relation(RF-SW-FLOOR-030, RF-SW-FLOOR-177, scope=line, role=Implementation)
+      return { requestId: item.request.id, runId: item.runId, status: item.status, timeBound: item.request.timeBound };
     // @relation(RF-SW-FLOOR-141, scope=range_start, role=Implementation)
     } catch (error) {
       // @relation(RF-SW-FLOOR-006, scope=line, role=Implementation)
@@ -262,12 +292,22 @@ export class RequestDispatcher implements WebDispatch {
 
   steeringStatus(row: QueueItem) {
     const run = row.runId ? this.runtime?.db.workflow(row.runId) : undefined;
-    if (!run) return { canSteer: false, canWrapUp: false, steering: [] };
+    // @relation(RF-SW-FLOOR-177, scope=range_start, role=Implementation)
+    if (!run) return { canSteer: false, canWrapUp: false, steering: [], timeBound: row.request.timeBound,
+      timeBoundRemainingMs: null as number | null, timeBoundTriggered: false };
+    // @relation(RF-SW-FLOOR-177, scope=range_end)
     const operations = run.steering ?? [];
     const running = row.status === "running" && run.status === "running" && !row.cancelRequested &&
       !!this.active.get(row.request.id)?.control && !operations.some(item => item.kind === "wrap-up");
     return { canSteer: running && operations.length < steeringLimit, canWrapUp: running,
-      steering: operations.map(({ operationId, kind, targets }) => ({ operationId, kind,
+      // @relation(RF-SW-FLOOR-177, scope=range_start, role=Implementation)
+      timeBound: row.request.timeBound,
+      timeBoundRemainingMs: run.budget && run.status === "running"
+        ? Math.max(0, run.budget.limitMs - budgetElapsedMs(run.budget)) : null,
+      timeBoundTriggered: operations.some(item => item.trigger === "time-bound"),
+      // @relation(RF-SW-FLOOR-177, scope=range_end)
+      steering: operations.map(({ operationId, kind, targets, trigger }) => ({ operationId, kind,
+        ...(trigger === undefined ? {} : { trigger }),
         targets: run.agents.filter(agent => targets[agent.id]).map(agent => ({ id: agent.id, title: agent.title,
           state: targets[agent.id] === "pending" && run.status !== "running" ? "not-delivered" : targets[agent.id],
           skipped: agent.status === "skipped" })) })) };
@@ -294,6 +334,9 @@ export class RequestDispatcher implements WebDispatch {
   stop(): Promise<void> {
     if (this.shutdown) return this.shutdown;
     this.stopping = true;
+    // @relation(RF-SW-FLOOR-178, scope=line, role=Implementation)
+    if (this.budgetCheck) clearInterval(this.budgetCheck);
+    this.budgetCheck = undefined;
     this.shutdown = (async () => {
       for (const task of this.active.values()) task.controller.abort(coordinatorShutdown);
       this.runtime?.scheduler.stop();
@@ -354,8 +397,13 @@ export async function listenForControl(dispatcher: RequestDispatcher, path = con
         try {
           // @relation(RF-SW-FLOOR-003, scope=range_start, role=Implementation)
           if (data.type === "submit") {
+            // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
+            if (data.timeBound !== undefined && !timeBounds.includes(data.timeBound)) {
+              socket.end("rejected: Invalid time bound. Choose 2h, 4h, 8h, or unbound.\n"); return;
+            }
             const accepted = await dispatcher.submit(data.prompt, data.rootAgent,
-              { priority: data.priority, sourceRequestId: data.sourceRequestId, source: "cli" });
+              { priority: data.priority, sourceRequestId: data.sourceRequestId, source: "cli",
+                timeBound: data.timeBound });
             socket.end(JSON.stringify(accepted) + "\n");
           // @relation(RF-SW-FLOOR-003, scope=range_end)
           // @relation(RF-SW-FLOOR-142, scope=range_end)

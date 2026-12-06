@@ -13,6 +13,8 @@ import type { OpenRouterPricing } from "./backend/openrouter-baseline.ts";
 import { configRoot } from "./environment.ts";
 import { AssetResponses, sendBytes } from "./assets.ts";
 import { priorities, type Priority } from "./backend/scheduler.ts";
+// @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
+import { timeBounds, type TimeBound } from "./backend/time-bound.ts";
 import { cursorPattern, PiSessionError, PiSessionIndex, type SessionSummary } from "./backend/pi-session-index.ts";
 import { SessionLive } from "./backend/session-live.ts";
 import { SessionReadState, type SessionRead } from "./backend/session-read-state.ts";
@@ -61,8 +63,9 @@ function withRunView(view: SessionView, run?: ManagedRunView): RunSessionView {
 // @relation(RF-SW-FLOOR-085, scope=range_end)
 // @relation(RF-SW-FLOOR-007, scope=range_start, role=Implementation)
 function requestSummary(item: QueueItem) {
-  const { id, prompt, rootAgent, priority } = item.request;
-  return { id, title: prompt.trim().replace(/\s+/g, " ").slice(0, 180), rootAgent, priority,
+  const { id, prompt, rootAgent, priority, timeBound } = item.request;
+  // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
+  return { id, title: prompt.trim().replace(/\s+/g, " ").slice(0, 180), rootAgent, priority, timeBound,
     status: item.status, runId: item.runId, cancelRequested: item.cancelRequested, error: item.error };
 }
 
@@ -234,9 +237,11 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
         let rootAgent: string | undefined;
         let priority: Priority = "user-initiated";
         let sourceRequestId: string | undefined;
+        // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
+        let timeBound: TimeBound | undefined;
         try {
           const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-          if (!body || Array.isArray(body) || Object.keys(body).some(key => !["prompt", "rootAgent", "priority", "sourceRequestId"].includes(key))) {
+          if (!body || Array.isArray(body) || Object.keys(body).some(key => !["prompt", "rootAgent", "priority", "sourceRequestId", "timeBound"].includes(key))) {
             throw new Error("Invalid body");
           }
           // @relation(RF-SW-FLOOR-050, scope=line, role=Implementation)
@@ -248,6 +253,9 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           if (body.sourceRequestId !== undefined && (typeof body.sourceRequestId !== "string" ||
               !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(body.sourceRequestId))) throw new Error("Invalid source request ID");
           sourceRequestId = body.sourceRequestId;
+          // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
+          if (body.timeBound !== undefined && !timeBounds.includes(body.timeBound)) throw new Error("Invalid time bound");
+          timeBound = body.timeBound as TimeBound | undefined;
         } catch { sendJSON(400, { error: "Enter a goal of 1–65,536 characters and a valid root agent." }); return; }
         // @relation(RF-SW-FLOOR-144, scope=range_end)
         // @relation(RF-SW-FLOOR-005, scope=range_start, role=Implementation)
@@ -257,8 +265,8 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           sendJSON(400, { error: "Choose a selectable root agent from the current catalog." }); return;
         }
         // @relation(RF-SW-FLOOR-005, scope=range_end)
-        // @relation(RF-SW-FLOOR-002, scope=line, role=Implementation)
-        sendJSON(202, await dispatch.submit(prompt, rootAgent, { priority, sourceRequestId }));
+        // @relation(RF-SW-FLOOR-002, RF-SW-FLOOR-177, scope=line, role=Implementation)
+        sendJSON(202, await dispatch.submit(prompt, rootAgent, { priority, sourceRequestId, timeBound }));
       // @relation(RF-SW-FLOOR-141, scope=range_start, role=Implementation)
       } catch (error) {
         // @relation(RF-SW-FLOOR-006, RF-SW-FLOOR-031, RF-SW-FLOOR-036, scope=line, role=Implementation)

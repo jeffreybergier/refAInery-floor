@@ -227,6 +227,9 @@ export class HostConversation {
     // Hold one provider seat throughout the prompt, tools and compaction.
     // @relation(RF-SW-FLOOR-011, scope=line, role=Implementation)
     await this.slot.acquire(this.controller.signal);
+    // @relation(RF-SW-FLOOR-178, scope=line, role=Implementation)
+    // Seat acquired: the per-goal time-bound clock starts (or resumes) here.
+    this.flow.budgetPhaseBegin?.();
     let timer: ReturnType<typeof setTimeout> | undefined;
     this.active = true;
     try {
@@ -259,6 +262,8 @@ export class HostConversation {
     } finally {
       // @relation(RF-SW-FLOOR-012, scope=line, role=Implementation)
       clearTimeout(timer); this.active = false; this.phase = undefined;
+      // @relation(RF-SW-FLOOR-178, scope=line, role=Implementation)
+      this.flow.budgetPhaseEnd?.();
       // @relation(RF-SW-FLOOR-011, scope=line, role=Implementation)
       this.slot.release();
     }

@@ -1,6 +1,8 @@
 import { RequestDispatcher, SubmissionError } from './backend/web-dispatch.ts';
 import { connectToNoc, loadNocConfig } from './noc-connection.ts';
 import { priorities, type Priority } from './backend/scheduler.ts';
+// @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
+import { timeBounds, type TimeBound } from './backend/time-bound.ts';
 import { openNocSessions } from './backend/noc-sessions.ts';
 
 // @relation(RF-SW-FLOOR-109, scope=range_start, role=Implementation)
@@ -56,12 +58,18 @@ async function main() {
         return { defaultRoot: catalog.rootAgent, roots: catalog.agents.map(({ id }) => id) };
       },
       'floor.submit': params => {
-        const p = params as { goal?: string; root?: string; priority?: Priority; operationId?: string; source?: string } | null;
+        // @relation(RF-SW-FLOOR-177, scope=range_start, role=Implementation)
+        const p = params as { goal?: string; root?: string; priority?: Priority; operationId?: string; source?: string;
+          timeBound?: string } | null;
         if (!p || typeof p.goal !== 'string' || !p.goal.trim() || p.goal.length > 65536 ||
             (p.root !== undefined && (typeof p.root !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(p.root))) ||
-            (p.priority !== undefined && !priorities.includes(p.priority)) || !operationId(p.operationId) ||
+            (p.priority !== undefined && !priorities.includes(p.priority)) ||
+            (p.timeBound !== undefined && !timeBounds.includes(p.timeBound as TimeBound)) ||
+            !operationId(p.operationId) ||
             (p.source !== 'web' && p.source !== 'cli')) throw new SubmissionError(400, 'Invalid submission.');
-        return dispatcher.submitCommand(p.goal, p.root, p.priority, p.source, p.operationId);
+        return dispatcher.submitCommand(p.goal, p.root, p.priority, p.source, p.operationId,
+          p.timeBound as TimeBound | undefined);
+        // @relation(RF-SW-FLOOR-177, scope=range_end)
       },
       'floor.cancel': params => {
         const p = params as { requestId?: string; operationId?: string } | null;
@@ -83,6 +91,7 @@ async function main() {
         if (!dispatcher.enabled()) throw new SubmissionError(503, 'FLOOR is unavailable.');
         const row = dispatcher.requestStatus(id);
         if (!row) throw new SubmissionError(404, 'Unknown request.');
+        // steeringStatus carries timeBound, timeBoundRemainingMs and timeBoundTriggered (RF-SW-FLOOR-177).
         return { id, status: row.status, runId: row.runId, cancelRequested: row.cancelRequested, ...dispatcher.steeringStatus(row) };
       },
       'floor.requests': params => {

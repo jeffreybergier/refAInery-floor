@@ -206,8 +206,10 @@ test('busy HTTP intake forwards priority/retry identity and cancellation has the
   });
   const response = await post({ prompt: 'Urgent', priority: 'user-interactive', sourceRequestId: 'web-retry' });
   assert.equal(response.status, 202); assert.equal((await response.json()).runId, null);
-  assert.deepEqual(submitted, [{ prompt: 'Urgent', rootAgent: 'orchestrator', priority: 'user-interactive', sourceRequestId: 'web-retry' }]);
-  for (const extra of [{ priority: 'urgent' }, { priority: 1 }, { sourceRequestId: '' }, { sourceRequestId: '../key' }, { source: 'spoofed' }]) {
+  // @relation(RF-SWT-FLOOR-122, scope=line, role=Test)
+  assert.deepEqual(submitted, [{ prompt: 'Urgent', rootAgent: 'orchestrator', priority: 'user-interactive', sourceRequestId: 'web-retry', timeBound: undefined }]);
+  for (const extra of [{ priority: 'urgent' }, { priority: 1 }, { sourceRequestId: '' }, { sourceRequestId: '../key' }, { source: 'spoofed' },
+    { timeBound: '1h' }, { timeBound: '6h' }, { timeBound: 8 }, { timeBound: null }]) {
     assert.equal((await post({ prompt: 'bad', ...extra })).status, 400);
   }
   const cancel = headers => fetch(origin + '/api/requests/request-queued/cancel', { method: 'POST', headers, body: '{}' });
@@ -381,8 +383,10 @@ test('the real coordinator acknowledges queued intake, replays its retry key and
   assert.equal(db.active()[0].request.source, 'web', 'intake without an explicit source is labelled web');
 
   const list = await (await fetch(origin + '/api/requests')).json();
+  // @relation(RF-SWT-FLOOR-122, scope=line, role=Test)
+  assert.equal(receipt.timeBound, '8h', 'an omitted bound is acknowledged as the eight-hour default');
   assert.deepEqual(list.requests, [{ id: receipt.requestId, title: 'Keep my exact goal', rootAgent: 'orchestrator',
-    priority: 'background', status: 'queued', runId: null, cancelRequested: false, error: null }]);
+    priority: 'background', timeBound: '8h', status: 'queued', runId: null, cancelRequested: false, error: null }]);
   assert.deepEqual(await (await fetch(`${origin}/api/requests/${receipt.requestId}`)).json(), list.requests[0]);
   const status = await (await fetch(origin + '/api/status')).json();
   assert.deepEqual(status, { access: 'local', enabled: true, busy: true, halted: false });
