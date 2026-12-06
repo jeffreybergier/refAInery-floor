@@ -726,7 +726,7 @@ test('an unchanged keyed web retry replays the original acceptance while a chang
   }
 });
 
-// @relation(RF-SWT-FLOOR-127, RF-SYST-020, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-127, RF-SYST-029, scope=line, role=Test)
 test('keyed intake identity and its per-source rows survive closing and reopening the same coordinator state', async t => {
   const root = await mkdtemp(join(tmpdir(), 'refainery-retry-reopen-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -802,7 +802,7 @@ const resumeRoots = [...retryRoots,
   { id: 'drifter', name: 'Drifter', availableTools: ['get_goal', 'update_goal'], allowedAgents: [],
     model: { provider: 'nowhere', model: 'ghost' } }];
 
-// @relation(RF-SWT-FLOOR-128, RF-SYST-021, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-128, RF-SYST-030, scope=line, role=Test)
 test('a queued cancellation is committed, stays unclaimable through reopen, and is never resumed', async t => {
   const root = await mkdtemp(join(tmpdir(), 'refainery-cancel-queued-'));
   t.after(() => rm(root, { recursive: true, force: true }));
