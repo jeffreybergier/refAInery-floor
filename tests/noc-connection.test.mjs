@@ -56,7 +56,7 @@ async function keyFile(t, contents, mode = 0o600) {
 
 // @relation(RF-SWT-FLOOR-078, scope=range_start, role=Test)
 test('the module key gate requires a private, owned, hex key', async t => {
-  const load = (file, port = '8011') => loadNocConfig({
+  const load = (file, port) => loadNocConfig({
     REFAINERY_FLOOR_MODULE_KEY_FILE: file, REFAINERY_NOC_MODULE_PORT: port,
   });
   await assert.rejects(loadNocConfig({}), /module key file/);
@@ -77,7 +77,8 @@ test('the module key gate requires a private, owned, hex key', async t => {
   for (const port of ['abc', '0', '65536', '1.5']) {
     await assert.rejects(load(path, port), /module port/, `port ${port}`);
   }
-  assert.deepEqual(await load(path), { key, port: 8011 });
+  assert.deepEqual(await load(path), { key, port: 8001 });
+  assert.deepEqual(await load(path, '8011'), { key, port: 8011 });
 });
 // @relation(RF-SWT-FLOOR-078, scope=range_end)
 

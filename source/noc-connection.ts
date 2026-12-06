@@ -9,7 +9,7 @@ const protocol = 'refainery.module.v2';
 // @relation(RF-SW-FLOOR-098, scope=range_start, role=Implementation)
 export async function loadNocConfig(env = process.env) {
   const path = env.REFAINERY_FLOOR_MODULE_KEY_FILE;
-  const port = Number(env.REFAINERY_NOC_MODULE_PORT ?? 8011);
+  const port = Number(env.REFAINERY_NOC_MODULE_PORT ?? 8001);
   if (!path || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('Headless FLOOR requires a module key file and a valid NOC module port.');
   }
