@@ -245,6 +245,63 @@ test('FLOOR completes a running goal while NOC is stopped and reconciles its ter
   assert.deepEqual(f.fixtureErrors, []);
 });
 
+test('PAT-free local NOC cancellation remains durable across a FLOOR restart', { skip: nocSkip, timeout: 30_000 }, async t => {
+  const { listenForFloor } = await import(nocHubPath);
+  const { listenForWebListeners } = await import(new URL('../../refAInery-noc/source/web.js', import.meta.url));
+  const { createPatStore } = await import(new URL('../../refAInery-noc/source/pats.js', import.meta.url));
+  const hold = Promise.withResolvers();
+  const f = await fixture(t, (_call, n) => n === 1 ? hold.promise : complete('Completed after restart.'));
+  t.after(() => hold.resolve(complete('Fixture cleanup.')));
+  const key = 'a'.repeat(64), keyFile = join(f.root, 'module.key');
+  await writeFile(keyFile, `${key}\n`, { mode: 0o600 });
+  const hub = await listenForFloor({ port: 0, key });
+  t.after(hub.close);
+  const pats = createPatStore(() => []);
+  t.after(pats.close);
+  await pats.refresh();
+  const listeners = await listenForWebListeners({ hub, pats, port: 0, localPort: 0 });
+  t.after(listeners.close);
+  const url = `http://127.0.0.1:${listeners.local.port}`;
+  const protectedURL = `http://127.0.0.1:${listeners.web.port}`;
+  const post = (path, type, body, base = url) => fetch(base + path, { method: 'POST',
+    headers: { Origin: base, 'Content-Type': 'application/json', 'X-RefAInery-Request': type }, body: JSON.stringify(body) });
+  async function submit(goal, operationId) {
+    const res = await post('/api/requests', 'submit', { goal, operationId });
+    assert.equal(res.status, 202);
+    return (await res.json()).requestId;
+  }
+  async function state(id) {
+    const res = await fetch(`${url}/api/request-state/${id}`);
+    assert.equal(res.status, 200);
+    return res.json();
+  }
+  const settings = { REFAINERY_NOC_MODULE_PORT: String(hub.port), REFAINERY_FLOOR_MODULE_KEY_FILE: keyFile };
+  await f.start(settings, hub);
+  const id = await submit('Hold for local cancellation.', 'local-submit');
+  await until(() => f.calls.length === 1);
+  const running = await state(id);
+  assert.equal(running.status, 'running');
+  const list = await fetch(`${url}/api/requests`);
+  assert.equal(list.status, 200);
+  assert.ok((await list.json()).some(row => row.id === id));
+  const path = `/api/requests/${id}/cancel`, body = { operationId: 'local-cancel' };
+  assert.equal((await post(path, 'cancel', body, protectedURL)).status, 401);
+  assert.equal((await state(id)).cancelRequested, false);
+  const cancel = await post(path, 'cancel', body);
+  assert.equal(cancel.status, 202);
+  assert.deepEqual(await cancel.json(), { requestId: id, cancellationAccepted: true });
+  await until(() => f.calls[0].closed);
+  await until(async () => (await state(id)).status === 'cancelled');
+  await f.stop();
+  await f.start(settings, hub);
+  assert.deepEqual(await state(id), { id, runId: running.runId, status: 'cancelled', cancelRequested: true });
+  const next = await submit('Confirm the restarted coordinator can run new work.', 'after-restart');
+  await until(async () => (await state(next)).status === 'completed');
+  assert.equal(f.calls.length, 2);
+  assert.match(JSON.stringify(f.calls[1].body.messages), /Confirm the restarted coordinator can run new work/);
+  assert.deepEqual(f.fixtureErrors, []);
+});
+
 function toolNames(call) { return call.body.tools.map(tool => tool.function.name).sort(); }
 
 // @relation(RF-SWT-FLOOR-031, RF-SWT-FLOOR-032, scope=line, role=Test)
