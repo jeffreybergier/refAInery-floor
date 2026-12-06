@@ -91,7 +91,7 @@ async function main() {
         if (!dispatcher.enabled()) throw new SubmissionError(503, 'FLOOR is unavailable.');
         const row = dispatcher.requestStatus(id);
         if (!row) throw new SubmissionError(404, 'Unknown request.');
-        // steeringStatus carries timeBound, timeBoundRemainingMs and timeBoundTriggered (RF-SW-FLOOR-177).
+        // steeringStatus carries the budget, escalation stage and cancellation reason (RF-SW-FLOOR-177).
         return { id, status: row.status, runId: row.runId, cancelRequested: row.cancelRequested, ...dispatcher.steeringStatus(row) };
       },
       'floor.requests': params => {

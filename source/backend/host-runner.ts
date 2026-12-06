@@ -36,8 +36,11 @@ export class HostAdapter {
   private workspace: string;
   private execution: ScheduledExecution;
   private models: FrozenModel[];
-  constructor(pi: HostPi, workflow: AgentWorkflow, workspace: string, execution: ScheduledExecution, models: FrozenModel[]) {
+  private checkBudget: () => void;
+  constructor(pi: HostPi, workflow: AgentWorkflow, workspace: string, execution: ScheduledExecution, models: FrozenModel[],
+    checkBudget = () => {}) {
     this.pi = pi; this.workflow = workflow; this.workspace = workspace; this.execution = execution; this.models = models;
+    this.checkBudget = checkBudget;
   }
   async create(agent: AgentDefinition, name: string, binding: AgentSessionBinding, signal?: AbortSignal) {
     // @relation(RF-SW-FLOOR-073, scope=range_start, role=Implementation)
@@ -53,6 +56,8 @@ export class HostAdapter {
     let worker: HostConversation | undefined;
     let server: Awaited<ReturnType<typeof listenForWorker>> | undefined;
     let rpc: PiRpc | undefined;
+    const abortStartup = () => { void rpc?.close(true).catch(() => {}); };
+    signal?.addEventListener("abort", abortStartup, { once: true });
     try {
       // Queue children before starting their processes; queued siblings need no Pi worker.
       if (binding.instanceId !== "agent-001") await slot.acquire(signal);
@@ -77,10 +82,12 @@ export class HostAdapter {
         }
         // @relation(RF-SW-FLOOR-082, scope=range_start, role=Implementation)
         if (!ready || !worker) throw new Error("Pi worker is not initialized");
+        if (["phase", "steering", "steeringContext", "tool"].includes(request.type)) this.checkBudget();
         if (request.type === "phase") return worker.startPhase();
         if (request.type === "steering" || request.type === "steeringContext") {
           worker.assertActive();
-          if (request.type === "steering") return this.workflow.instructions(binding.instanceId);
+          if (request.type === "steering") return { instructions: this.workflow.instructions(binding.instanceId),
+            budgetNotice: this.workflow.budgetNotice() };
           if (!Array.isArray(request.operations) || !request.operations.every(id => typeof id === "string")) {
             throw new Error("Invalid steering acknowledgement");
           }
@@ -106,6 +113,7 @@ export class HostAdapter {
       signal?.throwIfAborted();
       // An explicit skill grant closes the set; an undefined grant keeps the profile default.
       const skills = agent.skills === undefined ? [] : skillFlags(agent.skills, await listProfileSkills());
+      signal?.throwIfAborted();
       rpc = new PiRpc(this.pi.executable, [...hostResourceFlags, ...skills,
         "--provider", model.provider, "--model", model.modelId,
         ...(binding.resumeFile ? ["--session", binding.resumeFile] : ["--session-id", sessionId,
@@ -114,13 +122,16 @@ export class HostAdapter {
         ...(agent.availableTools.length ? ["--tools", agent.availableTools.join(",")] : ["--no-tools"]),
         "-e", extension], this.workspace, { ...this.pi.env, REFAINERY_FLOOR: "1", REFAINERY_WORKER_FILE: file }, this.workflow.workerLock);
       const state = await rpc.command<SessionState>("get_state");
+      signal?.throwIfAborted();
       if (!ready || state.sessionId !== sessionId || typeof state.sessionFile !== "string" || !isAbsolute(state.sessionFile) ||
           (binding.resumeFile !== undefined && state.sessionFile !== binding.resumeFile) ||
           state.model?.provider !== model.provider || state.model.id !== model.modelId || state.model.contextWindow !== model.contextWindow) {
         throw new Error("Host Pi did not load the expected session, tools, or model");
       }
       await rpc.command("set_auto_retry", { enabled: false });
-      worker = new HostConversation(this.workflow, this.workspace, state.sessionFile, sessionId, binding, rpc, server, tmp, slot);
+      signal?.throwIfAborted();
+      worker = new HostConversation(this.workflow, this.workspace, state.sessionFile, sessionId, binding, rpc, server, tmp, slot,
+        this.checkBudget);
       return worker;
       // @relation(RF-SW-FLOOR-073, scope=range_end)
     } catch (error) {
@@ -131,7 +142,7 @@ export class HostAdapter {
       if (tmp) await rm(tmp, { recursive: true, force: true });
       // @relation(RF-SW-FLOOR-072, scope=range_end)
       throw error;
-    }
+    } finally { signal?.removeEventListener("abort", abortStartup); }
   }
 }
 
@@ -153,11 +164,12 @@ export class HostConversation {
   private server: Awaited<ReturnType<typeof listenForWorker>>;
   private tmp: string;
   private slot: ExecutionSlot;
+  private checkBudget: () => void;
   constructor(flow: AgentWorkflow, workspace: string, sessionFile: string, sessionId: string, binding: AgentSessionBinding,
-    rpc: PiRpc, server: Awaited<ReturnType<typeof listenForWorker>>, tmp: string, slot: ExecutionSlot) {
+    rpc: PiRpc, server: Awaited<ReturnType<typeof listenForWorker>>, tmp: string, slot: ExecutionSlot, checkBudget = () => {}) {
     this.flow = flow; this.workspace = workspace; this.sessionFile = sessionFile;
     this.sessionId = sessionId; this.binding = binding;
-    this.rpc = rpc; this.server = server; this.tmp = tmp; this.slot = slot;
+    this.rpc = rpc; this.server = server; this.tmp = tmp; this.slot = slot; this.checkBudget = checkBudget;
     this.first = !binding.resumeFile;
   }
   get settlementMessages() { return this.settled; }
@@ -227,12 +239,12 @@ export class HostConversation {
     // Hold one provider seat throughout the prompt, tools and compaction.
     // @relation(RF-SW-FLOOR-011, scope=line, role=Implementation)
     await this.slot.acquire(this.controller.signal);
-    // @relation(RF-SW-FLOOR-178, scope=line, role=Implementation)
-    // Seat acquired: the per-goal time-bound clock starts (or resumes) here.
-    this.flow.budgetPhaseBegin?.();
     let timer: ReturnType<typeof setTimeout> | undefined;
     this.active = true;
     try {
+      // @relation(RF-SW-FLOOR-178, scope=line, role=Implementation)
+      // Seat acquired: the per-goal time-bound clock starts (or resumes) here.
+      this.flow.budgetPhaseBegin?.();
       // @relation(RF-SW-FLOOR-012, scope=line, role=Implementation)
       if (timeout > 0) timer = setTimeout(() => { void this.abort().catch(() => {}); }, timeout);
       const send = async (phase: LifecycleInput) => {
@@ -263,9 +275,13 @@ export class HostConversation {
       // @relation(RF-SW-FLOOR-012, scope=line, role=Implementation)
       clearTimeout(timer); this.active = false; this.phase = undefined;
       // @relation(RF-SW-FLOOR-178, scope=line, role=Implementation)
-      this.flow.budgetPhaseEnd?.();
-      // @relation(RF-SW-FLOOR-011, scope=line, role=Implementation)
-      this.slot.release();
+      try {
+        this.checkBudget(); // Record expiry before the last seated interval closes.
+        this.flow.budgetPhaseEnd?.();
+      } finally {
+        // @relation(RF-SW-FLOOR-011, scope=line, role=Implementation)
+        this.slot.release();
+      }
     }
   }
   // @relation(RF-SW-FLOOR-072, scope=range_start, role=Implementation)

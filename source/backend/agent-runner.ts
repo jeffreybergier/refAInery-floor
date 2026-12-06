@@ -15,6 +15,7 @@ export interface RunOptions {
   db: CoordinatorState; request: RequestRecord; configuration: AgentConfiguration;
   pi: HostPi; models: FrozenModel[]; signal: AbortSignal; execution: ScheduledExecution; checkpoint?: WorkflowCheckpoint;
   onControl?: (control: { workflow: AgentWorkflow; skipUnstarted: () => void }) => void;
+  checkBudget?: () => void;
 }
 
 /** A parent waits in the same Pi session without a provider seat. */
@@ -44,11 +45,17 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
     }
     const workflow = flow = new AgentWorkflow(db, request, config, cwd, options.checkpoint);
     // @relation(RF-SW-FLOOR-041, scope=line, role=Implementation)
-    const host = new HostAdapter(options.pi, workflow, cwd, options.execution, options.models);
+    const host = new HostAdapter(options.pi, workflow, cwd, options.execution, options.models, options.checkBudget);
     const branches = new Map<string, AbortController>();
     options.onControl?.({ workflow, skipUnstarted: () => {
       for (const [id, branch] of branches) if (workflow.instance(id).status === "skipped") branch.abort();
     } });
+    controller.signal.throwIfAborted();
+    // Reserve a recovered running root's place before launching the rest of
+    // the queue, but only after checking its saved grace deadline.
+    if (workflow.instance("agent-001").status !== "waiting" && !workflow.state.pending["agent-001"]) {
+      await options.execution.initialSlot.acquire(controller.signal);
+    }
     const runBranch = async (id: string): Promise<void> => {
       let conversation: HostConversation | undefined;
       const branch = new AbortController();
@@ -73,6 +80,8 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
             resumeFile = instance.sessionFile;
             if (pending) {
               if (pending.kind === "assign" && !instance.handoff) throw new Error("Unverified Pi handoff");
+              options.checkBudget?.();
+              branchSignal.throwIfAborted();
               children = workflow.settle(id, persisted.results);
               if (!children.length) return;
             }
@@ -104,6 +113,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
           prompt = { event: "firstPrompt", message: { text: instance.assignment, tools: [] } };
         }
         // @relation(RF-SW-FLOOR-013, scope=range_start, role=Implementation)
+        if (id === "agent-001") await options.execution.initialSlot.acquire(branchSignal);
         conversation = await host.create(definition, `${id}-001`, {
           instanceId: id, lifecycle: definition.prompts, resumeFile,
           action: (sessionId, callId, name, args) => workflow.action(id, sessionId, callId, name, args),
@@ -121,6 +131,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
         else if (!resumeFile) workflow.rebindUnstartedSession(id, conversation.sessionFile);
         for (;;) {
           await conversation.prompt(prompt, config.runtime.promptTimeoutMs);
+          options.checkBudget?.();
           branchSignal.throwIfAborted();
           const children = workflow.settle(id, conversation.settlementMessages);
           if (!children.length) return;

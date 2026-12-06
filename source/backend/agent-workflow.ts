@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { identity, localIdentity, now, requireText } from "./storage.ts";
+import { identity, localIdentity, requireText } from "./storage.ts";
 // @relation(RF-SW-FLOOR-178, scope=line, role=Implementation)
-import { budgetElapsedMs, defaultTimeBound, timeBoundMs, type RunBudget } from "./time-bound.ts";
+import { budgetCheckIntervalMs, budgetElapsedMs, budgetNoticeIntervalMs, budgetWarningMs, defaultTimeBound, expireBudget,
+  timeBoundMs, type RunBudget } from "./time-bound.ts";
 import type { CommandKey, CommandReceipts, CoordinatorState, RequestRecord } from "./coordinator-state.ts";
 
 export type SteeringKind = "steer" | "wrap-up";
@@ -57,6 +58,7 @@ export class AgentWorkflow {
     this.db = db; this.configuration = configuration;
     if (checkpoint) {
       this.state = checkpoint;
+      this.recoverBudget();
       return;
     }
     // @relation(RF-SW-FLOOR-178, scope=range_start, role=Implementation)
@@ -78,8 +80,12 @@ export class AgentWorkflow {
   get wrappingUp() { return this.state.steering?.some(item => item.kind === "wrap-up") ?? false; }
 
   // @relation(RF-SW-FLOOR-178, scope=line, role=Implementation)
-  steer(kind: SteeringKind, message: string | undefined, key: CommandKey,
-    trigger?: "time-bound"): CommandReceipts["steer"] | undefined {
+  steer(kind: SteeringKind, message: string | undefined, key: CommandKey): CommandReceipts["steer"] | undefined {
+    return this.applySteering(kind, message, key.id, key);
+  }
+
+  private applySteering(kind: SteeringKind, message: string | undefined, operationId: string,
+    key?: CommandKey, trigger?: "time-bound"): CommandReceipts["steer"] | undefined {
     const previous = this.state.steering ?? [];
     if (this.state.status !== "running" || this.wrappingUp || (kind === "steer" && previous.length >= steeringLimit)) return;
     const targets: Steering["targets"] = {};
@@ -92,10 +98,10 @@ export class AgentWorkflow {
       } else targets[agent.id] = "pending";
     }
     // @relation(RF-SW-FLOOR-178, scope=line, role=Implementation)
-    this.state.steering = [...previous, { operationId: key.id, kind, message: message ?? wrapUpMessage, targets,
+    this.state.steering = [...previous, { operationId, kind, message: message ?? wrapUpMessage, targets,
       ...(trigger === undefined ? {} : { trigger }) }];
-    const receipt = { requestId: this.state.requestId, operationId: key.id, kind, steeringAccepted: true as const };
-    this.db.checkpoint(this.state, false, { key, receipt });
+    const receipt = { requestId: this.state.requestId, operationId, kind, steeringAccepted: true as const };
+    this.db.checkpoint(this.state, false, key && { key, receipt });
     return receipt;
   }
 
@@ -153,32 +159,77 @@ export class AgentWorkflow {
    * The wall-clock budget runs only while this count is positive, so queue and
    * seat waits never consume it and the clock starts at the first prompted phase. */
   private budgetHolders = 0;
-  private saveBudget() {
-    // Accounting is best effort: a settled or degraded store must not mask the phase result.
-    try { this.save(); } catch { /* Terminal transition or degraded coordinator. */ }
-  }
-  budgetPhaseBegin() {
+  private recoverBudget() {
     const budget = this.state.budget;
-    if (!budget) return;
-    this.budgetHolders++;
-    if (!budget.activeSince && this.state.status === "running") {
-      budget.activeSince = now();
-      this.saveBudget();
+    if (!budget || this.state.status !== "running") return;
+    // No worker holds a seat on recovery. Preserve the last confirmed interval,
+    // not the whole outage. Old checkpoints fall back to legacy accounting.
+    if (budget.activeSince) {
+      this.closeBudgetInterval(budget, budget.observedAt ?? Date.now());
     }
   }
-  budgetPhaseEnd() {
+  budgetPhaseBegin(at = Date.now()) {
     const budget = this.state.budget;
-    if (!budget) return;
-    this.budgetHolders = Math.max(0, this.budgetHolders - 1);
-    if (this.budgetHolders === 0 && budget.activeSince) {
-      budget.accumulatedMs += Math.max(0, Date.now() - Date.parse(budget.activeSince));
-      budget.activeSince = null;
-      this.saveBudget();
+    if (!budget || budget.expiredAt !== undefined || this.state.status !== "running" || this.requiresRecovery) return;
+    if (++this.budgetHolders === 1) {
+      budget.activeSince = new Date(at).toISOString();
+      budget.observedAt = at;
+      this.save();
     }
   }
-  budgetExpired(at = Date.now()) {
+  budgetPhaseEnd(at = Date.now()) {
     const budget = this.state.budget;
-    return !!budget && this.state.status === "running" && budgetElapsedMs(budget, at) >= budget.limitMs;
+    if (!budget || this.budgetHolders === 0) return;
+    if (--this.budgetHolders === 0 && budget.activeSince && this.state.status === "running" && !this.requiresRecovery) {
+      this.closeBudgetInterval(budget, at);
+    }
+  }
+  private closeBudgetInterval(budget: RunBudget, at: number) {
+    budget.accumulatedMs = budgetElapsedMs(budget, at);
+    // A graceful shutdown can close the final seat before the dispatcher
+    // handles expiry. Keep the crossing so recovery does not reset grace.
+    if (budget.accumulatedMs >= budget.limitMs) budget.crossedAt = at - (budget.accumulatedMs - budget.limitMs);
+    budget.activeSince = null;
+    delete budget.observedAt;
+    this.save();
+  }
+  advanceBudget(at: number) {
+    const budget = this.state.budget;
+    if (!budget || this.state.status !== "running") return;
+    // A pre-escalation automatic Wrap up has no expiry timestamp. Give that
+    // already-wrapping job one full grace period from its first reconciliation.
+    if (budget.expiredAt === undefined && this.state.steering?.some(item => item.trigger === "time-bound")) {
+      budget.accumulatedMs = budget.limitMs;
+    }
+    if (expireBudget(budget, at)) {
+      // With automatic Wrap up, the deadline and skipped work commit together.
+      if (this.applySteering("wrap-up", undefined, `time-bound:${this.state.runId}`, undefined, "time-bound")) return true;
+      this.save(); // Preserve the existing manual Wrap up; still arm the cutoff.
+    } else if (budget.activeSince && at - (budget.observedAt ?? Date.parse(budget.activeSince)) >= budgetCheckIntervalMs) {
+      budget.observedAt = at;
+      this.save();
+    }
+  }
+  cancelExpiredBudget(at: number) {
+    const budget = this.state.budget;
+    if (this.state.status !== "running" || budget?.cancelAt === undefined || at < budget.cancelAt) return false;
+    budget.cancelledAt = at;
+    this.interrupt();
+    return true;
+  }
+  budgetNotice(at = Date.now()) {
+    const budget = this.state.budget;
+    if (!budget || this.state.status !== "running") return null;
+    if (budget.cancelAt !== undefined) {
+      const minutes = Math.max(0, Math.ceil((budget.cancelAt - at) / 60_000));
+      return { sequence: `grace:${minutes}`, text: `FLOOR time budget exhausted. Forced cancellation in ${minutes} min. Report what actually finished now.` };
+    }
+    const elapsed = budgetElapsedMs(budget, at);
+    const remaining = Math.max(0, budget.limitMs - elapsed);
+    const warning = remaining <= budgetWarningMs && !this.wrappingUp;
+    return { sequence: `${warning ? "warning" : "running"}:${Math.floor(elapsed / budgetNoticeIntervalMs)}`,
+      text: `FLOOR goal time budget: ${Math.ceil(remaining / 60_000)} min of shared execution time remaining.` +
+        (warning ? " Soft Wrap up: finish what you are working on within the remaining budget, avoid expanding scope, and report what remains." : "") };
   }
   // @relation(RF-SW-FLOOR-178, scope=range_end)
 

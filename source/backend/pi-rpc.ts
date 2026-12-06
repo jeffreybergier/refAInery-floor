@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
+import { setTimeout as delay } from "node:timers/promises";
 
 type PiRecord = Record<string, any> & { type: string };
 // @relation(RF-SW-FLOOR-068, scope=line, role=Implementation)
@@ -14,6 +15,7 @@ export class PiRpc {
   private pending = new Map<string, { resolve: (value: any) => void; reject: (error: Error) => void }>();
   private settled?: (event: { aborted: boolean }) => void;
   private rejectPrompt?: (error: Error) => void;
+  private promptDone?: Promise<void>;
   private failure?: Error;
   private closing?: Promise<void>;
   private exited: Promise<void>;
@@ -102,25 +104,30 @@ export class PiRpc {
       this.settled = resolve; this.rejectPrompt = reject;
     });
     // The child may exit before the prompt acknowledgment arrives.
-    void result.catch(() => {});
+    this.promptDone = result.then(() => {}, () => {});
     try {
       if ((await this.command("prompt", { message })).disposition !== "started") throw new Error("Pi did not start the prompt");
       return await result;
-    } finally { this.settled = undefined; this.rejectPrompt = undefined; }
+    } finally { this.settled = undefined; this.rejectPrompt = undefined; this.promptDone = undefined; }
   }
   // @relation(RF-SW-FLOOR-070, scope=range_end)
 
   // @relation(RF-SW-FLOOR-072, scope=range_start, role=Implementation)
   private signalGroup(signal: NodeJS.Signals) {
     const pid = this.child.pid;
-    if (!pid || this.child.exitCode !== null || this.child.signalCode !== null) return;
+    if (!pid) return; // The group can outlive its leader while tool descendants hold pipes open.
     try { process.kill(-pid, signal); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
   }
   async abort() {
+    const promptDone = this.promptDone;
     try {
       await this.command("clear_queue", {}, 1_000);
       await this.command("abort", {}, 3_000);
+      // An ack is not settlement. A stuck tool can keep the worker alive.
+      if (promptDone && await Promise.race([promptDone.then(() => false), delay(1_000, true, { ref: false })])) {
+        await this.close(true);
+      }
     } catch { await this.close(true); }
   }
   close(force = false): Promise<void> {

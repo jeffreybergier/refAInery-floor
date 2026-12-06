@@ -294,6 +294,25 @@ await command();                                // hang until the process group 
   assert.ok(elapsed >= 950 && elapsed < 1_900, `force close took ${elapsed}ms`);
 });
 
+// @relation(RF-SWT-FLOOR-052, RF-SWT-FLOOR-123, scope=line, role=Test)
+test('PiRpc kills a worker that acknowledges abort without settling its prompt', { timeout: 15_000 }, async t => {
+  const rpc = await openFakePi(t, String.raw`
+process.on('SIGTERM', () => {});
+for (let i = 0; i < 4; i++) {
+  const cmd = await command();
+  send({ type: 'response', id: cmd.id, success: true, data: { disposition: 'started' } });
+}
+process.stdin.resume();
+setInterval(() => {}, 1000);
+`);
+  const prompt = rpc.prompt('Stay stuck');
+  const rejected = assert.rejects(prompt, /Host Pi exited|pipe closed/);
+  await rpc.command('ready');
+  await rpc.abort();
+  await rejected;
+  assert.equal(workerProcess(rpc).signalCode, 'SIGKILL');
+});
+
 // @relation(RF-SWT-FLOOR-052, scope=line, role=Test)
 test('PiRpc close ends stdin and lets a cooperative worker exit without signals', { timeout: 20_000 }, async t => {
   const rpc = await openFakePi(t, String.raw`

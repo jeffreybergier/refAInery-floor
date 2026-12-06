@@ -382,9 +382,12 @@ export class CoordinatorState {
         if (this.db.prepare(`UPDATE runs SET status = ?, checkpoint = ? WHERE id = ? AND request_id = ? AND status = 'running'`)
           .run(run.status, body, run.runId, run.requestId).changes !== 1) throw new Error("Cannot update an inactive run");
         // @relation(RF-SW-FLOOR-008, scope=range_start, role=Implementation)
+        const timedOut = run.status === "interrupted" && run.budget?.cancelledAt !== undefined ? 1 : 0;
         if (run.status !== "running" && this.db.prepare(`UPDATE requests SET
-          status = CASE WHEN cancel_requested = 1 AND ? = 'interrupted' THEN 'cancelled' ELSE ? END, updated_at = ?
-          WHERE id = ? AND run_id = ? AND status = 'running'`).run(run.status, run.status, now(), run.requestId, run.runId).changes !== 1) {
+          status = CASE WHEN ? = 1 OR (cancel_requested = 1 AND ? = 'interrupted') THEN 'cancelled' ELSE ? END,
+          cancel_requested = MAX(cancel_requested, ?), updated_at = ?
+          WHERE id = ? AND run_id = ? AND status = 'running'`).run(timedOut, run.status, run.status, timedOut, now(),
+            run.requestId, run.runId).changes !== 1) {
           throw new Error("Could not settle linked request");
         }
         // @relation(RF-SW-FLOOR-008, scope=range_end)

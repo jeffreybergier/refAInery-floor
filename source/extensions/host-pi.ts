@@ -15,6 +15,8 @@ export interface HostWorkerOptions {
   resumed?: boolean;
 }
 interface HostNotice { customType: string; content: string; display: true; details?: unknown }
+// @relation(RF-SW-FLOOR-178, scope=line, role=Implementation)
+type BudgetNotice = { sequence: string; text: string };
 
 export default async function hostPi(pi: PiExtension) {
   const path = process.env.REFAINERY_WORKER_FILE;
@@ -37,6 +39,7 @@ export default async function hostPi(pi: PiExtension) {
     return result;
   }, agent.allowedAgents, guidance.toolDescriptions)(pi);
   let marked = options.resumed === true, first = !marked;
+  let budgetContext: BudgetNotice | null = null;
   pi.on("session_start", async (_event, ctx) => {
     const sessionId = ctx.sessionManager.getSessionId();
     // @relation(RF-SW-FLOOR-014, scope=line, role=Implementation)
@@ -50,6 +53,7 @@ export default async function hostPi(pi: PiExtension) {
   pi.on("before_agent_start", async (_event, ctx) => {
     terminal = false;
     running = false;
+    budgetContext = null;
     try {
       let notice = await workerRequest<HostNotice | null>(socket, { type: "phase" });
       running = true;
@@ -81,12 +85,19 @@ export default async function hostPi(pi: PiExtension) {
     steeringContext = [];
     if (!running || failed || terminal || ctx.signal?.aborted) return;
     try {
-      const instructions = await workerRequest<{ operationId: string; kind: string; message: string }[]>(socket, { type: "steering" });
-      if (!instructions.length) return;
+      const { instructions, budgetNotice } = await workerRequest<{
+        instructions: { operationId: string; kind: string; message: string }[];
+        budgetNotice: BudgetNotice | null;
+      }>(socket, { type: "steering" });
+      // Keep one transient notice in context. Refresh it per budget tick or
+      // stage change; skipped ticks never enqueue extra turns or history.
+      if (budgetContext?.sequence !== budgetNotice?.sequence) budgetContext = budgetNotice;
       steeringContext = instructions.map(item => item.operationId);
       const text = instructions.map(item =>
-        `${item.kind === "wrap-up" ? "GOAL Desk wrap-up instruction" : "GOAL Desk steering instruction"}:\n${item.message}`).join("\n\n");
-      return { messages: [...event.messages, { role: "user", content: [{ type: "text", text }], timestamp: Date.now() }] };
+        `${item.kind === "wrap-up" ? "GOAL Desk wrap-up instruction" : "GOAL Desk steering instruction"}:\n${item.message}`);
+      if (budgetContext) text.push(budgetContext.text);
+      if (text.length) return { messages: [...event.messages,
+        { role: "user", content: [{ type: "text", text: text.join("\n\n") }], timestamp: Date.now() }] };
     } catch { failed = true; ctx.abort(); }
   });
   // @relation(RF-SW-FLOOR-017, scope=range_start, role=Implementation)
@@ -96,7 +107,7 @@ export default async function hostPi(pi: PiExtension) {
       ctx.abort();
       return;
     }
-    if (steeringContext.length && !ctx.signal?.aborted) {
+    if (!ctx.signal?.aborted) {
       try { await workerRequest(socket, { type: "steeringContext", operations: steeringContext }); }
       catch { failed = true; ctx.abort(); }
     }

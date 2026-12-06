@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { access, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { join, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
@@ -204,16 +204,16 @@ async function nocWeb(t, hub) {
       headers: { ...headers, origin, 'content-type': 'application/json', 'x-refainery-request': action }, body: JSON.stringify(data) }) };
 }
 
-async function steeringDesk(t, f) {
+async function steeringDesk(t, f, extraEnv = {}, timeBound) {
   const { listenForFloor } = await import(nocHubPath);
   const key = 'b'.repeat(64), keyFile = join(f.root, 'module.key');
   await writeFile(keyFile, `${key}\n`, { mode: 0o600 });
   const hub = await listenForFloor({ port: 0, key });
   t.after(() => hub.close());
   const web = await nocWeb(t, hub);
-  const start = () => f.start({ REFAINERY_NOC_MODULE_PORT: String(hub.port), REFAINERY_FLOOR_MODULE_KEY_FILE: keyFile }, hub);
+  const start = () => f.start({ REFAINERY_NOC_MODULE_PORT: String(hub.port), REFAINERY_FLOOR_MODULE_KEY_FILE: keyFile, ...extraEnv }, hub);
   await start();
-  const submitted = await web.post('/api/requests', { goal: 'Managed steering fixture', operationId: 'submit' });
+  const submitted = await web.post('/api/requests', { goal: 'Managed steering fixture', operationId: 'submit', timeBound });
   assert.equal(submitted.status, 202);
   const { requestId } = await submitted.json();
   const action = (kind, operationId, message) => web.post(`/api/requests/${requestId}/${kind}`, { operationId, message }, web.url, kind);
@@ -227,6 +227,79 @@ async function steeringDesk(t, f) {
 
 const delegate = (title) => ({ name: 'spawn_agent', args: { kind: 'child', title, goal: `Assignment: ${title}` } });
 const contextText = ({ body }) => JSON.stringify(body.messages);
+
+async function budgetClock(f) {
+  const clockFile = join(f.root, 'test-clock-offset'), preload = join(f.root, 'test-clock.mjs');
+  await writeFile(preload, `import { readFileSync } from 'node:fs';
+    const realNow = Date.now;
+    Date.now = () => realNow() + Number(readFileSync(${JSON.stringify(clockFile)}, 'utf8'));
+  `);
+  const advance = async minutes => {
+    await writeFile(clockFile + '.next', String(minutes * 60_000));
+    await rename(clockFile + '.next', clockFile);
+  };
+  await advance(0);
+  return { advance, env: { NODE_OPTIONS: `--import=${preload}` } };
+}
+
+// @relation(RF-SWT-FLOOR-123, scope=line, role=Test)
+test('bounded Pi workers see fresh countdown and soft/hard Wrap up, including the resumed root', { skip: nocSkip, timeout: 30_000 }, async t => {
+  const firstChild = Promise.withResolvers(), warnedChild = Promise.withResolvers();
+  const f = await fixture(t, async (call, n) => {
+    const context = contextText(call);
+    assert.equal(context.split('FLOOR goal time budget:').length - 1, n <= 3 ? 1 : 0);
+    if (n === 1) { assert.match(context, /120 min/); return delegate('Child with work in flight'); }
+    if (n === 2) return firstChild.promise;
+    if (n === 3) {
+      assert.match(context, /29 min.*Soft Wrap up/);
+      assert.doesNotMatch(context, /GOAL Desk wrap-up instruction/);
+      return warnedChild.promise;
+    }
+    assert.match(context, /GOAL Desk wrap-up instruction.*Forced cancellation in 14 min/);
+    if (n === 4) return complete('Actual child report');
+    assert.equal(n, 5);
+    assert.match(context, /Actual child report/);
+    return complete('Root report before cutoff');
+  });
+  const clock = await budgetClock(f);
+  const desk = await steeringDesk(t, f, clock.env, '2h');
+  await until(() => f.calls.length === 2);
+  await clock.advance(91);
+  const warning = await desk.state();
+  assert.equal(warning.timeBoundStage, 'warning');
+  assert.equal(warning.canWrapUp, true);
+  firstChild.resolve({ name: 'get_goal', args: {} });
+  await until(() => f.calls.length === 3);
+  await clock.advance(121);
+  warnedChild.resolve({ name: 'get_goal', args: {} });
+  const result = await until(async () => { const state = await desk.state(); return state.status === 'completed' && state; });
+  assert.equal(result.timeBoundTriggered, true);
+  assert.equal(result.cancellationReason, null);
+  assert.equal(f.calls.length, 5);
+  assert.deepEqual(f.fixtureErrors, []);
+});
+
+// @relation(RF-SWT-FLOOR-123, scope=line, role=Test)
+test('FLOOR cancels a hung bounded provider call after the grace period', { skip: nocSkip, timeout: 30_000 }, async t => {
+  const held = Promise.withResolvers();
+  const f = await fixture(t, async () => held.promise);
+  t.after(() => held.resolve(complete('Not used')));
+  const clock = await budgetClock(f);
+  const desk = await steeringDesk(t, f, clock.env, '2h');
+  await until(() => f.calls.length === 1);
+  await clock.advance(122);
+  const grace = await until(async () => { const state = await desk.state(); return state.timeBoundStage === 'grace' && state; });
+  assert.equal(grace.timeBoundTriggered, true);
+  assert.equal(grace.status, 'running');
+  assert.equal(f.calls[0].closed, false);
+  assert.ok(grace.timeBoundCancelRemainingMs > 0 && grace.timeBoundCancelRemainingMs < 14 * 60_000);
+  await clock.advance(136);
+  const cancelled = await until(async () => { const state = await desk.state(); return state.status === 'cancelled' && state; });
+  assert.equal(cancelled.cancellationReason, 'time-bound');
+  assert.equal(cancelled.steering[0].targets[0].state, 'not-delivered');
+  await until(() => f.calls[0].closed);
+  assert.equal(f.calls.length, 1);
+});
 
 test('GOAL Desk steering reaches a running child, a queued sibling and their waiting root', { skip: nocSkip, timeout: 30_000 }, async t => {
   const marker = 'STEERING-MARKER-70';
@@ -371,7 +444,7 @@ test('FLOOR completes a running goal while NOC is stopped and reconciles its ter
   // @relation(RF-SWT-FLOOR-122, scope=line, role=Test)
   assert.deepEqual(current, { id, status: 'completed', runId: running.runId, cancelRequested: false,
     canSteer: false, canWrapUp: false, steering: [], timeBound: '8h', timeBoundRemainingMs: null,
-    timeBoundTriggered: false });
+    timeBoundTriggered: false, timeBoundStage: null, timeBoundCancelRemainingMs: null, cancellationReason: null });
   assert.equal(f.calls.length, 1);
   assert.deepEqual(f.fixtureErrors, []);
 });
@@ -427,7 +500,7 @@ test('PAT-free local NOC cancellation remains durable across a FLOOR restart', {
   await f.start(settings, hub);
   assert.deepEqual(await state(id), { id, runId: running.runId, status: 'cancelled', cancelRequested: true,
     canSteer: false, canWrapUp: false, steering: [], timeBound: '8h', timeBoundRemainingMs: null,
-    timeBoundTriggered: false });
+    timeBoundTriggered: false, timeBoundStage: null, timeBoundCancelRemainingMs: null, cancellationReason: null });
   const next = await submit('Confirm the restarted coordinator can run new work.', 'after-restart');
   await until(async () => (await state(next)).status === 'completed');
   assert.equal(f.calls.length, 2);

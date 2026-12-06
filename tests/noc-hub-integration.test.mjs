@@ -591,6 +591,6 @@ test('durable submit and cancel survive a lost reply, FLOOR crash and reconnect 
   assert.deepEqual(await (await read(`/api/request-state/${accepted.requestId}`)).json(),
     { id: accepted.requestId, status: 'cancelled', runId: null, cancelRequested: true,
       canSteer: false, canWrapUp: false, steering: [], timeBound: '8h', timeBoundRemainingMs: null,
-      timeBoundTriggered: false });
+      timeBoundTriggered: false, timeBoundStage: null, timeBoundCancelRemainingMs: null, cancellationReason: null });
 });
 // @relation(RF-SWT-FLOOR-079, scope=range_end)

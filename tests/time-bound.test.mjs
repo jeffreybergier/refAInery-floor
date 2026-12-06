@@ -8,15 +8,28 @@ import test from 'node:test';
 import { CoordinatorState, IntakeConflict } from '../source/backend/coordinator-state.ts';
 import { AgentWorkflow } from '../source/backend/agent-workflow.ts';
 import { RequestDispatcher } from '../source/backend/web-dispatch.ts';
-import { budgetElapsedMs, timeBoundMs } from '../source/backend/time-bound.ts';
+import { budgetElapsedMs, budgetGraceMs, timeBoundMs } from '../source/backend/time-bound.ts';
 
 const input = { prompt: 'Bounded goal', rootAgent: 'orchestrator', source: 'web' };
-const hours = h => h * 60 * 60_000;
+const mins = m => m * 60_000;
+const hours = h => mins(h * 60);
+const start = Date.parse('2026-01-01T00:00:00.000Z');
 
-function running(db, overrides = {}) {
+function running(db, overrides = {}, cwd) {
   const queued = db.submit({ ...input, ...overrides });
   assert.equal(db.claim(queued.request.id), true);
-  return new AgentWorkflow(db, db.get(queued.request.id).request, {});
+  return new AgentWorkflow(db, db.get(queued.request.id).request, {}, cwd);
+}
+
+function manage(dispatcher, workflow) {
+  const controller = new AbortController();
+  let skips = 0;
+  dispatcher.active.set(workflow.state.requestId, { controller, control: { workflow, skipUnstarted: () => { skips++; } } });
+  return { signal: controller.signal, get skips() { return skips; } };
+}
+
+function restore(db, workflow) {
+  return new AgentWorkflow(db, db.get(workflow.state.requestId).request, {}, undefined, db.workflow(workflow.state.runId));
 }
 
 test('an omitted time bound is stored as eight hours and joins retry identity', () => {
@@ -58,87 +71,123 @@ test('the run budget starts at the first prompted phase, pauses without a seat, 
   const db = CoordinatorState.memory();
   const workflow = running(db, { timeBound: '2h' });
   assert.deepEqual(workflow.state.budget, { limitMs: hours(2), accumulatedMs: 0, activeSince: null });
-  // Queue and seat waits never advance the clock.
-  assert.equal(workflow.budgetExpired(Date.now() + hours(24)), false);
-
-  workflow.budgetPhaseBegin();
-  assert.ok(db.workflow(workflow.state.runId).budget.activeSince, 'the active interval is durable');
-  // Simulate ninety minutes of prompted work, then the phase ends and waits for a child's seat.
-  workflow.state.budget.activeSince = new Date(Date.now() - 90 * 60_000).toISOString();
-  workflow.budgetPhaseEnd();
+  assert.equal(budgetElapsedMs(workflow.state.budget, start + hours(24)), 0);
+  workflow.budgetPhaseBegin(start);
+  assert.equal(db.workflow(workflow.state.runId).budget.activeSince, new Date(start).toISOString());
+  workflow.budgetPhaseBegin(start + mins(10));
+  workflow.budgetPhaseEnd(start + mins(80));
+  assert.equal(budgetElapsedMs(workflow.state.budget, start + mins(85)), mins(85));
+  workflow.budgetPhaseEnd(start + mins(90));
   assert.equal(db.workflow(workflow.state.runId).budget.activeSince, null);
-  assert.ok(workflow.state.budget.accumulatedMs >= 89 * 60_000);
-  assert.equal(budgetElapsedMs(db.workflow(workflow.state.runId).budget), workflow.state.budget.accumulatedMs);
-  assert.equal(workflow.budgetExpired(), false);
-  // The long wait continues past the two-hour wall clock, but only the seated ninety minutes count.
-  assert.equal(workflow.budgetExpired(Date.now() + hours(23)), false);
-  workflow.budgetPhaseBegin();
-  assert.equal(workflow.budgetExpired(Date.now() + 31 * 60_000), true);
+  assert.equal(budgetElapsedMs(db.workflow(workflow.state.runId).budget, start + hours(24)), mins(90));
+  workflow.budgetPhaseBegin(start + hours(24));
+  assert.equal(budgetElapsedMs(workflow.state.budget, start + hours(24) + mins(30)), hours(2));
 });
 
-test('an unbound goal carries no budget and is never timed', () => {
-  const db = CoordinatorState.memory();
-  const workflow = running(db, { timeBound: 'unbound' });
-  assert.equal(workflow.state.budget, undefined);
-  workflow.budgetPhaseBegin();
-  assert.equal(workflow.budgetExpired(Date.now() + hours(240)), false);
-  workflow.budgetPhaseEnd();
-});
-
-test('an expired bound wraps the run up exactly once and records its trigger', () => {
-  const db = CoordinatorState.memory();
-  const dispatcher = new RequestDispatcher();
+test('budget ticks coalesce and the 30-minute warning is advisory', () => {
+  const db = CoordinatorState.memory(), dispatcher = new RequestDispatcher();
   const workflow = running(db, { timeBound: '2h' });
-  let skipped = 0;
-  dispatcher.active.set(workflow.state.requestId, { control: { workflow, skipUnstarted: () => { skipped++; } } });
-  workflow.budgetPhaseBegin();
-  workflow.state.budget.activeSince = new Date(Date.now() - hours(3)).toISOString();
-  dispatcher.checkTimeBounds();
-  assert.equal(workflow.wrappingUp, true);
-  assert.equal(skipped, 1);
-  let run = db.workflow(workflow.state.runId);
-  assert.equal(run.steering.length, 1);
-  assert.equal(run.steering[0].kind, 'wrap-up');
-  assert.equal(run.steering[0].trigger, 'time-bound');
-  // Repeated checks never trigger a second wrap-up.
-  dispatcher.checkTimeBounds();
-  dispatcher.checkTimeBounds(Date.now() + hours(10));
-  run = db.workflow(workflow.state.runId);
-  assert.equal(run.steering.length, 1);
-  assert.equal(run.status, 'running', 'expiry alone never settles the request');
+  const task = manage(dispatcher, workflow);
+  workflow.budgetPhaseBegin(start);
+  assert.match(workflow.budgetNotice(start).text, /120 min/);
+  assert.equal(workflow.budgetNotice(start + mins(9)).sequence, 'running:0');
+  assert.equal(workflow.budgetNotice(start + mins(10)).sequence, 'running:1');
+  assert.match(workflow.budgetNotice(start + mins(85)).text, /35 min/);
+  dispatcher.checkTimeBounds(start + mins(90));
+  assert.match(workflow.budgetNotice(start + mins(90)).text, /30 min.*Soft Wrap up/);
+  assert.match(workflow.budgetNotice(start + mins(100)).text, /20 min.*Soft Wrap up/);
+  assert.equal(workflow.wrappingUp, false);
+  assert.equal(task.skips, 0);
+  assert.equal(workflow.state.steering, undefined);
 });
 
-test('expiry leaves a GOAL Desk wrap-up untouched and never times unbound or seat-blocked work', () => {
-  const db = CoordinatorState.memory();
-  const dispatcher = new RequestDispatcher();
+test('expiry wraps up once and cancels an unfinished request at the actual wall-clock cutoff', () => {
+  const db = CoordinatorState.memory(), dispatcher = new RequestDispatcher();
+  dispatcher.runtime = { db };
+  const workflow = running(db, { timeBound: '2h' });
+  const task = manage(dispatcher, workflow);
+  const expiry = start + hours(2), cutoff = expiry + budgetGraceMs;
+  workflow.budgetPhaseBegin(start);
+  dispatcher.checkTimeBounds(expiry + 4000);
+  workflow.budgetPhaseEnd(expiry + 4000);
+  const saved = () => db.workflow(workflow.state.runId);
+  assert.equal(saved().budget.expiredAt, expiry);
+  assert.equal(saved().budget.cancelAt, cutoff);
+  assert.equal(saved().steering[0].trigger, 'time-bound');
+  assert.equal(task.skips, 1);
+  dispatcher.checkTimeBounds(cutoff - 1);
+  assert.equal(task.signal.aborted, false);
+  assert.equal(saved().status, 'running');
+  assert.match(workflow.budgetNotice(cutoff - mins(1)).text, /cancellation in 1 min/);
+  let statusAtAbort;
+  task.signal.addEventListener('abort', () => { statusAtAbort = db.get(workflow.state.requestId).status; });
+  dispatcher.checkTimeBounds(cutoff);
+  assert.equal(statusAtAbort, 'cancelled', 'cancellation commits before abort');
+  assert.equal(saved().budget.cancelledAt, cutoff);
+  assert.equal(dispatcher.steeringStatus(db.get(workflow.state.requestId)).cancellationReason, 'time-bound');
+  dispatcher.checkTimeBounds(cutoff + hours(1));
+  assert.equal(task.skips, 1);
+  assert.equal(saved().steering.length, 1);
+});
+
+test('manual hard Wrap up keeps its identity and only a bound expiry arms its cutoff', () => {
+  const db = CoordinatorState.memory(), dispatcher = new RequestDispatcher();
   const workflow = running(db, { timeBound: '4h' });
+  const task = manage(dispatcher, workflow);
   workflow.steer('wrap-up', undefined, { id: 'desk-op', fingerprint: 'user' });
-  let touched = 0;
-  dispatcher.active.set(workflow.state.requestId, { control: { workflow, skipUnstarted: () => { touched++; } } });
-  workflow.budgetPhaseBegin();
-  workflow.state.budget.activeSince = new Date(Date.now() - hours(5)).toISOString();
-  dispatcher.checkTimeBounds();
-  const run = db.workflow(workflow.state.runId);
-  assert.equal(run.steering.length, 1);
-  assert.equal(run.steering[0].trigger, undefined, 'the accepted user wrap-up keeps its own identity');
-  assert.equal(touched, 0);
+  workflow.budgetPhaseBegin(start);
+  workflow.budgetPhaseEnd(start + hours(3));
+  dispatcher.checkTimeBounds(start + hours(24));
+  assert.equal(workflow.state.budget.cancelAt, undefined);
+  workflow.budgetPhaseBegin(start + hours(24));
+  dispatcher.checkTimeBounds(start + hours(25));
+  assert.equal(workflow.state.budget.cancelAt, start + hours(25) + budgetGraceMs);
+  assert.deepEqual(workflow.state.steering.map(op => [op.operationId, op.trigger]), [['desk-op', undefined]]);
+  assert.equal(task.skips, 0);
+});
 
-  // Seat-blocked: budget is below the limit, so nothing fires even far past the wall clock.
-  const waiting = running(db, { source: 'cli', timeBound: '2h' });
-  dispatcher.active.set(waiting.state.requestId, { control: { workflow: waiting, skipUnstarted: () => { touched++; } } });
-  waiting.budgetPhaseBegin();
-  waiting.state.budget.activeSince = new Date(Date.now() - 60 * 60_000).toISOString();
-  waiting.budgetPhaseEnd();
-  dispatcher.checkTimeBounds(Date.now() + hours(24));
-  assert.equal(waiting.wrappingUp, false);
-  assert.equal(touched, 0);
+test('recovery preserves observed seated time and the grace deadline, without a seat', () => {
+  const db = CoordinatorState.memory(), dispatcher = new RequestDispatcher();
+  const workflow = running(db, { timeBound: '2h' }, '/tmp');
+  manage(dispatcher, workflow);
+  workflow.budgetPhaseBegin(start);
+  dispatcher.checkTimeBounds(start + mins(110));
+  db.recoverOnStartup();
+  const resumed = restore(db, workflow);
+  manage(dispatcher, resumed);
+  dispatcher.checkTimeBounds(start + hours(24));
+  assert.match(resumed.budgetNotice(start + hours(24)).text, /10 min.*Soft Wrap up/);
+  resumed.budgetPhaseBegin(start + hours(24));
+  const expiry = start + hours(24) + mins(10), cutoff = expiry + budgetGraceMs;
+  dispatcher.checkTimeBounds(expiry);
+  db.recoverOnStartup();
+  const duringGrace = restore(db, resumed);
+  const task = manage(dispatcher, duringGrace);
+  dispatcher.checkTimeBounds(cutoff - 1);
+  assert.equal(task.signal.aborted, false);
+  assert.equal(duringGrace.state.budget.cancelAt, cutoff);
+  assert.equal(task.skips, 0);
+  db.recoverOnStartup();
+  const afterGrace = restore(db, duringGrace);
+  const overdue = manage(dispatcher, afterGrace);
+  dispatcher.checkTimeBounds(cutoff + mins(5));
+  assert.equal(overdue.signal.aborted, true);
+  assert.equal(db.get(workflow.state.requestId).status, 'cancelled');
+  assert.equal(afterGrace.state.steering.length, 1);
+});
 
-  const unbound = running(db, { source: 'cli', timeBound: 'unbound' });
-  dispatcher.active.set(unbound.state.requestId, { control: { workflow: unbound, skipUnstarted: () => { touched++; } } });
-  unbound.budgetPhaseBegin();
-  dispatcher.checkTimeBounds(Date.now() + hours(240));
-  assert.equal(unbound.wrappingUp, false);
-  assert.equal(touched, 0);
+test('a final seat closing at shutdown preserves the expiry crossing before Wrap up is reconciled', () => {
+  const db = CoordinatorState.memory(), dispatcher = new RequestDispatcher();
+  const workflow = running(db, { timeBound: '2h' }, '/tmp');
+  const expiry = start + hours(2);
+  workflow.budgetPhaseBegin(start);
+  workflow.budgetPhaseEnd(expiry + 123);
+  db.recoverOnStartup();
+  const resumed = restore(db, workflow);
+  const task = manage(dispatcher, resumed);
+  dispatcher.checkTimeBounds(expiry + budgetGraceMs);
+  assert.equal(resumed.state.budget.expiredAt, expiry);
+  assert.equal(task.signal.aborted, true);
 });
 
 test('bound helpers map the accepted values and a missing pre-feature budget is untimed', () => {
@@ -147,10 +196,17 @@ test('bound helpers map the accepted values and a missing pre-feature budget is 
   assert.equal(timeBoundMs('8h'), hours(8));
   assert.equal(timeBoundMs('unbound'), null);
   const db = CoordinatorState.memory();
-  const workflow = running(db, { timeBound: '8h' });
-  delete workflow.state.budget; // A checkpoint saved before the time-bound feature.
-  workflow.budgetPhaseBegin();
-  assert.equal(workflow.budgetExpired(Date.now() + hours(240)), false);
-  workflow.budgetPhaseEnd();
+  const dispatcher = new RequestDispatcher();
+  const legacy = running(db, { timeBound: '8h' });
+  delete legacy.state.budget; // A checkpoint saved before the time-bound feature.
+  const unbound = running(db, { timeBound: 'unbound' });
+  for (const workflow of [legacy, unbound]) {
+    const task = manage(dispatcher, workflow);
+    workflow.budgetPhaseBegin(start);
+    dispatcher.checkTimeBounds(start + hours(240));
+    assert.equal(workflow.budgetNotice(), null);
+    assert.equal(workflow.wrappingUp, false);
+    assert.equal(task.signal.aborted, false);
+  }
 });
 // @relation(RF-SWT-FLOOR-122, RF-SWT-FLOOR-123, scope=range_end, role=Test)
