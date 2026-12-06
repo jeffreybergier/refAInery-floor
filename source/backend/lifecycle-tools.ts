@@ -6,7 +6,7 @@ import type { ToolRegistry } from "../extensions/pi-api.ts";
 export const lifecycleNames = ["firstReply", "finalAnswer", "spawnFinished"] as const;
 export interface LifecycleMessage { text: string; tools: string[] }
 export type LifecyclePrompts = Record<typeof lifecycleNames[number], LifecycleMessage>;
-export interface LifecycleInput { event: "firstPrompt" | "restart" | keyof LifecyclePrompts; message: LifecycleMessage; data?: unknown }
+export interface LifecycleInput { event: "firstPrompt" | "restart" | "continue" | keyof LifecyclePrompts; message: LifecycleMessage; data?: unknown }
 export const emptyPrompts = (): LifecyclePrompts => ({
   firstReply: { text: "", tools: [] }, finalAnswer: { text: "", tools: [] }, spawnFinished: { text: "", tools: [] },
 });

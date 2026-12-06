@@ -157,7 +157,7 @@ test('prompt timer expiry triggers abort while the provider call runs, and clean
   assert.equal(state.aborts, 1, 'timer expiry triggers abort');
   assert.equal(state.entries, 1, 'the abort fired while the prompted phase was still running');
   events.resolvePrompt(); // The provider call unwinds after the abort, as real Pi does.
-  await assert.rejects(phase, /Pi worker is not active/);
+  await assert.rejects(phase, /Host Pi prompt timed out/);
   assert.equal(slot.held, false, 'the aborted phase releases its seat in cleanup');
   slot.close();
 });
@@ -175,7 +175,7 @@ test('the prompt timer arms only after admission, never while the phase waits fo
   await events.drained; // The timer was armed post-admission, so it expires ~250 ms after entry.
   assert.equal(state.aborts, 1, 'the post-admission timer expires and aborts');
   events.resolvePrompt(); // The provider call unwinds after the abort, as real Pi does.
-  await assert.rejects(phase, /Pi worker is not active/);
+  await assert.rejects(phase, /Host Pi prompt timed out/);
   assert.equal(slot.held, false);
   slot.close(); observer.close();
 });

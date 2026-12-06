@@ -109,6 +109,13 @@ replay old tool calls; an in-flight call can nonetheless have changed external
 state before its output was saved. Inspect side effects before retrying. Keep the
 same state and Pi session directories across restarts.
 
+For an unexpected Pi abort during a job, FLOOR stops the affected worker,
+verifies the saved session, and settles any pending workflow action only if its
+receipt and Pi result match. When no action is pending, FLOOR may reopen that
+branch once per run and send `Please continue`, without replaying tool calls.
+Cancellation, prompt timeout, and an expired goal time bound do not trigger a
+retry. The NOC Goal Desk shows active or unfinished abort recovery.
+
 Managed RPC workers and their tools have `REFAINERY_FLOOR=1`. An authorized
 self-restart should use `systemctl --user --no-block restart refainery-native.service`;
 that worker will exit and a new one will continue. Do not use `stop` or `kill`

@@ -13,7 +13,7 @@ export async function readPersistedMessage(path: string, sessionId: string, cwd:
  * The coordinator advances only after the file and directory are synced. */
 // @relation(RF-SW-FLOOR-033, scope=range_start, role=Implementation)
 export async function readPersistedTurn(path: string, sessionId: string, cwd: string, durable: boolean, assistantEntryId?: string,
-  recovery?: ManagedSession) {
+  recovery?: ManagedSession, recoverFinish = false) {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const before = await file.stat({ bigint: true });
@@ -56,7 +56,13 @@ export async function readPersistedTurn(path: string, sessionId: string, cwd: st
       if (entry?.type !== "message") continue;
       const message: PersistedMessage = entry.message;
       last ??= message;
-      if (!assistantEntryId) break;
+      if (!assistantEntryId) {
+        // An unexpected abort can follow a persisted update_goal tool result.
+        // Only accept the immediately preceding message; settle still checks the exact receipt.
+        if (recoverFinish && message === last && message.role === "assistant" && message.stopReason === "aborted") continue;
+        if (recoverFinish && message.role === "toolResult") results.push(message);
+        break;
+      }
       if (message.role === "assistant" && entry.id === assistantEntryId && message.stopReason === "toolUse") {
         found = true; break;
       }
@@ -74,7 +80,7 @@ export async function readPersistedTurn(path: string, sessionId: string, cwd: st
         throw new Error("Pi session changed while confirming tool result");
       }
     }
-    return { last, results: assistantEntryId ? results.reverse() : last ? [last] : [] };
+    return { last, results: assistantEntryId || recoverFinish ? results.reverse() : last ? [last] : [] };
   } finally { await file.close(); }
 }
 // @relation(RF-SW-FLOOR-033, scope=range_end)

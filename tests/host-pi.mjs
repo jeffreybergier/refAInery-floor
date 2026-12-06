@@ -841,6 +841,74 @@ test('host cancellation frees capacity and restart does not replay interrupted w
   assert.equal(f.calls.length, 2);
 });
 
+async function abortAfterSavedTool(f, { repeat = false } = {}) {
+  await writeFile(join(f.profile, 'extensions', 'unexpected-abort.ts'), `export default function(pi) {
+    pi.on('before_provider_request', (event, ctx) => {
+      const messages = event.payload.messages;
+      if (messages.some(m => m.role === 'tool' && JSON.stringify(m.content).includes('saved-tool-output')) &&
+          (${repeat} || !messages.some(m => m.role === 'user' && JSON.stringify(m.content).includes('Please continue')))) ctx.abort();
+    });
+  }`);
+}
+
+const saveTool = { name: 'bash', args: { command: "echo once >> recovery-side-effects; echo saved-tool-output" } };
+
+test('a child resumes its verified session after an unexpected Pi abort and reports once', { timeout: 30_000 }, async t => {
+  const f = await fixture(t, (call, n) => {
+    const messages = call.body.messages;
+    if (n === 1) return delegate('Abort fixture');
+    if (n === 2) return saveTool;
+    if (n === 3) {
+      assert.equal(messages.filter(({ role, content }) => role === 'user' &&
+        (typeof content === 'string' ? content : content.map(part => part.text).join('')) === 'Please continue').length, 1);
+      assert.equal(messages.filter(m => m.role === 'tool' && JSON.stringify(m.content).includes('saved-tool-output')).length, 1);
+      return complete('Recovered child report');
+    }
+    assert.equal(n, 4);
+    assert.equal(JSON.stringify(messages).split('Recovered child report').length - 1, 1);
+    return complete('Parent received the report');
+  });
+  await writeFile(join(f.config, 'agents', 'child.yaml'), stringify({ schemaVersion: 3, id: 'child', name: 'child',
+    extends: 'builtin:agent', availableTools: ['update_goal', 'bash'], allowedAgents: [] }));
+  await abortAfterSavedTool(f);
+  await f.start();
+  const { requestId } = await f.submit('Complete with a recovered child.');
+  const final = await f.settled(requestId);
+  assert.deepEqual(f.fixtureErrors, []);
+  assert.equal(final.status, 'completed', `Provider calls: ${f.calls.length}`);
+  assert.equal(await readFile(join(f.workspace, 'recovery-side-effects'), 'utf8'), 'once\n');
+  const { sessions } = await fetch(`${f.url}/api/pi-sessions`).then(r => r.json());
+  assert.equal(sessions.filter(s => s.managed?.requestId === requestId).length, 2);
+  assert.equal(f.calls.length, 4);
+  assert.deepEqual(f.fixtureErrors, []);
+});
+
+test('a second unexpected abort interrupts the root rather than retrying forever', { timeout: 30_000 }, async t => {
+  const f = await fixture(t, () => saveTool);
+  await abortAfterSavedTool(f, { repeat: true });
+  await f.start();
+  const { requestId } = await f.submit('Abort the root twice.');
+  assert.equal((await f.settled(requestId)).status, 'interrupted');
+  const { sessions } = await fetch(`${f.url}/api/pi-sessions`).then(r => r.json());
+  const { entries } = await fetch(`${f.url}/api/pi-sessions/${sessions[0].key}?tier=2`).then(r => r.json());
+  assert.equal(JSON.stringify(entries).split('Please continue').length - 1, 1);
+  assert.equal(await readFile(join(f.workspace, 'recovery-side-effects'), 'utf8'), 'once\n');
+  assert.equal(f.calls.length, 1);
+});
+
+test('a configured prompt timeout does not trigger Pi abort recovery', { timeout: 30_000 }, async t => {
+  let release;
+  const blocked = new Promise(resolve => { release = resolve; });
+  t.after(release);
+  const f = await fixture(t, async () => { await blocked; return complete('Too late'); });
+  await writeFile(join(f.config, 'runtime.json'), JSON.stringify({ schemaVersion: 1, promptTimeoutMs: 1000 }));
+  await f.start();
+  const { requestId } = await f.submit('Wait until the prompt times out.');
+  assert.equal((await f.settled(requestId)).status, 'interrupted');
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].closed, true);
+});
+
 // @relation(RF-SWT-FLOOR-004, scope=line, role=Test)
 test('native restart continues the same session without replaying a tool, and admits queued work', { timeout: 30_000 }, async t => {
   let release;

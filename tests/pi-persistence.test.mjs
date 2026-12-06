@@ -49,3 +49,18 @@ test('a verified handoff includes all results in its round, not results from ear
   await writeFile(session, saved + jsonl(entry('new-round', assistant)));
   await assert.rejects(readPersistedTurn(session, header.id, root, true, 'handoff'), /persisted Pi handoff turn/);
 });
+
+test('finish recovery only considers a tool result immediately before a trailing abort', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'refainery-native-finish-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const session = join(root, 'session.jsonl');
+  const header = { type: 'session', id: 'finish-fixture', cwd: root };
+  const entry = message => ({ type: 'message', message });
+  const result = { role: 'toolResult', toolCallId: 'done', toolName: 'update_goal' };
+  const aborted = { role: 'assistant', stopReason: 'aborted' };
+  const recoverFinish = () => readPersistedTurn(session, header.id, root, true, undefined, undefined, true);
+  await writeFile(session, jsonl(header, entry(result), entry(aborted)));
+  assert.deepEqual(await recoverFinish(), { last: aborted, results: [result] });
+  await writeFile(session, jsonl(header, entry(result), entry({ role: 'user', content: 'Another turn' }), entry(aborted)));
+  assert.deepEqual(await recoverFinish(), { last: aborted, results: [] });
+});

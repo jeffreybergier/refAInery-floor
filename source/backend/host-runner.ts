@@ -146,6 +146,10 @@ export class HostAdapter {
   }
 }
 
+export class UnexpectedPiAbort extends Error {
+  constructor() { super("Pi aborted unexpectedly"); }
+}
+
 export class HostConversation {
   private last?: PersistedMessage;
   private handoff?: { assistantEntryId: string; controlledAbort: boolean };
@@ -240,13 +244,17 @@ export class HostConversation {
     // @relation(RF-SW-FLOOR-011, scope=line, role=Implementation)
     await this.slot.acquire(this.controller.signal);
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
     this.active = true;
     try {
       // @relation(RF-SW-FLOOR-178, scope=line, role=Implementation)
       // Seat acquired: the per-goal time-bound clock starts (or resumes) here.
       this.flow.budgetPhaseBegin?.();
       // @relation(RF-SW-FLOOR-012, scope=line, role=Implementation)
-      if (timeout > 0) timer = setTimeout(() => { void this.abort().catch(() => {}); }, timeout);
+      if (timeout > 0) timer = setTimeout(() => {
+        timedOut = true;
+        void this.abort().catch(() => {});
+      }, timeout);
       const send = async (phase: LifecycleInput) => {
         this.assertActive();
         this.phase = phase;
@@ -258,11 +266,13 @@ export class HostConversation {
         // @relation(RF-SW-FLOOR-075, scope=range_start, role=Implementation)
         const result = await this.rpc.prompt(message);
         this.assertActive();
-        if ((result.aborted && !this.isControlledYield()) || this.phase) throw new Error("Host Pi did not settle successfully");
+        if (this.phase) throw new Error("Host Pi did not enter the workflow phase");
+        if (result.aborted && !this.isControlledYield()) throw new UnexpectedPiAbort();
         await this.readLastMessage();
         this.assertActive();
-        if (!this.isControlledYield() && this.last?.role === "assistant" && ["error", "aborted", "length"].includes(this.last.stopReason ?? "")) {
-          throw new Error("Host Pi did not settle successfully");
+        if (!this.isControlledYield() && this.last?.role === "assistant") {
+          if (this.last.stopReason === "aborted") throw new UnexpectedPiAbort();
+          if (["error", "length"].includes(this.last.stopReason ?? "")) throw new Error("Host Pi did not settle successfully");
         }
       };
       await send(input);
@@ -271,6 +281,9 @@ export class HostConversation {
         await send({ event: "finalAnswer", message: reminder });
       }
       // @relation(RF-SW-FLOOR-075, scope=range_end)
+    } catch (error) {
+      if (timedOut) throw new Error("Host Pi prompt timed out", { cause: error });
+      throw error;
     } finally {
       // @relation(RF-SW-FLOOR-012, scope=line, role=Implementation)
       clearTimeout(timer); this.active = false; this.phase = undefined;
@@ -292,8 +305,10 @@ export class HostConversation {
       finally { await this.server.drain(); }
     })();
   }
-  async close() {
-    this.controller.abort(); this.slot.close();
+  async close(reuseSlot = false) {
+    this.controller.abort();
+    if (reuseSlot) { this.slot.cancelWait(); this.slot.release(); }
+    else this.slot.close();
     try { await this.rpc.close(); }
     finally { await this.server.close(); await rm(this.tmp, { recursive: true, force: true }); }
   }

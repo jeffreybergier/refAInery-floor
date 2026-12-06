@@ -26,6 +26,7 @@ interface AgentInstance {
   waitingFor?: string[];
   sessionFile?: string;
   inferenceStarted?: true;
+  abortRecovery?: "recovering" | "recovered";
   handoff?: string;
   sessionId: string | null; result: { status: Outcome; report: string } | null;
 }
@@ -233,6 +234,13 @@ export class AgentWorkflow {
   }
   // @relation(RF-SW-FLOOR-178, scope=range_end)
 
+  recordAbortRecovery(id: string) {
+    const agent = this.instance(id);
+    if (agent.abortRecovery) throw new Error("Pi abort recovery already attempted");
+    agent.abortRecovery = "recovering";
+    this.save();
+  }
+
   recordHandoff(id: string, assistantEntryId: string) {
     const agent = this.instance(id);
     if (this.state.pending[id]?.kind !== "assign" || agent.handoff) throw new Error("Unexpected Pi handoff checkpoint");
@@ -257,6 +265,7 @@ export class AgentWorkflow {
       }
     }
     // @relation(RF-SW-FLOOR-034, scope=range_end)
+    if (agent.abortRecovery === "recovering") agent.abortRecovery = "recovered";
     delete this.state.pending[id];
     delete agent.handoff;
     delete agent.waitingFor;

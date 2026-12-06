@@ -303,7 +303,11 @@ export class RequestDispatcher implements WebDispatch {
     const at = Date.now();
     const budget = run.budget;
     const remaining = budget && run.status === "running" ? Math.max(0, budget.limitMs - budgetElapsedMs(budget, at)) : null;
+    const recovering = run.agents.filter(agent => agent.abortRecovery === "recovering");
     return { canSteer: running && operations.length < steeringLimit, canWrapUp: running,
+      ...(recovering.length && !row.cancelRequested && (row.status === "running" || row.status === "interrupted") ? {
+        piAbortRecovery: { reason: "unexpected-pi-abort", attempt: 1, limit: 1, agents: recovering.map(agent => agent.id) },
+      } : {}),
       // @relation(RF-SW-FLOOR-177, scope=range_start, role=Implementation)
       timeBound: row.request.timeBound,
       timeBoundRemainingMs: remaining,

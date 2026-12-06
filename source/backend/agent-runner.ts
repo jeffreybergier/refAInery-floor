@@ -2,7 +2,7 @@ import { setMaxListeners } from "node:events";
 import { AgentWorkflow, coordinatorShutdown, type WorkflowCheckpoint } from "./agent-workflow.ts";
 import { readPersistedTurn } from "./pi-persistence.ts";
 import { resolveWorkingDirectoryInstructions } from "./agent-prompts.ts";
-import { HostAdapter, type HostConversation, type ScheduledExecution } from "./host-runner.ts";
+import { HostAdapter, UnexpectedPiAbort, type HostConversation, type ScheduledExecution } from "./host-runner.ts";
 import type { LifecycleInput } from "./lifecycle-tools.ts";
 import type { AgentConfiguration } from "./agent-config.ts";
 import type { FrozenModel } from "./models.ts";
@@ -69,20 +69,24 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
         if (!definition) throw new Error("Missing saved agent definition");
         let resumeFile: string | undefined;
         let children = instance.status === "waiting" ? instance.waitingFor! : [];
+        const verifySession = async () => {
+          if (!instance.sessionId || !instance.sessionFile) throw new Error("Missing saved Pi session");
+          const pending = workflow.state.pending[id];
+          if (pending?.kind === "assign" && !instance.handoff) throw new Error("Unverified Pi handoff");
+          const persisted = await readPersistedTurn(instance.sessionFile, instance.sessionId, cwd, true,
+            instance.handoff, { v: 1, sessionId: instance.sessionId, runId: workflow.state.runId,
+              requestId: request.id, agentId: id }, pending?.kind === "finish");
+          options.checkBudget?.();
+          branchSignal.throwIfAborted();
+          resumeFile = instance.sessionFile;
+          return persisted.results;
+        };
         const pending = workflow.state.pending[id];
         if (instance.sessionId) {
-          if (!instance.sessionFile) throw new Error("Missing saved Pi session path");
           try {
-            const persisted = await readPersistedTurn(instance.sessionFile, instance.sessionId, cwd, true,
-              instance.handoff, { v: 1, sessionId: instance.sessionId, runId: workflow.state.runId,
-                requestId: request.id, agentId: id });
-            branchSignal.throwIfAborted();
-            resumeFile = instance.sessionFile;
+            const results = await verifySession();
             if (pending) {
-              if (pending.kind === "assign" && !instance.handoff) throw new Error("Unverified Pi handoff");
-              options.checkBudget?.();
-              branchSignal.throwIfAborted();
-              children = workflow.settle(id, persisted.results);
+              children = workflow.settle(id, results);
               if (!children.length) return;
             }
           } catch (error) {
@@ -113,27 +117,56 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
           prompt = { event: "firstPrompt", message: { text: instance.assignment, tools: [] } };
         }
         // @relation(RF-SW-FLOOR-013, scope=range_start, role=Implementation)
-        if (id === "agent-001") await options.execution.initialSlot.acquire(branchSignal);
-        conversation = await host.create(definition, `${id}-001`, {
-          instanceId: id, lifecycle: definition.prompts, resumeFile,
-          action: (sessionId, callId, name, args) => workflow.action(id, sessionId, callId, name, args),
-          injectedAction: (sessionId, callId, name, args) => workflow.action(id, sessionId, callId, name, args, true),
-          yielded: () => !!workflow.state.pending[id],
-        }, branchSignal);
-        conversations.add(conversation);
+        const openConversation = async () => {
+          if (id === "agent-001") await options.execution.initialSlot.acquire(branchSignal);
+          const worker = await host.create(definition, `${id}-001`, {
+            instanceId: id, lifecycle: definition.prompts, resumeFile,
+            action: (sessionId, callId, name, args) => workflow.action(id, sessionId, callId, name, args),
+            injectedAction: (sessionId, callId, name, args) => workflow.action(id, sessionId, callId, name, args, true),
+            yielded: () => !!workflow.state.pending[id],
+          }, branchSignal);
+          conversation = worker;
+          conversations.add(worker);
+          branchSignal.throwIfAborted();
+          if (!instance.sessionId) workflow.startSession(id, worker.sessionId, worker.sessionFile);
+          else if (!resumeFile) workflow.rebindUnstartedSession(id, worker.sessionFile);
+          return worker;
+        };
         // Only never-started branches are individually aborted; a queue or startup
         // race cannot let one begin inference after its skip was committed.
-        if (branch.signal.aborted) return;
-        const skip = () => { void conversation?.abort().catch(() => {}); };
-        branch.signal.addEventListener("abort", skip, { once: true });
-        branchSignal.throwIfAborted();
-        if (!instance.sessionId) workflow.startSession(id, conversation.sessionId, conversation.sessionFile);
-        else if (!resumeFile) workflow.rebindUnstartedSession(id, conversation.sessionFile);
+        branch.signal.addEventListener("abort", () => { void conversation?.abort().catch(() => {}); }, { once: true });
         for (;;) {
-          await conversation.prompt(prompt, config.runtime.promptTimeoutMs);
+          const worker = conversation ?? await openConversation();
+          let messages = worker.settlementMessages;
+          try {
+            if (prompt.event === "continue") {
+              options.checkBudget?.();
+              branchSignal.throwIfAborted();
+              if (workflow.state.budget?.expiredAt !== undefined) throw new Error("Goal time bound expired during Pi abort recovery");
+            }
+            await worker.prompt(prompt, config.runtime.promptTimeoutMs);
+            messages = worker.settlementMessages;
+          } catch (error) {
+            options.checkBudget?.();
+            branchSignal.throwIfAborted();
+            if (!(error instanceof UnexpectedPiAbort) || workflow.requiresRecovery) throw error;
+            const hasPending = !!workflow.state.pending[id];
+            if (!hasPending && (instance.abortRecovery || workflow.state.budget?.expiredAt !== undefined)) throw error;
+            if (!instance.abortRecovery) workflow.recordAbortRecovery(id);
+            // Stop the old writer before verifying its history. The dispatcher
+            // still owns the root slot, so only release its seat for a replacement.
+            await worker.close(id === "agent-001");
+            conversations.delete(worker);
+            conversation = undefined;
+            messages = await verifySession();
+            if (!hasPending) {
+              prompt = { event: "continue", message: { text: "Please continue", tools: [] } };
+              continue;
+            }
+          }
           options.checkBudget?.();
           branchSignal.throwIfAborted();
-          const children = workflow.settle(id, conversation.settlementMessages);
+          const children = workflow.settle(id, messages);
           if (!children.length) return;
           // Every branch acquires its own seat; the waiting parent already released its lease.
           await runChildren(children);
