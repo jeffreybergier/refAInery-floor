@@ -4,7 +4,7 @@ import type { CommandKey, CommandReceipts, CoordinatorState, RequestRecord } fro
 
 export type SteeringKind = "steer" | "wrap-up";
 export const steeringLimit = 16;
-const wrapUpMessage = "Wrap up now. Do not expand your assignment or start new delegation. Summarize what you accomplished and what remains. Call update_goal on its own with an honest status and report; do not claim completion for unfinished work.";
+const wrapUpMessage = "Wrap up now. Do not expand your assignment or start new delegation. Summarize what you accomplished and what remains. Call update_goal now with an honest status and report; do not claim completion for unfinished work.";
 const skipReport = "Skipped by Wrap up before the assignment started.";
 type Delivery = "pending" | "delivered" | "not-delivered";
 interface Steering {
