@@ -200,9 +200,137 @@ async function nocWeb(t, hub) {
   const url = `http://127.0.0.1:${web.port}`;
   const headers = { Authorization: `Bearer ${pat}` };
   return { url, close, get: path => fetch(url + path, { headers }),
-    post: (path, data, origin = url) => fetch(url + path, { method: 'POST',
-      headers: { ...headers, origin, 'content-type': 'application/json', 'x-refainery-request': 'submit' }, body: JSON.stringify(data) }) };
+    post: (path, data, origin = url, action = 'submit') => fetch(url + path, { method: 'POST',
+      headers: { ...headers, origin, 'content-type': 'application/json', 'x-refainery-request': action }, body: JSON.stringify(data) }) };
 }
+
+async function steeringDesk(t, f) {
+  const { listenForFloor } = await import(nocHubPath);
+  const key = 'b'.repeat(64), keyFile = join(f.root, 'module.key');
+  await writeFile(keyFile, `${key}\n`, { mode: 0o600 });
+  const hub = await listenForFloor({ port: 0, key });
+  t.after(() => hub.close());
+  const web = await nocWeb(t, hub);
+  const start = () => f.start({ REFAINERY_NOC_MODULE_PORT: String(hub.port), REFAINERY_FLOOR_MODULE_KEY_FILE: keyFile }, hub);
+  await start();
+  const submitted = await web.post('/api/requests', { goal: 'Managed steering fixture', operationId: 'submit' });
+  assert.equal(submitted.status, 202);
+  const { requestId } = await submitted.json();
+  const action = (kind, operationId, message) => web.post(`/api/requests/${requestId}/${kind}`, { operationId, message }, web.url, kind);
+  const state = async () => {
+    const response = await web.get(`/api/request-state/${requestId}`);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  return { start, action, state };
+}
+
+const delegate = (title) => ({ name: 'spawn_agent', args: { kind: 'child', title, goal: `Assignment: ${title}` } });
+const contextText = ({ body }) => JSON.stringify(body.messages);
+
+test('GOAL Desk steering reaches a running child, a queued sibling and their waiting root', { skip: nocSkip, timeout: 30_000 }, async t => {
+  const marker = 'STEERING-MARKER-70';
+  const f = await fixture(t, async (call, n) => {
+    const context = contextText(call);
+    if (n === 1) return [delegate('First branch'), delegate('Queued branch')];
+    if (n === 2) return { name: 'bash', args: { command: 'touch child-tool-started; while [ ! -f release-child ]; do sleep .03; done; touch child-tool-done' } };
+    if (n === 6) { assert.doesNotMatch(context, new RegExp(marker)); return complete('New branch report'); }
+    assert.match(context, new RegExp(marker));
+    if (n === 3) { await access(join(f.workspace, 'child-tool-done')); return complete('First branch report'); }
+    if (n === 4) { assert.match(context, /Assignment: Queued branch/); return complete('Queued branch report'); }
+    if (n === 5) { assert.match(context, /First branch report.*Queued branch report/); return [delegate('New branch')]; }
+    return complete('Root report');
+  });
+  const config = join(f.config, 'agents', 'child.yaml');
+  await writeFile(config, (await readFile(config, 'utf8')).replace('  - update_goal', '  - update_goal\n  - bash'));
+  const desk = await steeringDesk(t, f);
+  await until(() => access(join(f.workspace, 'child-tool-started')).then(() => true, () => false));
+  assert.equal((await desk.state()).canSteer, true);
+  const response = await desk.action('steer', 'change', marker);
+  assert.equal(response.status, 202);
+  const accepted = await response.json();
+  assert.deepEqual(await (await desk.action('steer', 'change', marker)).json(), accepted);
+  assert.equal((await desk.action('steer', 'change', 'different content')).status, 409);
+  assert.deepEqual((await desk.state()).steering[0].targets.map(agent => agent.state), ['pending', 'pending', 'pending']);
+  await writeFile(join(f.workspace, 'release-child'), '');
+  const finished = await until(async () => { const state = await desk.state(); return state.status === 'completed' && state; });
+  assert.deepEqual(finished.steering[0].targets.map(agent => agent.state), ['delivered', 'delivered', 'delivered']);
+  assert.equal(f.calls.length, 7);
+  assert.deepEqual(f.fixtureErrors, []);
+  assert.equal((await desk.action('steer', 'after', marker)).status, 409);
+});
+
+test('GOAL Desk Wrap up skips queued children and survives coordinator restart', { skip: nocSkip, timeout: 30_000 }, async t => {
+  const held = Promise.withResolvers();
+  const f = await fixture(t, async (call, n) => {
+    const context = contextText(call);
+    if (n === 1) return [delegate('Started branch'), delegate('Never started branch')];
+    if (n === 2) { assert.match(context, /Assignment: Started branch/); return held.promise; }
+    assert.match(context, /GOAL Desk wrap-up instruction/);
+    if (n === 3) { assert.match(context, /Assignment: Started branch/); return complete('Partial branch report'); }
+    assert.match(context, /Partial branch report.*Skipped by Wrap up before the assignment started/);
+    if (n === 4) return delegate('Forbidden new branch');
+    assert.equal(n, 5);
+    return { name: 'update_goal', args: { status: 'blocked', report: 'Remaining work was not performed.' } };
+  });
+  const desk = await steeringDesk(t, f);
+  await until(() => f.calls.length === 2);
+  const response = await desk.action('wrap-up', 'wrap');
+  assert.equal(response.status, 202);
+  const accepted = await response.json();
+  const wrapping = await desk.state();
+  assert.equal(wrapping.status, 'running');
+  assert.equal(wrapping.canWrapUp, false);
+  assert.deepEqual(wrapping.steering[0].targets.map(agent => [agent.state, agent.skipped]), [
+    ['pending', false], ['pending', false], ['not-delivered', true],
+  ]);
+  await f.stop();
+  held.resolve(complete('Not used'));
+  await desk.start();
+  const finished = await until(async () => { const state = await desk.state(); return state.status === 'blocked' && state; });
+  assert.deepEqual(await (await desk.action('wrap-up', 'wrap')).json(), accepted);
+  assert.deepEqual(finished.steering[0].targets.map(agent => [agent.state, agent.skipped]), [
+    ['delivered', false], ['delivered', false], ['not-delivered', true],
+  ]);
+  assert.deepEqual(f.fixtureErrors, []);
+});
+
+test('GOAL Desk Wrap up skips staged assignments and carries instructions across a mixed-tool handoff', { skip: nocSkip, timeout: 30_000 }, async t => {
+  const f = await fixture(t, async (call, n) => {
+    if (n === 1) return [delegate('Staged assignment'), { name: 'bash', args: {
+      command: 'touch mixed-round; while [ ! -f release-round ]; do sleep .03; done',
+    } }];
+    assert.equal(n, 2);
+    assert.match(contextText(call), /Skipped by Wrap up before the assignment started.*GOAL Desk wrap-up instruction/);
+    return complete('Root report');
+  });
+  const desk = await steeringDesk(t, f);
+  const db = new DatabaseSync(f.database, { readOnly: true });
+  t.after(() => db.close());
+  await until(() => db.prepare("SELECT 1 FROM runs WHERE json_extract(checkpoint, '$.agents[1].status') = 'staged'").get());
+  await until(() => access(join(f.workspace, 'mixed-round')).then(() => true, () => false));
+  assert.equal((await desk.action('steer', 'old', 'Finish with the findings you already have.')).status, 202);
+  assert.equal((await desk.action('wrap-up', 'wrap')).status, 202);
+  await writeFile(join(f.workspace, 'release-round'), '');
+  const finished = await until(async () => { const state = await desk.state(); return state.status === 'completed' && state; });
+  for (const operation of finished.steering) {
+    assert.deepEqual(operation.targets.map(agent => agent.state), ['delivered', 'not-delivered']);
+  }
+  assert.deepEqual(f.fixtureErrors, []);
+});
+
+test('GOAL Desk reports non-delivery if the current model turn submits before steering can reach it', { skip: nocSkip, timeout: 30_000 }, async t => {
+  const held = Promise.withResolvers();
+  const f = await fixture(t, () => held.promise);
+  const desk = await steeringDesk(t, f);
+  await until(() => f.calls.length === 1);
+  assert.equal((await desk.action('steer', 'too-late', 'Use the new instruction.')).status, 202);
+  assert.equal((await desk.state()).steering[0].targets[0].state, 'pending');
+  held.resolve(complete('Original result'));
+  const finished = await until(async () => { const state = await desk.state(); return state.status === 'completed' && state; });
+  assert.equal(finished.steering[0].targets[0].state, 'not-delivered');
+  assert.equal(f.calls.length, 1);
+});
 
 test('FLOOR completes a running goal while NOC is stopped and reconciles its terminal state', { skip: nocSkip, timeout: 30_000 }, async t => {
   const { listenForFloor } = await import(nocHubPath);
@@ -240,7 +368,8 @@ test('FLOOR completes a running goal while NOC is stopped and reconciles its ter
     const body = await response.json();
     return response.ok && body;
   });
-  assert.deepEqual(current, { id, status: 'completed', runId: running.runId, cancelRequested: false });
+  assert.deepEqual(current, { id, status: 'completed', runId: running.runId, cancelRequested: false,
+    canSteer: false, canWrapUp: false, steering: [] });
   assert.equal(f.calls.length, 1);
   assert.deepEqual(f.fixtureErrors, []);
 });
@@ -294,7 +423,8 @@ test('PAT-free local NOC cancellation remains durable across a FLOOR restart', {
   await until(async () => (await state(id)).status === 'cancelled');
   await f.stop();
   await f.start(settings, hub);
-  assert.deepEqual(await state(id), { id, runId: running.runId, status: 'cancelled', cancelRequested: true });
+  assert.deepEqual(await state(id), { id, runId: running.runId, status: 'cancelled', cancelRequested: true,
+    canSteer: false, canWrapUp: false, steering: [] });
   const next = await submit('Confirm the restarted coordinator can run new work.', 'after-restart');
   await until(async () => (await state(next)).status === 'completed');
   assert.equal(f.calls.length, 2);

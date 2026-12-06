@@ -14,6 +14,7 @@ const restartAdvice = "An unfinished tool may already have had side effects; ins
 export interface RunOptions {
   db: CoordinatorState; request: RequestRecord; configuration: AgentConfiguration;
   pi: HostPi; models: FrozenModel[]; signal: AbortSignal; execution: ScheduledExecution; checkpoint?: WorkflowCheckpoint;
+  onControl?: (control: { workflow: AgentWorkflow; skipUnstarted: () => void }) => void;
 }
 
 /** A parent waits in the same Pi session without a provider seat. */
@@ -44,14 +45,20 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
     const workflow = flow = new AgentWorkflow(db, request, config, cwd, options.checkpoint);
     // @relation(RF-SW-FLOOR-041, scope=line, role=Implementation)
     const host = new HostAdapter(options.pi, workflow, cwd, options.execution, options.models);
+    const branches = new Map<string, AbortController>();
+    options.onControl?.({ workflow, skipUnstarted: () => {
+      for (const [id, branch] of branches) if (workflow.instance(id).status === "skipped") branch.abort();
+    } });
     const runBranch = async (id: string): Promise<void> => {
       let conversation: HostConversation | undefined;
-      const branchSignal = controller.signal;
+      const branch = new AbortController();
+      branches.set(id, branch);
+      const branchSignal = AbortSignal.any([controller.signal, branch.signal]);
       try {
         branchSignal.throwIfAborted();
         const instance = workflow.instance(id);
         const definition = config.agents.find(agent => agent.id === instance.agent)!;
-        if (instance.status === "completed") return;
+        if (instance.status === "completed" || instance.status === "skipped") return;
         if (!definition) throw new Error("Missing saved agent definition");
         let resumeFile: string | undefined;
         let children = instance.status === "waiting" ? instance.waitingFor! : [];
@@ -104,6 +111,11 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
           yielded: () => !!workflow.state.pending[id],
         }, branchSignal);
         conversations.add(conversation);
+        // Only never-started branches are individually aborted; a queue or startup
+        // race cannot let one begin inference after its skip was committed.
+        if (branch.signal.aborted) return;
+        const skip = () => { void conversation?.abort().catch(() => {}); };
+        branch.signal.addEventListener("abort", skip, { once: true });
         branchSignal.throwIfAborted();
         if (!instance.sessionId) workflow.startSession(id, conversation.sessionId, conversation.sessionFile);
         else if (!resumeFile) workflow.rebindUnstartedSession(id, conversation.sessionFile);
@@ -118,9 +130,11 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
         }
         // @relation(RF-SW-FLOOR-013, scope=range_end)
       } catch (error) {
+        if (workflow.instance(id).status === "skipped") return;
         stop(error);
         throw error;
       } finally {
+        branches.delete(id);
         if (conversation) {
           try { await conversation.close(); }
           catch (error) { stop(error); throw error; }

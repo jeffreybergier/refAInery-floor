@@ -1,6 +1,15 @@
 import { createHash } from "node:crypto";
 import { identity, localIdentity, requireText } from "./storage.ts";
-import type { CoordinatorState, RequestRecord } from "./coordinator-state.ts";
+import type { CommandKey, CommandReceipts, CoordinatorState, RequestRecord } from "./coordinator-state.ts";
+
+export type SteeringKind = "steer" | "wrap-up";
+export const steeringLimit = 16;
+const wrapUpMessage = "Wrap up now. Do not expand your assignment or start new delegation. Summarize what you accomplished and what remains. Call update_goal on its own with an honest status and report; do not claim completion for unfinished work.";
+const skipReport = "Skipped by Wrap up before the assignment started.";
+type Delivery = "pending" | "delivered" | "not-delivered";
+interface Steering {
+  operationId: string; kind: SteeringKind; message: string; targets: Record<string, Delivery>;
+}
 import type { AgentConfiguration } from "./agent-config.ts";
 
 export const coordinatorShutdown = Symbol("coordinator shutdown");
@@ -8,7 +17,7 @@ export const coordinatorShutdown = Symbol("coordinator shutdown");
 type Outcome = "complete" | "failed" | "blocked";
 interface AgentInstance {
   id: string; agent: string; parentId: string | null; title: string; assignment: string;
-  status: "staged" | "ready" | "running" | "waiting" | "completed" | "interrupted";
+  status: "staged" | "ready" | "running" | "waiting" | "completed" | "interrupted" | "skipped";
   waitingFor?: string[];
   sessionFile?: string;
   inferenceStarted?: true;
@@ -23,6 +32,7 @@ export interface WorkflowCheckpoint {
   status: "running" | "completed" | "failed" | "blocked" | "interrupted";
   agents: AgentInstance[]; pending: Record<string, Pending>;
   receipts: Record<string, Receipt>;
+  steering?: Steering[];
   recovery?: { version: 1; cwd: string; configuration: AgentConfiguration };
 }
 export interface PersistedMessage {
@@ -54,6 +64,46 @@ export class AgentWorkflow {
   get requiresRecovery() { return this.db.degraded; }
   get workerLock() { return this.db.workerLock; }
   private save() { this.db.checkpoint(this.state, false); }
+
+  get wrappingUp() { return this.state.steering?.some(item => item.kind === "wrap-up") ?? false; }
+
+  steer(kind: SteeringKind, message: string | undefined, key: CommandKey): CommandReceipts["steer"] | undefined {
+    const previous = this.state.steering ?? [];
+    if (this.state.status !== "running" || this.wrappingUp || (kind === "steer" && previous.length >= steeringLimit)) return;
+    const targets: Steering["targets"] = {};
+    for (const agent of this.state.agents) {
+      if (agent.status === "completed" || agent.status === "skipped" || agent.status === "interrupted") continue;
+      if (kind === "wrap-up" && agent.parentId && !agent.inferenceStarted) {
+        agent.status = "skipped";
+        this.endDelivery(agent.id);
+        targets[agent.id] = "not-delivered";
+      } else targets[agent.id] = "pending";
+    }
+    this.state.steering = [...previous, { operationId: key.id, kind, message: message ?? wrapUpMessage, targets }];
+    const receipt = { requestId: this.state.requestId, operationId: key.id, kind, steeringAccepted: true as const };
+    this.db.checkpoint(this.state, false, { key, receipt });
+    return receipt;
+  }
+
+  instructions(id: string) {
+    return (this.state.steering ?? []).filter(item => item.targets[id] === "pending" || item.targets[id] === "delivered")
+      .map(({ operationId, kind, message }) => ({ operationId, kind, message }));
+  }
+
+  confirmSteering(id: string, operations: string[]) {
+    let changed = false;
+    for (const item of this.state.steering ?? []) {
+      if (item.targets[id] === "pending" && operations.includes(item.operationId)) {
+        item.targets[id] = "delivered";
+        changed = true;
+      }
+    }
+    if (changed) this.save();
+  }
+
+  private endDelivery(id: string) {
+    for (const item of this.state.steering ?? []) if (item.targets[id] === "pending") item.targets[id] = "not-delivered";
+  }
   instance(id: string) {
     const agent = this.state.agents.find(agent => agent.id === id);
     if (!agent) throw new Error("Unknown agent instance");
@@ -78,6 +128,7 @@ export class AgentWorkflow {
 
   recordInference(id: string) {
     const agent = this.instance(id);
+    if (agent.status !== "running") throw new Error("Agent cannot start a phase");
     if (agent.inferenceStarted) return;
     agent.inferenceStarted = true;
     this.save();
@@ -114,13 +165,17 @@ export class AgentWorkflow {
       // @relation(RF-SW-FLOOR-013, scope=line, role=Implementation)
       agent.status = "waiting";
       agent.waitingFor = pending.children.map(({ childId }) => childId);
-      for (const childId of agent.waitingFor) this.instance(childId).status = "ready";
+      for (const childId of agent.waitingFor) {
+        const child = this.instance(childId);
+        if (child.status !== "skipped") child.status = "ready";
+      }
       this.save();
       return agent.waitingFor;
     }
     // @relation(RF-SW-FLOOR-018, scope=range_start, role=Implementation)
     agent.result = { status: pending.status, report: pending.report };
     agent.status = "completed";
+    this.endDelivery(id);
     if (!agent.parentId) this.state.status = pending.status === "complete" ? "completed" : pending.status;
     // @relation(RF-SW-FLOOR-018, scope=range_end)
     this.save();
@@ -141,12 +196,13 @@ export class AgentWorkflow {
 
   childResult(id: string) {
     const child = this.instance(id);
-    if (!child.result || child.status !== "completed") throw new Error("Child has not submitted a result");
-    return { agentInstanceId: child.id, agent: child.agent, title: child.title, objective: child.assignment, ...child.result };
+    const result = child.status === "skipped" ? { status: "skipped" as const, report: skipReport } : child.result;
+    if (!result || !["completed", "skipped"].includes(child.status)) throw new Error("Child has not submitted a result");
+    return { agentInstanceId: child.id, agent: child.agent, title: child.title, objective: child.assignment, ...result };
   }
   goal(id: string, offset: number, limit: number) {
     const agent = this.instance(id);
-    const children = this.state.agents.filter(child => child.parentId === id && child.result).reverse();
+    const children = this.state.agents.filter(child => child.parentId === id && (child.result || child.status === "skipped")).reverse();
     const page = children.slice(offset, offset + limit);
     return { instanceId: id, parentId: agent.parentId, objective: agent.assignment,
       status: agent.result?.status ?? "active", originalRequest: this.state.objective,
@@ -157,7 +213,10 @@ export class AgentWorkflow {
   interrupt() {
     if (this.state.status !== "running") return;
     this.state.status = "interrupted"; this.state.pending = {};
-    for (const agent of this.state.agents) if (agent.status !== "completed") agent.status = "interrupted";
+    for (const agent of this.state.agents) {
+      if (agent.status !== "completed" && agent.status !== "skipped") agent.status = "interrupted";
+      this.endDelivery(agent.id);
+    }
     this.save();
   }
 
@@ -200,6 +259,7 @@ export class AgentWorkflow {
     }
     let result: unknown;
     if (name === "spawn_agent") {
+      if (this.wrappingUp) throw new Error("Wrap up is active; new delegation is disabled.");
       // @relation(RF-SW-FLOOR-015, scope=range_start, role=Implementation)
       if (Object.keys(args).some(key => !["kind", "title", "goal"].includes(key)) ||
           typeof args.kind !== "string" || !definition.allowedAgents.includes(args.kind)) throw new Error("Selection outside frozen agent allowlist");

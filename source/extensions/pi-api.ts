@@ -30,6 +30,7 @@ interface Context {
 }
 interface Events {
   session_start: unknown; before_agent_start: unknown; before_provider_request: unknown;
+  context: { messages: PiMessage[] };
   tool_call: { toolName: string; input: Record<string, unknown> };
   session_before_compact: unknown; cache_warming_decision: unknown;
   turn_end: { message: PiMessage; messageEntryId: string;

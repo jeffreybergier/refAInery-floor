@@ -23,6 +23,7 @@ export type CommandKey = { id: string; fingerprint: string };
 export type CommandReceipts = {
   submit: { requestId: string; runId: null; status: "queued" };
   cancel: { requestId: string; cancellationAccepted: true };
+  steer: { requestId: string; steeringAccepted: true; operationId: string; kind: "steer" | "wrap-up" };
 };
 export const activeStatus = (status: QueueStatus) => status === "queued" || status === "starting" || status === "running";
 
@@ -348,7 +349,7 @@ export class CoordinatorState {
 
   /** Intent/receipt and agent status are committed together. First and terminal
    * checkpoints atomically update the queue state in the same transaction. */
-  checkpoint(run: { runId: string; requestId: string; status: "running" | "completed" | "blocked" | "failed" | "interrupted" }, first: boolean) {
+  checkpoint(run: WorkflowCheckpoint, first: boolean, steering?: { key: CommandKey; receipt: CommandReceipts["steer"] }) {
     const body = JSON.stringify(run);
     this.transaction(() => {
       if (first) {
@@ -368,6 +369,7 @@ export class CoordinatorState {
         }
         // @relation(RF-SW-FLOOR-008, scope=range_end)
       }
+      if (steering) this.saveCommand("steer", steering.key, steering.receipt);
     });
   }
 }

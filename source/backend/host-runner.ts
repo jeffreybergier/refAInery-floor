@@ -78,6 +78,15 @@ export class HostAdapter {
         // @relation(RF-SW-FLOOR-082, scope=range_start, role=Implementation)
         if (!ready || !worker) throw new Error("Pi worker is not initialized");
         if (request.type === "phase") return worker.startPhase();
+        if (request.type === "steering" || request.type === "steeringContext") {
+          worker.assertActive();
+          if (request.type === "steering") return this.workflow.instructions(binding.instanceId);
+          if (!Array.isArray(request.operations) || !request.operations.every(id => typeof id === "string")) {
+            throw new Error("Invalid steering acknowledgement");
+          }
+          this.workflow.confirmSteering(binding.instanceId, request.operations as string[]);
+          return;
+        }
         if (request.type === "handoff" && typeof request.assistantEntryId === "string" && request.assistantEntryId &&
             typeof request.controlledAbort === "boolean") {
           worker.stageHandoff(request.assistantEntryId, request.controlledAbort); return;

@@ -32,7 +32,7 @@ function shortTime(value) {
 function runProgress(run) {
   if (!run?.spawned) return '';
   return [`${run.done}/${run.spawned} subagents completed`,
-    ...['active', 'failed', 'blocked', 'interrupted'].filter(state => run[state]).map(state => `${run[state]} ${state}`)].join(' · ');
+    ...['active', 'failed', 'blocked', 'interrupted', 'skipped'].filter(state => run[state]).map(state => `${run[state]} ${state}`)].join(' · ');
 }
 
 function listControl(text, className, action) {

@@ -14,7 +14,7 @@ import { configRoot, stateRoot, controlDirectory } from "../environment.ts";
 import { discoverHostPi, type HostPi } from "./host-models.ts";
 import { listProfileSkills, skillFlags } from "./pi-skills.ts";
 import { SessionReadState } from "./session-read-state.ts";
-import { coordinatorShutdown, type WorkflowCheckpoint } from "./agent-workflow.ts";
+import { coordinatorShutdown, steeringLimit, type SteeringKind, type WorkflowCheckpoint } from "./agent-workflow.ts";
 // @relation(RF-SW-FLOOR-134, RF-SW-FLOOR-135, RF-SW-FLOOR-138, RF-SW-FLOOR-139, RF-SW-FLOOR-140, RF-SW-FLOOR-142, scope=range_end)
 
 // @relation(RF-SW-FLOOR-134, scope=range_start, role=Implementation)
@@ -51,7 +51,8 @@ export class SubmissionError extends Error {
 export class RequestDispatcher implements WebDispatch {
   private runtime?: { pi: HostPi; db: CoordinatorState; scheduler: ProviderScheduler; agents: AgentConfiguration;
     models: FrozenModel[] };
-  private active = new Map<string, { controller: AbortController; done: Promise<void> }>();
+  private active = new Map<string, { controller: AbortController; done: Promise<void>;
+    control?: Parameters<NonNullable<RunOptions["onControl"]>>[0] }>();
   private stopping = false;
   private failed = false;
   private reads?: SessionReadState;
@@ -75,6 +76,7 @@ export class RequestDispatcher implements WebDispatch {
     if (!checkpoint) return;
     // Execution-only state is not part of the reader projection.
     delete checkpoint.recovery;
+    delete checkpoint.steering;
     for (const agent of checkpoint.agents ?? []) delete agent.sessionFile;
     return checkpoint;
   }
@@ -188,15 +190,15 @@ export class RequestDispatcher implements WebDispatch {
     // @relation(RF-SW-FLOOR-036, scope=line, role=Implementation)
     if (!this.enabled() || this.active.has(item.request.id)) return;
     const controller = new AbortController();
-    const task = { controller, done: Promise.resolve() };
+    const task = { controller, done: Promise.resolve(), control: undefined as Parameters<NonNullable<RunOptions["onControl"]>>[0] | undefined };
     this.active.set(item.request.id, task);
-    task.done = this.execute(item, controller.signal).catch(() => this.halt()).finally(() => {
+    task.done = this.execute(item, controller.signal, control => { task.control = control; }).catch(() => this.halt()).finally(() => {
       this.active.delete(item.request.id);
     });
   }
   // @relation(RF-SW-FLOOR-140, scope=range_end)
   // @relation(RF-SW-FLOOR-140, scope=range_start, role=Implementation)
-  private async execute({ request, runId }: QueueItem, signal: AbortSignal) {
+  private async execute({ request, runId }: QueueItem, signal: AbortSignal, onControl: RunOptions["onControl"]) {
     const { pi, db, scheduler, agents, models } = this.runtime!;
     let slot: ReturnType<ProviderScheduler["session"]> | undefined;
     try {
@@ -216,7 +218,7 @@ export class RequestDispatcher implements WebDispatch {
       signal.throwIfAborted();
       // @relation(RF-SW-FLOOR-036, RF-SW-FLOOR-032, scope=line, role=Implementation)
       if (!this.enabled() || (!checkpoint && !db.claim(request.id))) return;
-      const options: RunOptions = { db, request, pi, models: runModels, signal, checkpoint,
+      const options: RunOptions = { db, request, pi, models: runModels, signal, checkpoint, onControl,
         configuration: agents, execution: { scheduler, priority: request.priority, initialSlot: slot } };
       await runAgentTree(options);
     // @relation(RF-SW-FLOOR-140, scope=range_end)
@@ -242,6 +244,34 @@ export class RequestDispatcher implements WebDispatch {
   // @relation(RF-SW-FLOOR-139, scope=range_end)
   // @relation(RF-SW-FLOOR-139, scope=line, role=Implementation)
   async cancel(requestId: string) { this.recordCancellation(requestId); }
+
+  steerCommand(requestId: string, kind: SteeringKind, message: string | undefined, id: string) {
+    const key = this.commandKey(id, [requestId, kind, message]);
+    const original = this.replay("steer", key);
+    if (original) return original;
+    if (!this.enabled()) throw new SubmissionError(503, "The coordinator is not ready to steer jobs.");
+    const row = this.requestStatus(requestId);
+    if (!row) throw new SubmissionError(404, "Unknown request.");
+    const control = this.active.get(requestId)?.control;
+    if (row.status !== "running" || row.cancelRequested || !control) throw new SubmissionError(409, "Request is not steerable.");
+    const receipt = control.workflow.steer(kind, message, key);
+    if (!receipt) throw new SubmissionError(409, "Steering is no longer available for this request.");
+    if (kind === "wrap-up") control.skipUnstarted();
+    return receipt;
+  }
+
+  steeringStatus(row: QueueItem) {
+    const run = row.runId ? this.runtime?.db.workflow(row.runId) : undefined;
+    if (!run) return { canSteer: false, canWrapUp: false, steering: [] };
+    const operations = run.steering ?? [];
+    const running = row.status === "running" && run.status === "running" && !row.cancelRequested &&
+      !!this.active.get(row.request.id)?.control && !operations.some(item => item.kind === "wrap-up");
+    return { canSteer: running && operations.length < steeringLimit, canWrapUp: running,
+      steering: operations.map(({ operationId, kind, targets }) => ({ operationId, kind,
+        targets: run.agents.filter(agent => targets[agent.id]).map(agent => ({ id: agent.id, title: agent.title,
+          state: targets[agent.id] === "pending" && run.status !== "running" ? "not-delivered" : targets[agent.id],
+          skipped: agent.status === "skipped" })) })) };
+  }
   // @relation(RF-SW-FLOOR-139, scope=range_start, role=Implementation)
   private recordCancellation(requestId: string, command?: CommandKey) {
     if (!this.enabled()) throw new SubmissionError(503, "The coordinator is not ready to cancel jobs.");

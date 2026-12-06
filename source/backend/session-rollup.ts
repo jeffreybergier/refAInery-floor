@@ -41,7 +41,8 @@ export function workflowTree(run: WorkflowCheckpoint, transcripts: Iterable<Mana
       saved.set(agent.id, saved.has(agent.id) ? null : transcript);
     }
   }
-  const statusOf = (agent: Agent) => agent.result?.status ?? (run.status === "interrupted" ? "interrupted" : agent.status);
+  const statusOf = (agent: Agent) => agent.result?.status ??
+    (run.status === "interrupted" && agent.status !== "skipped" ? "interrupted" : agent.status);
   const children = new Map<string, { agent: Agent; callId: string }[]>();
   for (const [key, receipt] of Object.entries(run.receipts)) {
     if (receipt.action !== "spawn_agent") continue;
@@ -91,7 +92,7 @@ export interface ManagedRunView {
   report?: string;
   /** Run summary carried by the orchestrator row: goal text and subagent tallies. */
   run?: { objective: string; agent: string; spawned: number; done: number; failed: number; blocked: number;
-    interrupted: number; active: number };
+    interrupted: number; skipped?: number; active: number };
 }
 
 /** Grouping hints for session lists: each managed session names its parent row inside the
@@ -130,7 +131,7 @@ export function managedRunViews(sessions: ManagedTranscript[], workflow?: Workfl
         parent = run?.agents.find(candidate => candidate.id === parent)?.parentId;
       }
       const view: ManagedRunView = { parentKey, isRoot, depth: isRoot ? 0 : Math.max(depth, 1),
-        ...(agent && { status: agent.result?.status ?? (run!.status === "interrupted" ? "interrupted" : agent.status),
+        ...(agent && { status: agent.result?.status ?? (run!.status === "interrupted" && agent.status !== "skipped" ? "interrupted" : agent.status),
           kind: agent.agent, ...(agent.title && !isRoot && { title: sessionExcerpt(agent.title, 160) }),
           ...(agent.result && { report: sessionExcerpt(agent.result.report, 320) }) }) };
       if (isRoot && run) {
@@ -138,10 +139,12 @@ export function managedRunViews(sessions: ManagedTranscript[], workflow?: Workfl
         const siblings = run.agents.filter(candidate => candidate.id !== rootAgent?.id);
         const count = (outcome: string) => siblings.filter(candidate => candidate.result?.status === outcome).length;
         const done = count("complete"), failed = count("failed"), blocked = count("blocked");
-        const interrupted = siblings.filter(child => !child.result &&
+        const skipped = siblings.filter(child => child.status === "skipped").length;
+        const interrupted = siblings.filter(child => !child.result && child.status !== "skipped" &&
           (child.status === "interrupted" || run.status === "interrupted")).length;
         view.run = { objective: sessionExcerpt(run.objective, 240), agent: rootAgent?.agent ?? "",
-          spawned: siblings.length, done, failed, blocked, interrupted, active: siblings.length - done - failed - blocked - interrupted };
+          spawned: siblings.length, done, failed, blocked, interrupted, ...(skipped ? { skipped } : {}),
+          active: siblings.length - done - failed - blocked - interrupted - skipped };
       }
       views.set(session.key, view);
     }

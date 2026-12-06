@@ -587,6 +587,7 @@ test('durable submit and cancel survive a lost reply, FLOOR crash and reconnect 
   assert.deepEqual(request(accepted.requestId), settled, 'replay did not change the stored cancellation');
   assert.equal((await read(`/api/requests/${accepted.requestId}`)).status, 404, 'active-only detail stays active-only');
   assert.deepEqual(await (await read(`/api/request-state/${accepted.requestId}`)).json(),
-    { id: accepted.requestId, status: 'cancelled', runId: null, cancelRequested: true });
+    { id: accepted.requestId, status: 'cancelled', runId: null, cancelRequested: true,
+      canSteer: false, canWrapUp: false, steering: [] });
 });
 // @relation(RF-SWT-FLOOR-079, scope=range_end)

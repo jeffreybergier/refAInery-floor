@@ -68,21 +68,31 @@ async function main() {
         if (!requestId(p?.requestId) || !operationId(p?.operationId)) throw new SubmissionError(400, 'Invalid cancellation.');
         return dispatcher.cancelCommand(p.requestId, p.operationId);
       },
+      'floor.steer': params => {
+        const p = params as { requestId?: unknown; operationId?: unknown; kind?: unknown; message?: unknown } | null;
+        if (!requestId(p?.requestId) || !operationId(p?.operationId) ||
+            (p.kind !== 'steer' && p.kind !== 'wrap-up') || (p.kind === 'steer'
+              ? typeof p.message !== 'string' || !p.message.trim() || p.message.length > 4096 : p.message !== undefined)) {
+          throw new SubmissionError(400, 'Invalid steering instruction.');
+        }
+        return dispatcher.steerCommand(p.requestId, p.kind, p.message as string | undefined, p.operationId);
+      },
       'floor.requestState': params => {
         const id = (params as { id?: unknown } | null)?.id;
         if (!requestId(id)) throw new SubmissionError(400, 'Invalid request ID.');
         if (!dispatcher.enabled()) throw new SubmissionError(503, 'FLOOR is unavailable.');
         const row = dispatcher.requestStatus(id);
         if (!row) throw new SubmissionError(404, 'Unknown request.');
-        return { id, status: row.status, runId: row.runId, cancelRequested: row.cancelRequested };
+        return { id, status: row.status, runId: row.runId, cancelRequested: row.cancelRequested, ...dispatcher.steeringStatus(row) };
       },
       'floor.requests': params => {
         if (!dispatcher.enabled()) throw new SubmissionError(503, 'FLOOR is unavailable.');
         const id = (params as { id?: string } | null)?.id;
         const rows = dispatcher.activeRequests().filter(row => id === undefined || row.request.id === id);
         if (id !== undefined && rows.length === 0) throw new SubmissionError(404, 'Unknown active request.');
-        return rows.map(({ request, status, runId }) => ({ id: request.id, root: request.rootAgent,
-          priority: request.priority, status, runId, title: request.prompt.trim().replace(/\s+/g, ' ').slice(0, 180) }));
+        return rows.map(row => ({ id: row.request.id, root: row.request.rootAgent,
+          priority: row.request.priority, status: row.status, runId: row.runId,
+          title: row.request.prompt.trim().replace(/\s+/g, ' ').slice(0, 180), ...dispatcher.steeringStatus(row) }));
       },
       // @relation(RF-SW-FLOOR-109, scope=range_end)
     // @relation(RF-SW-FLOOR-107, scope=range_start, role=Implementation)

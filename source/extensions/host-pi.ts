@@ -74,11 +74,31 @@ export default async function hostPi(pi: PiExtension) {
       return { message: notice ?? (rounds.due ? loopNotice() : undefined) };
     } catch { failed = true; ctx.abort(); }
   });
+  // Pull at the model boundary instead of relying on Pi's in-memory steer queue:
+  // a handoff can end a native phase before Pi consumes a queued message.
+  let steeringContext: string[] = [];
+  pi.on("context", async (event, ctx) => {
+    steeringContext = [];
+    if (!running || failed || terminal || ctx.signal?.aborted) return;
+    try {
+      const instructions = await workerRequest<{ operationId: string; kind: string; message: string }[]>(socket, { type: "steering" });
+      if (!instructions.length) return;
+      steeringContext = instructions.map(item => item.operationId);
+      const text = instructions.map(item =>
+        `${item.kind === "wrap-up" ? "GOAL Desk wrap-up instruction" : "GOAL Desk steering instruction"}:\n${item.message}`).join("\n\n");
+      return { messages: [...event.messages, { role: "user", content: [{ type: "text", text }], timestamp: Date.now() }] };
+    } catch { failed = true; ctx.abort(); }
+  });
   // @relation(RF-SW-FLOOR-017, scope=range_start, role=Implementation)
-  pi.on("before_provider_request", (_event, ctx) => {
+  pi.on("before_provider_request", async (_event, ctx) => {
     if (!running || failed || terminal) {
       // Abort the native request, rather than throw from an advisory payload hook.
       ctx.abort();
+      return;
+    }
+    if (steeringContext.length && !ctx.signal?.aborted) {
+      try { await workerRequest(socket, { type: "steeringContext", operations: steeringContext }); }
+      catch { failed = true; ctx.abort(); }
     }
   });
   // @relation(RF-SW-FLOOR-017, scope=range_end)
