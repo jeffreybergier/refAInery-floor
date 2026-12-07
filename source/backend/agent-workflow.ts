@@ -45,13 +45,11 @@ type Pending = { kind: "assign"; children: { childId: string; callId: string }[]
  * and never resets it. Expiry ends only this branch with a timed_out result. */
 export interface BranchBudget {
   limitMs: number;
-  /** Wall-clock deadline, persisted at admission. */
-  limitAt: string;
+  /** Wall-clock deadline, absent until the Pi session starts. */
+  limitAt?: string;
   warned?: true;
   expired?: true;
 }
-export const branchBudget = (limitMs: number, at: number): BranchBudget =>
-  ({ limitMs, limitAt: new Date(at).toISOString() });
 export interface WorkflowCheckpoint {
   runId: string; requestId: string; objective: string;
   status: "running" | "completed" | "failed" | "blocked" | "interrupted";
@@ -78,6 +76,13 @@ export class AgentWorkflow {
     this.db = db; this.configuration = configuration;
     if (checkpoint) {
       this.state = checkpoint;
+      // Older checkpoints stored a spawn timestamp as the deadline before admission.
+      // Drop it (and any premature warning/expiry), but keep terminal results intact.
+      for (const agent of this.state.agents) {
+        if (agent.budget && !agent.sessionId && (agent.status === "staged" || agent.status === "ready")) {
+          agent.budget = { limitMs: agent.budget.limitMs };
+        }
+      }
       this.recoverBudget();
       return;
     }
@@ -164,7 +169,7 @@ export class AgentWorkflow {
     agent.sessionId = sessionId;
     agent.sessionFile = sessionFile;
     agent.status = "running";
-    // The branch clock starts at admission, so queue waits never extend it.
+    // The branch clock starts at admission, so queue waits do not spend the budget.
     if (agent.budget) agent.budget.limitAt = new Date(at + agent.budget.limitMs).toISOString();
     this.save();
   }
@@ -265,24 +270,26 @@ export class AgentWorkflow {
 
   // Wall-clock branch budgets, independent of the root's prompted-phase clock.
   branchRemaining(id: string, at = Date.now()) {
-    const { budget } = this.instance(id);
-    return budget ? Math.max(0, Date.parse(budget.limitAt) - at) : null;
+    const limitAt = this.instance(id).budget?.limitAt;
+    return limitAt === undefined ? null : Math.max(0, Date.parse(limitAt) - at);
   }
   /** Mark warned and expired branches. Called by the dispatcher poll and at tool actions. */
   advanceBranchBudgets(at = Date.now()) {
     if (this.state.status !== "running") return;
     for (const agent of this.state.agents) {
       const { budget } = agent;
-      if (!budget || !["ready", "running", "waiting"].includes(agent.status)) continue;
-      if (Date.parse(budget.limitAt) <= at) budget.expired = true;
-      else if (!budget.warned && Date.parse(budget.limitAt) - at <= Math.min(5 * 60_000, budget.limitMs / 10)) budget.warned = true;
+      if (budget?.limitAt === undefined || !["running", "waiting"].includes(agent.status)) continue;
+      const remaining = Date.parse(budget.limitAt) - at;
+      if (remaining <= 0) budget.expired = true;
+      else if (!budget.warned && remaining <= Math.min(5 * 60_000, budget.limitMs / 10)) budget.warned = true;
     }
     this.save();
   }
   branchNotice(id: string, at = Date.now()): { sequence: string; text: string } | null {
     const { budget } = this.instance(id);
     if (!budget || this.state.status !== "running") return null;
-    const remaining = this.branchRemaining(id, at) ?? 0;
+    const remaining = this.branchRemaining(id, at);
+    if (remaining === null) return null;
     if (budget.expired || remaining === 0) return { sequence: "branch:exhausted",
       text: "Branch budget exhausted. Call update_goal now with an honest status and report of what finished; do not start new work." };
     if (!budget.warned) return null;
@@ -292,7 +299,7 @@ export class AgentWorkflow {
   /** Settle an expired branch as timed_out. Returns true when the branch ended. */
   settleExpiredBranch(id: string) {
     const agent = this.instance(id), budget = agent.budget;
-    if (!budget?.expired || this.state.status !== "running" || !["ready", "running", "waiting"].includes(agent.status)) return false;
+    if (!budget?.expired || this.state.status !== "running" || !["running", "waiting"].includes(agent.status)) return false;
     agent.result = { status: "timed_out", report: "Branch wall-clock budget expired before a report was saved. The assignment is unfinished; edits may remain in the working tree and were not verified, committed or rolled back." };
     agent.status = "completed";
     delete this.state.pending[id];
@@ -507,7 +514,7 @@ export class AgentWorkflow {
       const childId = localIdentity("agent", this.state.agents.length + 1);
       this.state.agents.push({ id: childId, agent: args.kind, parentId: id, title, assignment,
         status: "staged", sessionId: null, result: null,
-        ...(args.budgetMs === undefined ? {} : { budget: branchBudget(args.budgetMs, Date.now()) }) });
+        ...(args.budgetMs === undefined ? {} : { budget: { limitMs: args.budgetMs } }) });
       const batch = pending ?? { kind: "assign", children: [] };
       if (batch.resumeOnCompletion !== undefined && batch.resumeOnCompletion !== (args.resumeOnCompletion === true)) {
         throw new Error("One spawn round must use a single delivery policy");

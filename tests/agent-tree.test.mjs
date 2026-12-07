@@ -92,6 +92,53 @@ test('backend enforces frozen permissions, active identity, root authority and i
   await assert.rejects(flow.action('agent-001', 'session-root', 'read', 'get_goal', {}), /authorized/);
 });
 
+test('budgeted siblings cannot time out before their Pi sessions start', async t => {
+  const { config } = await setup(t);
+  const value = await loadAgentConfiguration(config), db = CoordinatorState.memory();
+  t.after(() => db.close());
+  const { request } = db.submit({ prompt: 'Test', rootAgent: 'coordinator', source: 'test' });
+  db.claim(request.id);
+  const flow = new AgentWorkflow(db, request, value);
+  flow.startSession('agent-001', 'session-root');
+  const limitMs = 60_000;
+  const messages = [];
+  for (const [index, kind] of ['implementer', 'tester', 'tester'].entries()) {
+    const toolCallId = `spawn-${index}`;
+    const details = await flow.action('agent-001', 'session-root', toolCallId, 'spawn_agent',
+      { ...spawn('coordinator', kind).arguments, budgetMs: limitMs });
+    messages.push({ role: 'toolResult', toolCallId, toolName: 'spawn_agent', details });
+  }
+  const [first, ...queued] = flow.settle('agent-001', messages);
+  const at = Date.now();
+  flow.startSession(first, 'session-first', undefined, at);
+  // Poll while the other workers are still starting, then again after a long queue wait.
+  for (const pollAt of [at, at + 2 * limitMs]) {
+    flow.advanceBranchBudgets(pollAt);
+    for (const id of queued) {
+      assert.equal(flow.settleExpiredBranch(id), false);
+      assert.equal(flow.instance(id).status, 'ready');
+      assert.deepEqual(flow.instance(id).budget, { limitMs });
+      assert.equal(flow.branchRemaining(id, pollAt), null);
+      assert.equal(flow.branchNotice(id, pollAt), null);
+    }
+  }
+  // An older checkpoint can contain a bogus deadline and expiry on ready workers.
+  const checkpoint = structuredClone(flow.state);
+  for (const agent of checkpoint.agents.filter(agent => queued.includes(agent.id))) {
+    Object.assign(agent.budget, { limitAt: new Date(at).toISOString(), expired: true });
+  }
+  const recovered = new AgentWorkflow(db, request, value, undefined, checkpoint);
+  const admitAt = at + 2 * limitMs;
+  recovered.advanceBranchBudgets(admitAt);
+  assert.equal(recovered.settleExpiredBranch(first), true, 'an already-started branch still expires');
+  for (const id of queued) {
+    assert.equal(recovered.settleExpiredBranch(id), false);
+    recovered.startSession(id, `session-${id}`, undefined, admitAt);
+    assert.equal(recovered.branchRemaining(id, admitAt), limitMs);
+    assert.equal(recovered.branchNotice(id, admitAt), null);
+  }
+});
+
 test('a branch budget clock starts at admission, warns near expiry and ends only that branch as timed_out', async t => {
   const { config } = await setup(t);
   const value = await loadAgentConfiguration(config), db = CoordinatorState.memory();
