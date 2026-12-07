@@ -65,6 +65,7 @@ try {
   const goals = page.getByRole('region', { name: 'Active Goals' });
   await goals.getByText('Queued fixture goal').waitFor();
   assert.equal(await page.locator('#sessions').getByText('Queued fixture goal').count(), 0);
+  // @relation(RF-SWT-FLOOR-133, scope=line, role=Test)
   await goals.getByRole('button', { name: 'Cancel' }).click();
   await goals.getByText('Cancellation accepted.').waitFor();
   await goals.getByText('Queued fixture goal').waitFor({ state: 'detached' });
@@ -91,6 +92,7 @@ try {
   await page.locator('#session-entries').getByText('Create a fixture session', { exact: true }).waitFor();
   assert.equal(await page.locator('#sessions, #open-goal').count(), 0);
   await page.getByRole('link', { name: '← All sessions' }).click();
+  // @relation(RF-SWT-FLOOR-132, scope=line, role=Test)
   assert.deepEqual(submissions[0], submissions[1]);
   assert.equal(submissions[1].priority, 'background');
   assert.equal(submissions[1].rootAgent, 'alternate');
@@ -370,6 +372,7 @@ try {
   await page.getByRole('searchbox').fill('desktop');
   await list.getByText('Desktop conversation').waitFor();
   assert.equal(await list.getByRole('link').count(), 1);
+  // @relation(RF-SWT-FLOOR-131, scope=line, role=Test)
   await list.getByRole('button', { name: 'Mark Desktop conversation as read' }).click();
   await row(/Desktop conversation/).locator('.session-unread').waitFor({ state: 'detached' });
   assert.equal(await row(/Desktop conversation/).getByRole('button').count(), 0);
@@ -381,6 +384,7 @@ try {
   await appendFile(f.desktop, jsonl(message('assistant', 'newer-reply', 'ask', 'A newer desktop reply')));
   await row(/Desktop conversation/).locator('.session-unread').waitFor();
   assert.equal(await originalLink.evaluate(node => node === document.activeElement), true);
+  // @relation(RF-SWT-FLOOR-131, scope=line, role=Test)
   await page.getByRole('button', { name: 'Mark all read' }).click();
   await page.waitForFunction(() => !document.querySelector('.session-unread'));
   await page.locator('#mark-all-read').waitFor({ state: 'hidden' });
@@ -465,6 +469,7 @@ try {
   // @relation(RF-SWT-FLOOR-110, scope=range_end)
   // Exercise lifecycle signals explicitly: headless tabs don't necessarily
   // hide when another tab is opened. Observe the actual server-side SSE close.
+  // @relation(RF-SWT-FLOOR-134, scope=range_start, role=Test)
   let eventResponse;
   const eventPath = '/api/pi-sessions/events';
   server.prependListener('request', (request, response) => {
@@ -502,6 +507,7 @@ try {
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
   await opening;
   await timeline.getByText('Saved while away').waitFor();
+  // @relation(RF-SWT-FLOOR-134, scope=range_end)
   assert.equal(await page.getByLabel('Statistics Scope').isVisible(), false);
 
   const rollup = await delegationFixture(f.directory);

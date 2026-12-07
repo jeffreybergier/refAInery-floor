@@ -538,7 +538,7 @@ test('stopping the coordinator retires every capability the web surface reads', 
   } finally { reopened.close(); }
 });
 
-// @relation(RF-SWT-FLOOR-106, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-106, RF-SWT-FLOOR-130, scope=line, role=Test)
 test('the workflow checkpoint keeps execution state out of the reader projection', async t => {
   const { db, dispatcher } = await liveCoordinator(t);
   const { request } = db.submit({ prompt: 'Checkpointed goal', rootAgent: 'orchestrator', source: 'web' });
