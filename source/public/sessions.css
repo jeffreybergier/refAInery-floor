@@ -69,7 +69,7 @@
 .session-children .session-row--child { margin-inline-start: calc((var(--session-depth, 1) - 1) * clamp(.3rem, 1vw, 1rem)); }
 .session-row--child { padding: .55rem .8rem; background: #141516; }
 .session-row--child .session-card-heading { font-size: .9rem; }
-EOF.session-status { background: var(--bs-tertiary-bg); color: var(--bs-secondary-color); border: 1px solid var(--bs-border-color); font-weight: 550; }
+.session-status { background: var(--bs-tertiary-bg); color: var(--bs-secondary-color); border: 1px solid var(--bs-border-color); font-weight: 550; }
 .session-status-running, .session-status-starting, .session-status-waiting { background: #30221b; color: var(--bs-link-color); border-color: #594032; }
 .session-status-complete, .session-status-completed { background: #16281c; color: #8fd6a4; border-color: #2c4a36; }
 .session-status-failed, .session-status-blocked, .session-status-cancelled, .session-status-interrupted { background: #2c1717; color: #e79d9d; border-color: #4d2c2c; }
