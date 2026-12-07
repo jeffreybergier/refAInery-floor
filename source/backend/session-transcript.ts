@@ -42,6 +42,7 @@ interface Card {
   context?: string;
   failed?: boolean;
   usage?: UsageView;
+  cacheMiss?: CacheMissView;
   delegationId?: string;
   body: Piece[];
 }
@@ -96,7 +97,75 @@ function responseTier(content: unknown): TranscriptFilters["tier"] {
   return tier ?? 3;
 }
 
-function usageCard({ entry }: SessionRecord, { tier, usage: alwaysShow }: TranscriptFilters): Card | undefined {
+// Cache miss projection mirrors the Pi interactive-mode notice (core/cache-stats.js and
+// interactive-mode.js): the same previous-request tracking, noise floor, and display
+// threshold, so RPC-driven runs surface the notice the TUI would have shown. Pi only
+// detects this in interactive mode; the setting flag alone does nothing over RPC.
+export const CACHE_TTL_MS = 5 * 60 * 1000;
+const MISS_NOISE_FLOOR_TOKENS = 1024;
+const NOTICE_MIN_MISSED_TOKENS = 20_000;
+const NOTICE_MIN_MISSED_COST = 0.1;
+export interface CacheMissView { missedTokens: number; missedCost: number; idleMs: number; modelChanged: boolean }
+
+type PreviousRequest = { promptTokens: number; modelKey: string; timestamp: number; reportedCache: boolean };
+
+/** Prompt-billing tokens of one request, or undefined when the record carries no usable usage. */
+function promptUsage(source: Entry | null | undefined) {
+  const usage = source && readUsage(source);
+  if (!usage) return;
+  const { input = 0, cacheRead = 0, cacheWrite = 0 } = usage.tokens;
+  return input + cacheRead + cacheWrite > 0 ? { input, cacheRead, cacheWrite, cost: usage.cost } : undefined;
+}
+
+function detectCacheMiss(prev: PreviousRequest | undefined,
+  request: { input: number; cacheRead: number; cacheWrite: number; cost: UsageView["cost"] },
+  timestamp: number, modelKey: string): CacheMissView | undefined {
+  if (!prev) return;
+  // A zero-cache turn only counts when cache activity was reported before: on a
+  // provider that never reports caching it means nothing (Pi's semantics).
+  if (request.cacheRead + request.cacheWrite === 0 && !prev.reportedCache) return;
+  const missedTokens = Math.min(prev.promptTokens, request.input + request.cacheRead + request.cacheWrite) - request.cacheRead;
+  if (missedTokens <= MISS_NOISE_FLOOR_TOKENS) return;
+  const paidTokens = request.input + request.cacheWrite;
+  const paidPerToken = paidTokens > 0 ? ((request.cost?.input ?? 0) + (request.cost?.cacheWrite ?? 0)) / paidTokens : 0;
+  const readPerToken = request.cacheRead > 0 ? (request.cost?.cacheRead ?? 0) / request.cacheRead : 0;
+  return { missedTokens, missedCost: missedTokens * Math.max(0, paidPerToken - readPerToken),
+    idleMs: Math.max(0, timestamp - prev.timestamp), modelChanged: modelKey !== prev.modelKey };
+}
+
+/** Cache miss notices for the assistant messages that paid for them, keyed by record line. */
+export function cacheMissNotices(branch: readonly SessionRecord[]): Map<number, CacheMissView> {
+  const notices = new Map<number, CacheMissView>();
+  let prev: PreviousRequest | undefined;
+  for (const { line, entry } of branch) {
+    if (entry.type === "compaction" || entry.type === "branch_summary") { prev = undefined; continue; }
+    if (entry.type === "usage") {
+      if (entry.kind !== "cache_warm") continue;
+      const warm = promptUsage(entry);
+      if (!warm) continue;
+      prev = { promptTokens: warm.input + warm.cacheRead + warm.cacheWrite,
+        modelKey: [string(entry.provider), string(entry.model)].filter(Boolean).join("/"),
+        timestamp: Date.parse(string(entry.timestamp) ?? "") || 0, reportedCache: true };
+      continue;
+    }
+    if (entry.type !== "message") continue;
+    const message = object(entry.message);
+    if (message?.role !== "assistant") continue;
+    const request = promptUsage(message);
+    if (!request) continue;
+    const promptTokens = request.input + request.cacheRead + request.cacheWrite;
+    const modelKey = [string(message.provider), string(message.model)].filter(Boolean).join("/");
+    const timestamp = typeof message.timestamp === "number" && Number.isFinite(message.timestamp) ? message.timestamp
+      : Date.parse(string(entry.timestamp) ?? "") || 0;
+    const miss = detectCacheMiss(prev, request, timestamp, modelKey);
+    // Display threshold matches the TUI notice: skip misses that are neither large nor costly.
+    if (miss && (miss.missedTokens >= NOTICE_MIN_MISSED_TOKENS || miss.missedCost >= NOTICE_MIN_MISSED_COST)) notices.set(line, miss);
+    prev = { promptTokens, modelKey, timestamp, reportedCache: prev?.reportedCache === true || request.cacheRead + request.cacheWrite > 0 };
+  }
+  return notices;
+}
+
+function usageCard({ entry }: SessionRecord, { tier, usage: alwaysShow }: TranscriptFilters, miss?: CacheMissView): Card | undefined {
   if (tier === 1 && !alwaysShow) return;
   const source = entry.type === "message" ? object(entry.message) : entry;
   if (!source) return;
@@ -113,7 +182,7 @@ function usageCard({ entry }: SessionRecord, { tier, usage: alwaysShow }: Transc
   const model = modelLabel(source.provider, string(source.responseModel) || source.model);
   const context = isTool ? string(source.toolName) : [model, operation === "cache_warm" ? undefined : operation].filter(Boolean).join(" · ");
   return { kind: "usage", title, context, body: [], usage: { ...usage, durationMs: nonnegative(source.durationMs),
-    stopReason: isAssistant ? string(source.stopReason) : undefined } };
+    stopReason: isAssistant ? string(source.stopReason) : undefined }, ...(miss ? { cacheMiss: miss } : {}) };
 }
 
 // @relation(RF-SW-FLOOR-024, scope=range_end)
@@ -349,6 +418,7 @@ function cardBody(piece: Piece) {
 export function transcriptPage(branch: SessionRecord[], managed: ManagedSession | null, goal: number | undefined,
   filters: TranscriptFilters, offset: number, receipts: ReadonlyMap<number, Card>, afterLine?: number) {
   const entries = [];
+  const misses = cacheMissNotices(branch);
   let seen = 0, nextOffset: number | null = null;
   // Catch up oldest-first across batches; each batch still displays in the
   // chosen order so it can be prepended to a newest-first view.
@@ -361,7 +431,7 @@ export function transcriptPage(branch: SessionRecord[], managed: ManagedSession 
     // @relation(RF-SW-FLOOR-042, scope=line, role=Implementation)
     const scoped = [...cards(record, filters, goal, managed !== null, receipts.get(record.line))];
     // @relation(RF-SW-FLOOR-024, scope=range_start, role=Implementation)
-    const usage = usageCard(record, filters);
+    const usage = usageCard(record, filters, misses.get(record.line));
     if (usage) {
       if (filters.order === "asc") scoped.push(usage);
       else scoped.unshift(usage);

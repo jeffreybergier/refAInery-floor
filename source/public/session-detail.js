@@ -439,7 +439,18 @@ function entrySource(line, timestamp) {
 // @relation(RF-SW-FLOOR-054, scope=range_end)
 
 // @relation(RF-SW-FLOOR-053, scope=range_start, role=Implementation)
-function usageStrip({ line, timestamp, title, context, usage }, linkedCount = 0) {
+const CACHE_TTL_MS = 5 * 60 * 1000;
+function cacheMissNotice(miss) {
+  const cost = miss.missedCost >= 0.01 ? ` (~$${miss.missedCost.toFixed(2)})` : '';
+  let label = 'Cache miss';
+  if (miss.modelChanged) label = 'Cache miss after model switch';
+  else if (miss.idleMs >= CACHE_TTL_MS) label = `Cache miss after ${Math.round(miss.idleMs / 60000)}m idle`;
+  const notice = element('p', null, 'transcript-cache-miss');
+  notice.append(element('strong', label), document.createTextNode(`: ${statsNumber(miss.missedTokens)} tokens re-billed${cost}`));
+  return notice;
+}
+
+function usageStrip({ line, timestamp, title, context, usage, cacheMiss }, linkedCount = 0) {
   const strip = element('div', null, 'transcript-usage');
   strip.dataset.kind = 'usage';
   const heading = element('header', null, 'transcript-usage-heading');
@@ -449,7 +460,7 @@ function usageStrip({ line, timestamp, title, context, usage }, linkedCount = 0)
   }
   if (context) heading.append(element('span', context, 'transcript-context'));
   heading.append(entrySource(line, timestamp));
-  strip.append(heading, usageView(usage));
+  strip.append(heading, ...(cacheMiss ? [cacheMissNotice(cacheMiss)] : []), usageView(usage));
   return strip;
 }
 

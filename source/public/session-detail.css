@@ -218,6 +218,8 @@
 .transcript-usage-breakdown summary { color: #bed8ed; cursor: pointer; }
 .transcript-usage-breakdown .transcript-metrics { margin-top: .25rem; }
 /* @relation(RF-SW-FLOOR-053, scope=range_end) */
+.transcript-cache-miss { margin: .3rem 0 0; color: #ffb978; font-size: .77rem; }
+.transcript-cache-miss strong { font-weight: 650; }
 /* @relation(RF-SW-FLOOR-054, scope=range_start, role=Implementation) */
 .transcript-card.transcript-failed { --ink: #ffb3a7; --paper: #291d1e; border-color: #694043; }
 .transcript-card-header, .transcript-usage-heading { display: flex; align-items: baseline; gap: .1rem .55rem; flex-wrap: wrap; }

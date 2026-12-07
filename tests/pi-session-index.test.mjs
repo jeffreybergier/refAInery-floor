@@ -335,6 +335,52 @@ test('usage belongs to the highest tier of its saved record and the override doe
   assert.doesNotMatch(JSON.stringify(forced), /Formatted reply|Private |Provider failed|not displayed|99999/);
 });
 
+test('projects cache miss notices on the usage card that paid for them', async t => {
+  const f = await fixture(t), index = new PiSessionIndex(f.sessions, f.cache);
+  t.after(() => index.close());
+  const T0 = Date.parse('2026-11-29T16:03:00Z');
+  const cost = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0, totalFromProvider: false };
+  const reply = (id, parentId, usage, offsetMs, model = 'test-model') => entry('message', id, parentId, { message: {
+    role: 'assistant', provider: 'fixture', model, timestamp: T0 + offsetMs,
+    content: [{ type: 'text', text: `Reply ${id}` }], usage } });
+  await appendFile(f.managed, jsonl(
+    // The first request establishes the prompt and reports cache activity.
+    reply('cm-first', 'new', { input: 100, cacheRead: 20_000, cacheWrite: 0, totalTokens: 20_100, cost: { ...cost, cacheRead: 0.002 } }, 0),
+    // 20k of the previous prompt re-billed after six idle minutes: above the notice threshold.
+    reply('cm-miss', 'cm-first', { input: 25_000, cacheRead: 100, cacheWrite: 0, totalTokens: 25_100, cost: { ...cost, input: 0.05, cacheRead: 0.0001 } }, 6 * 60 * 1000),
+    // A re-bill at or below the noise floor is not counted.
+    reply('cm-small', 'cm-miss', { input: 500, cacheRead: 0, cacheWrite: 0, totalTokens: 500, cost }, 6 * 60 * 1000 + 1000),
+    entry('compaction', 'cm-compacted', 'cm-small', { summary: 'Compacted context' }),
+    // After compaction the next request is new content, not a re-bill; it re-establishes cache activity.
+    reply('cm-after', 'cm-compacted', { input: 500, cacheRead: 29_500, cacheWrite: 0, totalTokens: 30_000, cost: { ...cost, cacheRead: 0.003 } }, 7 * 60 * 1000),
+    // A model switch re-bills the full prompt: counted and labelled as a switch.
+    reply('cm-switch', 'cm-after', { input: 29_000, cacheRead: 0, cacheWrite: 0, totalTokens: 29_000, cost }, 7 * 60 * 1000 + 1000, 'other-model'),
+  ));
+  // A provider that never reports cache activity yields no counted miss (Pi's semantics).
+  await appendFile(f.desktop, jsonl(
+    reply('cm-never-a', 'ask', { input: 15_000, cacheRead: 0, cacheWrite: 0, totalTokens: 15_000, cost }, 0),
+    reply('cm-never-b', 'cm-never-a', { input: 30_000, cacheRead: 0, cacheWrite: 0, totalTokens: 30_000, cost }, 1000),
+  ));
+  const filters = { tier: 2, errors: false, usage: false, order: 'asc' };
+  const page = await index.detail(byId(await index.list(), 'managed').key, null, 0, filters);
+  const notices = page.entries.filter(card => card.cacheMiss).map(card => card.cacheMiss);
+  assert.equal(notices.length, 2);
+  assert.equal(notices[0].missedTokens, 20_000);
+  assert.ok(Math.abs(notices[0].missedCost - 0.02) < 1e-9);
+  assert.equal(notices[0].idleMs, 6 * 60 * 1000);
+  assert.equal(notices[0].modelChanged, false);
+  assert.deepEqual(notices[1], { missedTokens: 29_000, missedCost: 0, idleMs: 1000, modelChanged: true });
+  // The notice rides on the usage card of the message that paid for the miss.
+  const missCard = page.entries.find(card => card.cacheMiss === notices[0]);
+  assert.equal(missCard.kind, 'usage');
+  assert.equal(missCard.title, 'Model usage');
+  assert.equal(missCard.context, 'fixture / test-model');
+  const desktop = byId(await index.list(), 'desktop');
+  const never = await index.detail(desktop.key, null, 0, filters);
+  assert.ok(never.entries.some(card => card.kind === 'usage'));
+  assert.ok(never.entries.every(card => card.cacheMiss === undefined));
+});
+
 // @relation(RF-SWT-FLOOR-008, scope=line, role=Test)
 test('pagination keeps usage with its record in both directions', async t => {
   const f = await fixture(t), index = new PiSessionIndex(f.sessions);
