@@ -12,6 +12,7 @@
     "start:headless": "node source/floor-main.ts",
     "submit": "node source/submit.ts",
     "test:host": "node --test tests/host-pi.mjs",
+    "test:extended": "node scripts/test-extended.mjs",
     "test": "node --test tests/*.test.mjs",
     "check": "tsc --noEmit"
   },
