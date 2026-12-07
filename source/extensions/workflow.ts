@@ -34,6 +34,8 @@ export function createWorkflowExtension(
       parameters: Type.Object({ kind: allowedAgents.length
         ? Type.Union(allowedAgents.map((id) => Type.Literal(id))) : Type.Never(),
         title: Type.String({ minLength: 1, maxLength: 128 }), goal: text(),
+        resumeOnCompletion: Type.Optional(Type.Boolean()),
+        budgetMs: Type.Optional(Type.Integer({ minimum: 1_000, maximum: 86_400_000 })),
       }, { additionalProperties: false }) },
   ] as const;
   return (pi) => {

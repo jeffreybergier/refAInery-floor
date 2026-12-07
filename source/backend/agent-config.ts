@@ -23,7 +23,7 @@ export interface AgentDefinition extends AgentFields {
 // Every name here is a tool the installed host Pi can load; grants never invent executables.
 export const agentTools = ["get_goal", "update_goal", "spawn_agent", "agent_type_list",
   "read", "write", "edit", "bash", "grep", "find", "codemode", "tool_search", "web_search", "web_fetch"];
-export const toolCatalogVersion = "refainery-tools-v16";
+export const toolCatalogVersion = "refainery-tools-v17";
 export interface AgentConfiguration {
   schemaVersion: 3; rootAgent: string; rootAgents?: string[]; agents: AgentDefinition[];
   runtime: { schemaVersion: 1; promptTimeoutMs: number };

@@ -1266,3 +1266,65 @@ test('the catalog probe reads host Pi tools, schemas and profile skills without 
   assert.equal(f.calls.length, 0, 'the catalog probe sends no provider request');
   assert.deepEqual(f.fixtureErrors, []);
 });
+
+test('resumeOnCompletion delivers the first child report while its sibling is still running', { timeout: 30_000 }, async t => {
+  let releaseSlow;
+  const held = new Promise(resolve => { releaseSlow = resolve; });
+  let parentTurns = 0;
+  const f = await fixture(t, async call => {
+    const text = JSON.stringify(call.body.messages);
+    if (text.includes('Fast child objective')) return complete('Fast report done');
+    if (text.includes('Slow child objective')) { await held; return complete('Slow report done'); }
+    if (++parentTurns === 1) return [
+      { name: 'spawn_agent', args: { kind: 'child', title: 'Fast', goal: 'Fast child objective', resumeOnCompletion: true } },
+      { name: 'spawn_agent', args: { kind: 'child', title: 'Slow', goal: 'Slow child objective', resumeOnCompletion: true } },
+    ];
+    assert.equal(parentTurns, 2);
+    assert.match(text, /React to the child report/);
+    assert.match(text, /Fast report done/);
+    assert.doesNotMatch(text, /Slow report done/);
+    // The parent acts on the first report while the sibling's response is still held.
+    releaseSlow();
+    return complete('Acted on the first report');
+  }, { capacity: 2 });
+  t.after(releaseSlow);
+  await f.start();
+  const { requestId } = await f.submit('Deliver early reports.');
+  const ended = await f.settled(requestId);
+  assert.equal(ended.status, 'completed', JSON.stringify(ended));
+  assert.equal(f.calls.length, 4);
+  assert.deepEqual(f.fixtureErrors, []);
+  // The drained sibling still recorded its own report.
+  const sessions = (await fetch(`${f.url}/api/pi-sessions`).then(r => r.json())).sessions;
+  assert.equal(sessions.filter(s => s.managed?.requestId === requestId).length, 3);
+});
+
+test('an expired branch budget ends only that branch as timed_out and the parent reports honestly', { timeout: 30_000 }, async t => {
+  let releaseChild;
+  const held = new Promise(resolve => { releaseChild = resolve; });
+  let parentTurns = 0;
+  const f = await fixture(t, async call => {
+    const text = JSON.stringify(call.body.messages);
+    if (text.includes('Act as the child fixture')) { await held; return complete('Late child report'); }
+    if (++parentTurns === 1) return [
+      { name: 'spawn_agent', args: { kind: 'child', title: 'Budgeted', goal: 'Budgeted child objective', budgetMs: 60_000 } },
+    ];
+    assert.equal(parentTurns, 2);
+    assert.match(text, /React to the child report/);
+    assert.match(text, /timed_out/);
+    assert.match(text, /budget expired/i);
+    return complete('Root reported the branch timeout');
+  });
+  t.after(releaseChild);
+  const clock = await budgetClock(f);
+  await f.start(clock.env);
+  const { requestId } = await f.submit('Run a budgeted branch.');
+  await until(() => f.calls.length === 2);
+  await clock.advance(2); // Blow the one-minute branch budget.
+  let ended;
+  try { ended = await f.settled(requestId); }
+  catch (error) { throw new Error(`${error.message}; fixtureErrors=${JSON.stringify(f.fixtureErrors.map(e => e.message))}`, { cause: error }); }
+  assert.equal(ended.status, 'completed', JSON.stringify(ended));
+  assert.equal(f.calls.length, 3);
+  assert.deepEqual(f.fixtureErrors, []);
+});

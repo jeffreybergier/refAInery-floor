@@ -152,9 +152,15 @@ export class RequestDispatcher implements WebDispatch {
 
   private checkTimeBound(requestId: string, at = Date.now()) {
     const task = this.active.get(requestId);
-    if (!task?.control || task.controller.signal.aborted || !task.control.workflow.state.budget) return;
+    if (!task?.control || task.controller.signal.aborted) return;
     const { workflow, skipUnstarted } = task.control;
     try {
+      // Branch budgets are checked even without a root time bound.
+      workflow.advanceBranchBudgets(at);
+      for (const agent of [...workflow.state.agents]) {
+        if (workflow.settleExpiredBranch(agent.id)) task.control.interruptBranch(agent.id);
+      }
+      if (!workflow.state.budget) return;
       if (workflow.advanceBudget(at)) skipUnstarted();
       if (workflow.cancelExpiredBudget(at)) task.controller.abort(new Error("Goal time bound exceeded"));
     } catch { this.halt(); }

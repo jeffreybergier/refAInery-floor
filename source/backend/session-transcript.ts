@@ -13,7 +13,7 @@ export interface TranscriptFilters {
 
 const string = (value: unknown) => typeof value === "string" ? value : undefined;
 const array = (value: unknown) => Array.isArray(value) ? value as unknown[] : [];
-const failedStatus = (value: unknown) => value === "failed" || value === "blocked";
+const failedStatus = (value: unknown) => value === "failed" || value === "blocked" || value === "timed_out";
 const reportStatus = (value: unknown) => value === "complete" || failedStatus(value);
 const imageKind = /^image\/(?:png|jpeg|gif|webp)$/;
 const pageSize = 50;

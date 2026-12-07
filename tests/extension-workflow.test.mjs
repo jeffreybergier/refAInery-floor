@@ -70,17 +70,19 @@ test('getters preserve structured results and cannot select another agent identi
   }
 });
 
-test('catalog spawn accepts only an allowed kind, a 128-character title and a goal', () => {
+test('catalog spawn accepts only an allowed kind, a 128-character title, a goal and the optional delivery controls', () => {
   const tools = [];
   createWorkflowExtension(Type, names, async () => ({}), ['tester'], descriptions)({ registerTool: tool => tools.push(tool) });
   const tool = tools.find(tool => tool.name === 'spawn_agent');
   const validate = new Ajv2020({ strict: true }).compile(tool.parameters);
-  assert.deepEqual(Object.keys(tool.parameters.properties), ['kind', 'title', 'goal']);
+  assert.deepEqual(Object.keys(tool.parameters.properties), ['kind', 'title', 'goal', 'resumeOnCompletion', 'budgetMs']);
   const args = { kind: 'tester', title: 'Verify', goal: 'Run tests' };
   assert(validate(args));
   for (const title of ['x'.repeat(128), '😀'.repeat(128)]) assert(validate({ ...args, title }));
+  assert(validate({ ...args, resumeOnCompletion: true, budgetMs: 60_000 }));
   for (const extra of [{ model: 'default' }, { rationale: 'Why' }, { assignment: 'Old' },
-    { kind: 'other' }, { agent: 'tester' }, { task: 'Old input' }, { goal: '' }, { title: '' }, { title: 'x'.repeat(129) }, { title: '😀'.repeat(129) }]) {
+    { kind: 'other' }, { agent: 'tester' }, { task: 'Old input' }, { goal: '' }, { title: '' }, { title: 'x'.repeat(129) }, { title: '😀'.repeat(129) },
+    { resumeOnCompletion: 'yes' }, { budgetMs: 0 }, { budgetMs: 999 }, { budgetMs: -1 }, { budgetMs: 86_400_001 }, { budgetMs: 1.5 }, { budget: 60_000 }]) {
     assert(!validate({ ...args, ...extra }));
   }
   assert(!validate({ agent: 'tester', title: 'Verify', task: 'Run tests' }));

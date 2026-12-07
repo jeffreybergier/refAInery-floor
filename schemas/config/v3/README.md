@@ -188,9 +188,10 @@ summary calls count as inference, unlike configured tool injections.
 
 ## Goal authority
 
-Tool protocol v16 requires `update_goal({status, report})` to close the caller's
+Tool protocol v17 requires `update_goal({status, report})` to close the caller's
 assignment. Child `complete`, `failed`, and `blocked` outcomes return to the
-parent; root outcomes close the request. Tool grants come from configuration,
+parent; root outcomes close the request. A branch whose optional `budgetMs`
+wall-clock expires ends as `timed_out` without a submitted report. Tool grants come from configuration,
 not tree position. A non-submitting stop never fabricates completion.
 
 Native Pi handles compaction in the same session. See

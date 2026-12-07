@@ -20,19 +20,36 @@ import type { AgentConfiguration } from "./agent-config.ts";
 export const coordinatorShutdown = Symbol("coordinator shutdown");
 
 type Outcome = "complete" | "failed" | "blocked";
+export type ChildOutcome = Outcome | "timed_out";
 interface AgentInstance {
   id: string; agent: string; parentId: string | null; title: string; assignment: string;
   status: "staged" | "ready" | "running" | "waiting" | "completed" | "interrupted" | "skipped";
   waitingFor?: string[];
+  /** Set when a spawn round used resumeOnCompletion; delivery stays incremental. */
+  earlyDelivery?: true;
+  budget?: BranchBudget;
   sessionFile?: string;
   inferenceStarted?: true;
   abortRecovery?: "recovering" | "recovered";
   handoff?: string;
-  sessionId: string | null; result: { status: Outcome; report: string } | null;
+  sessionId: string | null; result: { status: ChildOutcome; report: string } | null;
 }
 interface Receipt { action: "spawn_agent" | "update_goal"; argsHash: string; result: unknown }
-type Pending = { kind: "assign"; children: { childId: string; callId: string }[] } |
+type Pending = { kind: "assign"; children: { childId: string; callId: string }[]; resumeOnCompletion?: boolean } |
   { kind: "finish"; status: Outcome; report: string; callId: string };
+
+/** Optional per-branch wall-clock budget. Admission to the conversation starts
+ * the clock, so queue waits do not count; recovery keeps the persisted deadline
+ * and never resets it. Expiry ends only this branch with a timed_out result. */
+export interface BranchBudget {
+  limitMs: number;
+  /** Wall-clock deadline, persisted at admission. */
+  limitAt: string;
+  warned?: true;
+  expired?: true;
+}
+export const branchBudget = (limitMs: number, at: number): BranchBudget =>
+  ({ limitMs, limitAt: new Date(at).toISOString() });
 export interface WorkflowCheckpoint {
   runId: string; requestId: string; objective: string;
   status: "running" | "completed" | "failed" | "blocked" | "interrupted";
@@ -95,6 +112,7 @@ export class AgentWorkflow {
       if (kind === "wrap-up" && agent.parentId && !agent.inferenceStarted) {
         agent.status = "skipped";
         this.endDelivery(agent.id);
+        this.notifyDelivery(agent.parentId);
         targets[agent.id] = "not-delivered";
       } else targets[agent.id] = "pending";
     }
@@ -130,13 +148,15 @@ export class AgentWorkflow {
     if (!agent) throw new Error("Unknown agent instance");
     return agent;
   }
-  startSession(id: string, sessionId: string, sessionFile?: string) {
+  startSession(id: string, sessionId: string, sessionFile?: string, at = Date.now()) {
     const agent = this.instance(id);
     if (this.state.status !== "running" || agent.status !== "ready" || agent.sessionId ||
         this.state.agents.some(candidate => candidate.sessionId === sessionId)) throw new Error("Agent cannot start a conversation");
     agent.sessionId = sessionId;
     agent.sessionFile = sessionFile;
     agent.status = "running";
+    // The branch clock starts at admission, so queue waits never extend it.
+    if (agent.budget) agent.budget.limitAt = new Date(at + agent.budget.limitMs).toISOString();
     this.save();
   }
 
@@ -234,6 +254,71 @@ export class AgentWorkflow {
   }
   // @relation(RF-SW-FLOOR-178, scope=range_end)
 
+  // Wall-clock branch budgets, independent of the root's prompted-phase clock.
+  branchRemaining(id: string, at = Date.now()) {
+    const { budget } = this.instance(id);
+    return budget ? Math.max(0, Date.parse(budget.limitAt) - at) : null;
+  }
+  /** Mark warned and expired branches. Called by the dispatcher poll and at tool actions. */
+  advanceBranchBudgets(at = Date.now()) {
+    if (this.state.status !== "running") return;
+    for (const agent of this.state.agents) {
+      const { budget } = agent;
+      if (!budget || !["ready", "running", "waiting"].includes(agent.status)) continue;
+      if (Date.parse(budget.limitAt) <= at) budget.expired = true;
+      else if (!budget.warned && Date.parse(budget.limitAt) - at <= Math.min(5 * 60_000, budget.limitMs / 10)) budget.warned = true;
+    }
+    this.save();
+  }
+  branchNotice(id: string, at = Date.now()): { sequence: string; text: string } | null {
+    const { budget } = this.instance(id);
+    if (!budget || this.state.status !== "running") return null;
+    const remaining = this.branchRemaining(id, at) ?? 0;
+    if (budget.expired || remaining === 0) return { sequence: "branch:exhausted",
+      text: "Branch budget exhausted. Call update_goal now with an honest status and report of what finished; do not start new work." };
+    if (!budget.warned) return null;
+    const minutes = Math.ceil(remaining / 60_000);
+    return { sequence: `branch:wrap-up:${minutes}`, text: `Branch wrap-up: ${minutes} min of the branch wall-clock budget remain. Stop starting new work or delegation; verify, commit and report what is finished.` };
+  }
+  /** Settle an expired branch as timed_out. Returns true when the branch ended. */
+  settleExpiredBranch(id: string) {
+    const agent = this.instance(id), budget = agent.budget;
+    if (!budget?.expired || this.state.status !== "running" || !["ready", "running", "waiting"].includes(agent.status)) return false;
+    agent.result = { status: "timed_out", report: "Branch wall-clock budget expired before a report was saved. The assignment is unfinished; edits may remain in the working tree and were not verified, committed or rolled back." };
+    agent.status = "completed";
+    delete this.state.pending[id];
+    this.endDelivery(id);
+    this.notifyDelivery(agent.parentId);
+    this.save();
+    return true;
+  }
+
+  // In-process delivery notifications for early-delivery parents; never persisted.
+  private deliveryWaiters = new Map<string, Set<() => void>>();
+  private notifyDelivery(parentId: string | null | undefined) {
+    if (!parentId) return;
+    const waiters = this.deliveryWaiters.get(parentId);
+    if (!waiters) return;
+    this.deliveryWaiters.delete(parentId);
+    for (const resolve of [...waiters]) resolve();
+  }
+  /** Resolves when a child of parentId settles or the signal aborts.
+   * Callers must register before re-checking deliverable state to avoid a
+   * missed-notification race; cancel() detaches an unused waiter. */
+  waitDelivery(parentId: string, signal: AbortSignal): Promise<void> & { cancel: () => void } {
+    let detach = () => {};
+    const promise = new Promise<void>(resolve => {
+      let waiters = this.deliveryWaiters.get(parentId);
+      if (!waiters) { waiters = new Set(); this.deliveryWaiters.set(parentId, waiters); }
+      const done = () => { detach(); resolve(); };
+      detach = () => { waiters.delete(done); signal.removeEventListener("abort", done); };
+      waiters.add(done);
+      signal.addEventListener("abort", done, { once: true });
+    }) as Promise<void> & { cancel: () => void };
+    promise.cancel = () => detach();
+    return promise;
+  }
+
   recordAbortRecovery(id: string) {
     const agent = this.instance(id);
     if (agent.abortRecovery) throw new Error("Pi abort recovery already attempted");
@@ -266,14 +351,19 @@ export class AgentWorkflow {
     }
     // @relation(RF-SW-FLOOR-034, scope=range_end)
     if (agent.abortRecovery === "recovering") agent.abortRecovery = "recovered";
+    const outstanding = agent.waitingFor;
     delete this.state.pending[id];
     delete agent.handoff;
     delete agent.waitingFor;
     if (pending.kind === "assign") {
       // @relation(RF-SW-FLOOR-013, scope=line, role=Implementation)
       agent.status = "waiting";
-      agent.waitingFor = pending.children.map(({ childId }) => childId);
-      for (const childId of agent.waitingFor) {
+      if (pending.resumeOnCompletion) agent.earlyDelivery = true;
+      const spawned = pending.children.map(({ childId }) => childId);
+      // An early-delivery parent may still owe reports from an earlier round;
+      // keep them queued instead of dropping them.
+      agent.waitingFor = agent.earlyDelivery ? [...(outstanding ?? []), ...spawned] : spawned;
+      for (const childId of spawned) {
         const child = this.instance(childId);
         if (child.status !== "skipped") child.status = "ready";
       }
@@ -284,6 +374,7 @@ export class AgentWorkflow {
     agent.result = { status: pending.status, report: pending.report };
     agent.status = "completed";
     this.endDelivery(id);
+    this.notifyDelivery(agent.parentId);
     if (!agent.parentId) this.state.status = pending.status === "complete" ? "completed" : pending.status;
     // @relation(RF-SW-FLOOR-018, scope=range_end)
     this.save();
@@ -298,6 +389,31 @@ export class AgentWorkflow {
     const results = parent.waitingFor.map(childId => this.childResult(childId));
     parent.status = "running";
     // Keep delivery reconstructible until the parent settles its next action.
+    this.save();
+    return results;
+  }
+
+  /** Recovery: a parent that crashed between deliveries is still "running"
+   * with an outstanding queue; put it back into "waiting" so delivery resumes. */
+  resumeDelivery(id: string) {
+    const parent = this.instance(id);
+    if (this.state.status !== "running" || parent.status !== "running" || !parent.waitingFor?.length) return;
+    parent.status = "waiting";
+    this.save();
+  }
+
+  /** Early-delivery mode: hand the parent every child that has already reported,
+   * keeping the rest in waitingFor for a later delivery. Returns null when no
+   * child is ready yet, so the runner can wait for the next completion. */
+  deliverReady(id: string) {
+    const parent = this.instance(id);
+    if (this.state.status !== "running" || parent.status !== "waiting" || !parent.waitingFor?.length) return null;
+    const ready = parent.waitingFor.filter(childId => ["completed", "skipped"].includes(this.instance(childId).status));
+    if (!ready.length) return null;
+    const results = ready.map(childId => this.childResult(childId));
+    parent.waitingFor = parent.waitingFor.filter(childId => !ready.includes(childId));
+    if (!parent.waitingFor.length) delete parent.waitingFor;
+    parent.status = "running";
     this.save();
     return results;
   }
@@ -367,17 +483,27 @@ export class AgentWorkflow {
     }
     let result: unknown;
     if (name === "spawn_agent") {
+      this.advanceBranchBudgets();
       if (this.wrappingUp) throw new Error("Wrap up is active; new delegation is disabled.");
+      if (agent.budget?.warned) throw new Error("Branch budget is in wrap-up; new delegation is disabled.");
       // @relation(RF-SW-FLOOR-015, scope=range_start, role=Implementation)
-      if (Object.keys(args).some(key => !["kind", "title", "goal"].includes(key)) ||
+      if (Object.keys(args).some(key => !["kind", "title", "goal", "budgetMs", "resumeOnCompletion"].includes(key)) ||
           typeof args.kind !== "string" || !definition.allowedAgents.includes(args.kind)) throw new Error("Selection outside frozen agent allowlist");
       // @relation(RF-SW-FLOOR-015, scope=range_end)
       if (typeof args.title !== "string" || [...args.title].length > 128) throw new Error("Invalid title");
+      if (args.budgetMs !== undefined && (typeof args.budgetMs !== "number" || !Number.isSafeInteger(args.budgetMs) ||
+          args.budgetMs < 1_000 || args.budgetMs > 86_400_000)) throw new Error("Invalid budgetMs");
+      if (args.resumeOnCompletion !== undefined && typeof args.resumeOnCompletion !== "boolean") throw new Error("Invalid resumeOnCompletion");
       const title = requireText(args.title), assignment = requireText(args.goal);
       const childId = localIdentity("agent", this.state.agents.length + 1);
       this.state.agents.push({ id: childId, agent: args.kind, parentId: id, title, assignment,
-        status: "staged", sessionId: null, result: null });
+        status: "staged", sessionId: null, result: null,
+        ...(args.budgetMs === undefined ? {} : { budget: branchBudget(args.budgetMs, Date.now()) }) });
       const batch = pending ?? { kind: "assign", children: [] };
+      if (batch.resumeOnCompletion !== undefined && batch.resumeOnCompletion !== (args.resumeOnCompletion === true)) {
+        throw new Error("One spawn round must use a single delivery policy");
+      }
+      if (args.resumeOnCompletion !== undefined) batch.resumeOnCompletion = args.resumeOnCompletion === true;
       batch.children.push({ childId, callId });
       this.state.pending[id] = batch;
       result = { agentID: childId, title, status: "staged" };

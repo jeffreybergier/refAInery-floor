@@ -14,7 +14,7 @@ const restartAdvice = "An unfinished tool may already have had side effects; ins
 export interface RunOptions {
   db: CoordinatorState; request: RequestRecord; configuration: AgentConfiguration;
   pi: HostPi; models: FrozenModel[]; signal: AbortSignal; execution: ScheduledExecution; checkpoint?: WorkflowCheckpoint;
-  onControl?: (control: { workflow: AgentWorkflow; skipUnstarted: () => void }) => void;
+  onControl?: (control: { workflow: AgentWorkflow; skipUnstarted: () => void; interruptBranch: (id: string) => void }) => void;
   checkBudget?: () => void;
 }
 
@@ -49,7 +49,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
     const branches = new Map<string, AbortController>();
     options.onControl?.({ workflow, skipUnstarted: () => {
       for (const [id, branch] of branches) if (workflow.instance(id).status === "skipped") branch.abort();
-    } });
+    }, interruptBranch: id => { branches.get(id)?.abort(new Error("Branch budget expired")); } });
     controller.signal.throwIfAborted();
     // Reserve a recovered running root's place before launching the rest of
     // the queue, but only after checking its saved grace deadline.
@@ -104,12 +104,46 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
             : definition.prompts.spawnFinished,
           data: { event: "spawnFinished", ...(results.length === 1 ? results[0] : { children: results }) },
         });
+        // Early-delivery parents launch their batch and resume with each
+        // completion instead of joining the whole batch (opt-in via the spawn
+        // tool's resumeOnCompletion). The batch barrier stays the default.
+        const launched = new Set<string>();
+        const childTasks = new Map<string, Promise<void>>();
+        const launchChildren = (ids: string[]) => {
+          for (const childId of ids) if (!launched.has(childId)) {
+            launched.add(childId);
+            childTasks.set(childId, runBranch(childId).catch(() => {})); // failures stop the tree via stop()
+          }
+        };
+        // An early-delivery parent may submit while siblings are still running;
+        // their branches finish and record their reports before this one returns.
+        const drainChildren = async () => { await Promise.allSettled([...childTasks.values()]); };
+        const earlyDeliver = async (ids: string[], restarting: boolean): Promise<LifecycleInput> => {
+          launchChildren(ids);
+          for (;;) {
+            branchSignal.throwIfAborted();
+            // Register the waiter before checking state: a child settling in
+            // between must wake this loop, not slip past it.
+            const waiting = workflow.waitDelivery(id, branchSignal);
+            const results = workflow.deliverReady(id);
+            if (results) { waiting.cancel(); return childPrompt(results, restarting); }
+            const outstanding = (workflow.instance(id).waitingFor ?? [])
+              .filter(childId => !["completed", "skipped"].includes(workflow.instance(childId).status));
+            if (!outstanding.length) { waiting.cancel(); throw new Error("Early delivery found no outstanding child reports"); }
+            await waiting;
+          }
+        };
         let prompt: LifecycleInput;
         if (children.length) {
-          await runChildren(children);
-          prompt = childPrompt(workflow.resume(id), true);
+          prompt = instance.earlyDelivery ? await earlyDeliver(children, true)
+            : (await runChildren(children), childPrompt(workflow.resume(id), true));
         } else if (instance.waitingFor) {
-          prompt = childPrompt(instance.waitingFor.map(childId => workflow.childResult(childId)), true);
+          if (instance.earlyDelivery) {
+            workflow.resumeDelivery(id);
+            prompt = await earlyDeliver(instance.waitingFor, true);
+          } else {
+            prompt = childPrompt(instance.waitingFor.map(childId => workflow.childResult(childId)), true);
+          }
         } else if (resumeFile) {
           prompt = { event: "restart", message: { tools: [],
             text: `FLOOR restarted. Continue the current assignment from the saved conversation. ${restartAdvice}` } };
@@ -167,14 +201,18 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
           options.checkBudget?.();
           branchSignal.throwIfAborted();
           const children = workflow.settle(id, messages);
-          if (!children.length) return;
+          if (!children.length) { await drainChildren(); return; }
           // Every branch acquires its own seat; the waiting parent already released its lease.
-          await runChildren(children);
-          prompt = childPrompt(workflow.resume(id));
+          prompt = instance.earlyDelivery ? await earlyDeliver(children, false)
+            : (await runChildren(children), childPrompt(workflow.resume(id)));
         }
         // @relation(RF-SW-FLOOR-013, scope=range_end)
       } catch (error) {
-        if (workflow.instance(id).status === "skipped") return;
+        const settled = workflow.instance(id);
+        if (settled.status === "skipped") return;
+        // A branch-budget expiry ends only this branch; the timed_out report
+        // reaches the parent through the normal delivery path.
+        if (settled.status === "completed" && settled.result?.status === "timed_out") return;
         stop(error);
         throw error;
       } finally {

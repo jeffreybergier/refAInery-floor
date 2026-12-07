@@ -809,7 +809,7 @@ test('the active configuration is shaped for the settings view', async t => {
     config = await sessions.operate({ op: 'config', query: 'refresh=1' });
   }
   assert.equal(config.rootAgent, 'orchestrator');
-  assert.equal(config.toolCatalogVersion, 'refainery-tools-v16');
+  assert.equal(config.toolCatalogVersion, 'refainery-tools-v17');
   assert.equal(config.pi.version, '1.7.3');
   assert.equal(typeof config.pi.catalog.probedAt, 'number');
   assert.deepEqual(config.agents.map(agent => agent.id), ['orchestrator', 'worker', 'grantee', 'modelled']);

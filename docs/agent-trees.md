@@ -1,6 +1,6 @@
 # Config-defined agents and scoped goals
 
-Current inherited catalogs use config schema v3 and **tool protocol v16**.
+Current inherited catalogs use config schema v3 and **tool protocol v17**.
 Every instance owns one assigned goal. The user supplies the root goal; a parent
 supplies a child's goal through `spawn_agent`. Definitions such as orchestrator,
 implementer and tester are configuration, not runtime roles.
@@ -57,9 +57,17 @@ ends the assignment immediately.
 ## Delegation and automatic result delivery
 
 `spawn_agent` accepts exactly `kind`, `title` (nonblank, up to 128 Unicode code
-points), and `goal` (the complete child objective). The immediate result is a
-receipt containing `agentID`, `title` and `status: "staged"`, not the child's report.
-Model selection belongs to the definition, not the call.
+points), `goal` (the complete child objective), and two optional delivery and
+time controls: `resumeOnCompletion` (deliver each child report as it arrives
+instead of joining the whole round; one round must use a single policy) and
+`budgetMs` (a per-branch wall-clock budget, 1_000–86_400_000 ms). The immediate
+result is a receipt containing `agentID`, `title` and `status: "staged"`, not
+the child's report. Model selection belongs to the definition, not the call.
+A branch budget clock starts when the child is admitted to its conversation,
+so queue waits never extend it. Near expiry the worker receives a wrap-up
+notice and delegation is disabled; at expiry only that branch ends with a
+`timed_out` result and an honest unfinished-work report, while siblings keep
+running. The root time bound remains a hard ceiling over all branches.
 
 A parent can make multiple `spawn_agent` calls in one assistant tool round,
 including alongside ordinary tools. Those calls are independent, not an
