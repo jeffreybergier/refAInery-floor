@@ -6,7 +6,9 @@ import { budgetCheckIntervalMs, budgetElapsedMs, budgetNoticeIntervalMs, budgetW
 import type { CommandKey, CommandReceipts, CoordinatorState, RequestRecord } from "./coordinator-state.ts";
 
 export type SteeringKind = "steer" | "wrap-up";
+// @relation(RF-SW-FLOOR-179, scope=line, role=Implementation)
 export const steeringLimit = 16;
+// @relation(RF-SW-FLOOR-180, scope=line, role=Implementation)
 const wrapUpMessage = "Wrap up now. Do not expand your assignment or start new delegation. Summarize what you accomplished and what remains. Call update_goal now with an honest status and report; do not claim completion for unfinished work.";
 const skipReport = "Skipped by Wrap up before the assignment started.";
 type Delivery = "pending" | "delivered" | "not-delivered";
@@ -95,9 +97,11 @@ export class AgentWorkflow {
   get workerLock() { return this.db.workerLock; }
   private save() { this.db.checkpoint(this.state, false); }
 
+  // @relation(RF-SW-FLOOR-180, scope=line, role=Implementation)
   get wrappingUp() { return this.state.steering?.some(item => item.kind === "wrap-up") ?? false; }
 
   // @relation(RF-SW-FLOOR-178, scope=line, role=Implementation)
+  // @relation(RF-SW-FLOOR-179, RF-SW-FLOOR-180, scope=range_start, role=Implementation)
   steer(kind: SteeringKind, message: string | undefined, key: CommandKey): CommandReceipts["steer"] | undefined {
     return this.applySteering(kind, message, key.id, key);
   }
@@ -123,12 +127,15 @@ export class AgentWorkflow {
     this.db.checkpoint(this.state, false, key && { key, receipt });
     return receipt;
   }
+  // @relation(RF-SW-FLOOR-179, RF-SW-FLOOR-180, scope=range_end)
 
+  // @relation(RF-SW-FLOOR-179, scope=range_start, role=Implementation)
   instructions(id: string) {
     return (this.state.steering ?? []).filter(item => item.targets[id] === "pending" || item.targets[id] === "delivered")
       .map(({ operationId, kind, message }) => ({ operationId, kind, message }));
   }
 
+  // @relation(RF-SW-FLOOR-179, scope=line, role=Implementation)
   confirmSteering(id: string, operations: string[]) {
     let changed = false;
     for (const item of this.state.steering ?? []) {
@@ -140,9 +147,11 @@ export class AgentWorkflow {
     if (changed) this.save();
   }
 
+  // @relation(RF-SW-FLOOR-179, scope=line, role=Implementation)
   private endDelivery(id: string) {
     for (const item of this.state.steering ?? []) if (item.targets[id] === "pending") item.targets[id] = "not-delivered";
   }
+  // @relation(RF-SW-FLOOR-179, scope=range_end)
   instance(id: string) {
     const agent = this.state.agents.find(agent => agent.id === id);
     if (!agent) throw new Error("Unknown agent instance");

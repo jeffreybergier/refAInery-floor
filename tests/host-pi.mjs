@@ -301,6 +301,7 @@ test('FLOOR cancels a hung bounded provider call after the grace period', { skip
   assert.equal(f.calls.length, 1);
 });
 
+// @relation(RF-SWT-FLOOR-153, scope=line, role=Test)
 test('GOAL Desk steering reaches a running child, a queued sibling and their waiting root', { skip: nocSkip, timeout: 30_000 }, async t => {
   const marker = 'STEERING-MARKER-70';
   const f = await fixture(t, async (call, n) => {
@@ -333,6 +334,7 @@ test('GOAL Desk steering reaches a running child, a queued sibling and their wai
   assert.equal((await desk.action('steer', 'after', marker)).status, 409);
 });
 
+// @relation(RF-SWT-FLOOR-154, scope=line, role=Test)
 test('GOAL Desk Wrap up skips queued children and survives coordinator restart', { skip: nocSkip, timeout: 30_000 }, async t => {
   const held = Promise.withResolvers();
   const f = await fixture(t, async (call, n) => {
@@ -368,6 +370,7 @@ test('GOAL Desk Wrap up skips queued children and survives coordinator restart',
   assert.deepEqual(f.fixtureErrors, []);
 });
 
+// @relation(RF-SWT-FLOOR-154, scope=line, role=Test)
 test('GOAL Desk Wrap up skips staged assignments and carries instructions across a mixed-tool handoff', { skip: nocSkip, timeout: 30_000 }, async t => {
   const f = await fixture(t, async (call, n) => {
     if (n === 1) return [delegate('Staged assignment'), { name: 'bash', args: {
@@ -392,6 +395,7 @@ test('GOAL Desk Wrap up skips staged assignments and carries instructions across
   assert.deepEqual(f.fixtureErrors, []);
 });
 
+// @relation(RF-SWT-FLOOR-153, scope=line, role=Test)
 test('GOAL Desk reports non-delivery if the current model turn submits before steering can reach it', { skip: nocSkip, timeout: 30_000 }, async t => {
   const held = Promise.withResolvers();
   const f = await fixture(t, () => held.promise);
