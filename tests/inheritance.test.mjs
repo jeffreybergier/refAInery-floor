@@ -122,7 +122,7 @@ test('invalid inheritance, identities, messages and tool schemas fail before int
   await assert.rejects(loadAgentConfiguration(config), /missing or unreadable/);
 });
 
-// @relation(RF-SWT-FLOOR-059, RF-SWT-FLOOR-067, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-059, RF-SWT-FLOOR-067, RF-SYST-017, scope=line, role=Test)
 test('native startup rejects removed skill grants and tool names before launching Pi', async t => {
   const { config, definitions, save } = await setup(t);
   const env = { ...process.env, REFAINERY_CONFIG_DIR: config, REFAINERY_PI_BIN: '/invalid-fixture-pi' };

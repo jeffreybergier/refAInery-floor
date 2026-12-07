@@ -75,7 +75,7 @@ test("serves the session browser assets with correct types", async () => {
   }
 });
 
-// @relation(RF-SWT-FLOOR-064, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-064, RF-SYST-018, scope=line, role=Test)
 test("retired dashboards, assets, fixtures and reference are not web routes", async () => {
   for (const path of ['/goals', '/jobs/run-fixture', '/sessions', '/assets/launch.js', '/assets/job.js', '/assets/job.css',
     '/assets/json-preview.js', '/v1', '/v1/', '/v2', '/v2/',
@@ -90,7 +90,7 @@ test("retired dashboards, assets, fixtures and reference are not web routes", as
   }
 });
 
-// @relation(RF-SWT-FLOOR-064, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-064, RF-SYST-018, scope=line, role=Test)
 test("HEAD returns asset metadata without a response body", async () => {
   const response = await fetch(origin, { method: "HEAD" });
   assert.equal(response.status, 200);
@@ -98,7 +98,7 @@ test("HEAD returns asset metadata without a response body", async () => {
   assert.equal(await response.text(), "");
 });
 
-// @relation(RF-SWT-FLOOR-064, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-064, RF-SYST-018, scope=line, role=Test)
 test("unknown paths and traversal cannot expose application files", async () => {
   for (const path of ["/missing", "/source/server.ts", "/package.json",
     "/.env", "/storage", "/config", "/assets/../../package.json",
@@ -121,7 +121,7 @@ test("read receipts need a session index", async () => {
   assert.equal(response.status, 503);
 });
 
-// @relation(RF-SWT-FLOOR-064, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-064, RF-SYST-018, scope=line, role=Test)
 test("unsupported methods are rejected", async () => {
   const response = await fetch(origin, { method: "POST", body: "hello" });
   assert.equal(response.status, 405);

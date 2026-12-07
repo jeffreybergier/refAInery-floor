@@ -1,7 +1,7 @@
 // Read receipts are durable user data; the transcript itself is never copied here.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { appendFile, mkdtemp, rm, stat } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -55,7 +55,7 @@ const markAll = origin => fetch(`${origin}/api/pi-sessions/read`, { method: 'POS
 const list = async origin => Object.fromEntries((await (await fetch(`${origin}/api/pi-sessions`)).json())
   .sessions.map(item => [item.sessionId, item]));
 
-// @relation(RF-SWT-FLOOR-035, RF-SWT-FLOOR-036, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-035, RF-SWT-FLOOR-036, RF-SYST-011, scope=line, role=Test)
 test('the session list reports unread state and marks receipts for the current transcript', async t => {
   const f = await sessionService(t);
   const { origin } = await serve(t, f);
@@ -134,6 +134,36 @@ test('receipts written before the merge are copied into the coordinator database
   assert.deepEqual([...(await after.all()).keys()], ['key-a', 'key-b']);
 });
 
+// @relation(RF-SYST-016, scope=line, role=Test)
+test('removing the disposable index rebuilds the same sessions, transcript and receipts', async t => {
+  const f = await sessionService(t);
+  const first = await serve(t, f, join(f.root, 'cache-a'));
+  assert.equal((await markAll(first.origin)).status, 200);
+  const baseline = await list(first.origin);
+  const detail = await (await fetch(`${first.origin}/api/pi-sessions/${baseline.desktop.key}`)).json();
+  const transcripts = { managed: await readFile(f.managed, 'utf8'), desktop: await readFile(f.desktop, 'utf8') };
+  await first.stop();
+
+  // The index is disposable: remove it entirely while the native transcripts and the
+  // receipt store stay untouched, then serve again from a fresh, empty cache.
+  await rm(join(f.root, 'cache-a'), { recursive: true, force: true });
+  const second = await serve(t, f, join(f.root, 'cache-b'));
+  const rebuilt = await list(second.origin);
+  assert.deepEqual(Object.keys(rebuilt), Object.keys(baseline));
+  for (const id of Object.keys(baseline)) {
+    assert.equal(rebuilt[id].key, baseline[id].key, `${id}: each key comes from the session's own path`);
+    assert.equal(rebuilt[id].title, baseline[id].title);
+    assert.equal(rebuilt[id].unread, false, 'the durable receipt still applies after a rebuild');
+    assert.equal(rebuilt[id].readAt, baseline[id].readAt);
+  }
+  assert.equal(await readFile(f.managed, 'utf8'), transcripts.managed, 'nothing wrote back to the native history');
+  assert.equal(await readFile(f.desktop, 'utf8'), transcripts.desktop);
+  const after = await (await fetch(`${second.origin}/api/pi-sessions/${baseline.desktop.key}`)).json();
+  assert.deepEqual(after.entries, detail.entries, 'the detail still comes from the unchanged native file');
+  assert.equal(after.summary.readAt, detail.summary.readAt);
+});
+
+// @relation(RF-SYST-011, scope=line, role=Test)
 test('receipts survive a rebuilt index and still notice entries saved afterwards', async t => {
   const f = await sessionService(t);
   const first = await serve(t, f, join(f.root, 'cache-a'));

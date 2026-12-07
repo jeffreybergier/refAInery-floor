@@ -20,7 +20,7 @@ const stubDispatch = () => ({
   requestStatus: () => undefined,
 });
 
-// @relation(RF-SWT-FLOOR-043, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-043, RF-SYST-013, scope=line, role=Test)
 test('the control listener chmods its socket to 0600 before reporting readiness and serves one JSON frame per connection', async t => {
   const root = await mkdtemp(join(tmpdir(), 'refainery-control-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -34,7 +34,7 @@ test('the control listener chmods its socket to 0600 before reporting readiness 
   assert.equal(await controlRequest({ type: 'unknown' }, path), 'rejected: Unknown control command');
 });
 
-// @relation(RF-SWT-FLOOR-043, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-043, RF-SYST-013, scope=line, role=Test)
 test('the control listener refuses to replace a non-socket entry and leaves it untouched', async t => {
   const root = await mkdtemp(join(tmpdir(), 'refainery-control-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -44,7 +44,7 @@ test('the control listener refuses to replace a non-socket entry and leaves it u
   assert.equal(await readFile(path, 'utf8'), 'not a socket', 'the foreign entry is never replaced');
 });
 
-// @relation(RF-SWT-FLOOR-043, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-043, RF-SYST-013, scope=line, role=Test)
 test('a private service directory is still no license to adopt a non-socket default control path', async t => {
   const root = await mkdtemp(join(tmpdir(), 'refainery-control-dir-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -58,7 +58,7 @@ test('a private service directory is still no license to adopt a non-socket defa
   assert.equal(await readFile(join(native, 'control.sock'), 'utf8'), 'x');
 });
 
-// @relation(RF-SWT-FLOOR-043, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-043, RF-SYST-013, scope=line, role=Test)
 test('the default control path requires a service directory with no group or other access', async t => {
   const root = await mkdtemp(join(tmpdir(), 'refainery-control-dir-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -88,7 +88,7 @@ process.exit(0);
   });
 }
 
-// @relation(RF-SWT-FLOOR-041, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-041, RF-SYST-012, scope=line, role=Test)
 test('the native entry point rejects every bind except 127.0.0.1 and 0.0.0.0 before listening', async t => {
   const sandbox = await entrypointSandbox(t);
   for (const bind of ['10.0.0.1', 'example.com', '::1', 'localhost', '127.0.0.2', '']) {
@@ -104,7 +104,7 @@ test('the native entry point rejects every bind except 127.0.0.1 and 0.0.0.0 bef
   }
 });
 
-// @relation(RF-SWT-FLOOR-041, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-041, RF-SYST-012, scope=line, role=Test)
 test('the native entry point accepts 127.0.0.1 and 0.0.0.0 and defaults to 127.0.0.1 without a configured bind', async t => {
   const sandbox = await entrypointSandbox(t);
   const accepted = [];

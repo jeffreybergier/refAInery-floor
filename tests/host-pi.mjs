@@ -510,7 +510,7 @@ test('PAT-free local NOC cancellation remains durable across a FLOOR restart', {
 
 function toolNames(call) { return call.body.tools.map(tool => tool.function.name).sort(); }
 
-// @relation(RF-SWT-FLOOR-031, RF-SWT-FLOOR-032, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-031, RF-SWT-FLOOR-032, RF-SYST-010, scope=line, role=Test)
 test('web follow-up resumes one ordinary Pi transcript and guards concurrent sends', { timeout: 30_000 }, t => followupScenario(t, false));
 test('NOC follow-up resumes the same transcript through headless FLOOR', { skip: nocSkip, timeout: 30_000 }, t => followupScenario(t, true));
 
@@ -583,7 +583,7 @@ async function followupScenario(t, useNoc) {
   assert.equal(f.calls.length, 3);
 }
 
-// @relation(RF-SWT-FLOOR-025, RF-SWT-FLOOR-026, RF-SWT-FLOOR-028, RF-SWT-FLOOR-044, RF-SWT-FLOOR-062, RF-SWT-FLOOR-063, RF-SYST-014, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-025, RF-SWT-FLOOR-026, RF-SWT-FLOOR-028, RF-SWT-FLOOR-044, RF-SWT-FLOOR-062, RF-SWT-FLOOR-063, RF-SYST-007, RF-SYST-008, RF-SYST-014, scope=line, role=Test)
 test('host process delegates, reacts, saves native sessions, and allows interactive takeover', { timeout: 30_000 }, async t => {
   const f = await fixture(t, (call, n) => {
     assert.equal(call.auth, 'Bearer ' + f.fixtureKey);
@@ -699,6 +699,7 @@ test('host process delegates, reacts, saves native sessions, and allows interact
   }
   assert.doesNotMatch(parent + child, new RegExp(f.fixtureKey));
   const head = JSON.parse(parent.split('\n', 1)[0]);
+  // @relation(RF-SYST-009, scope=line, role=Test)
   await assert.rejects(access(join(head.cwd, 'unsafe-batch-marker')), { code: 'ENOENT' });
   assert.deepEqual(await readdir(f.workspace), [], 'no per-request directories or files were created');
   assert.deepEqual(await readdir(f.storage), ['saved.txt']);

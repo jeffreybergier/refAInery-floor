@@ -632,6 +632,7 @@ test('keys each session by its own path and stops serving detail once that ident
   assert.equal(await missingRoot.revision(before.desktop.key), null);
 });
 
+// @relation(RF-SYST-012, scope=line, role=Test)
 test('the same page and session data are available on both binds regardless of client address', async t => {
   const f = await fixture(t);
   function make(bind) {

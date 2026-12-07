@@ -29,7 +29,7 @@ async function waitForClose(events, followups, watching) {
   }
 }
 
-// @relation(RF-SWT-FLOOR-047, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-047, RF-SYST-015, scope=line, role=Test)
 test('follow-up reservations cap at four, are held across resolution, and free when children close', async t => {
   const events = new EventEmitter();
   const followups = new SessionFollowups(() => events.emit('changed'));

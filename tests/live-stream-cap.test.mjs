@@ -15,7 +15,7 @@ class Response extends EventEmitter {
   end() { this.emit('close'); }
 }
 
-// @relation(RF-SWT-FLOOR-046, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-046, RF-SYST-015, scope=line, role=Test)
 test('event stream registry caps clients at 64 and frees slots when streams close', async t => {
   const root = await mkdtemp(join(tmpdir(), 'refainery-live-cap-'));
   t.after(() => rm(root, { recursive: true, force: true }));
