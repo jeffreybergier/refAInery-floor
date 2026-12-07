@@ -84,6 +84,7 @@ export class HostAdapter {
         if (!ready || !worker) throw new Error("Pi worker is not initialized");
         if (["phase", "steering", "steeringContext", "tool"].includes(request.type)) this.checkBudget();
         if (request.type === "phase") return worker.startPhase();
+        // @relation(RF-SW-FLOOR-179, scope=range_start, role=Implementation)
         if (request.type === "steering" || request.type === "steeringContext") {
           worker.assertActive();
           if (request.type === "steering") return { instructions: this.workflow.instructions(binding.instanceId),
@@ -94,6 +95,7 @@ export class HostAdapter {
           this.workflow.confirmSteering(binding.instanceId, request.operations as string[]);
           return;
         }
+        // @relation(RF-SW-FLOOR-179, scope=range_end)
         if (request.type === "handoff" && typeof request.assistantEntryId === "string" && request.assistantEntryId &&
             typeof request.controlledAbort === "boolean") {
           worker.stageHandoff(request.assistantEntryId, request.controlledAbort); return;

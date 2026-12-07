@@ -275,6 +275,7 @@ export class RequestDispatcher implements WebDispatch {
   // @relation(RF-SW-FLOOR-139, scope=line, role=Implementation)
   async cancel(requestId: string) { this.recordCancellation(requestId); }
 
+  // @relation(RF-SW-FLOOR-179, RF-SW-FLOOR-180, scope=range_start, role=Implementation)
   steerCommand(requestId: string, kind: SteeringKind, message: string | undefined, id: string) {
     const key = this.commandKey(id, [requestId, kind, message]);
     const original = this.replay("steer", key);
@@ -289,7 +290,9 @@ export class RequestDispatcher implements WebDispatch {
     if (kind === "wrap-up") control.skipUnstarted();
     return receipt;
   }
+  // @relation(RF-SW-FLOOR-179, RF-SW-FLOOR-180, scope=range_end)
 
+  // @relation(RF-SW-FLOOR-179, scope=range_start, role=Implementation)
   steeringStatus(row: QueueItem) {
     const run = row.runId ? this.runtime?.db.workflow(row.runId) : undefined;
     // @relation(RF-SW-FLOOR-177, scope=range_start, role=Implementation)
@@ -323,6 +326,7 @@ export class RequestDispatcher implements WebDispatch {
         targets: run.agents.filter(agent => targets[agent.id]).map(agent => ({ id: agent.id, title: agent.title,
           state: targets[agent.id] === "pending" && run.status !== "running" ? "not-delivered" : targets[agent.id],
           skipped: agent.status === "skipped" })) })) };
+    // @relation(RF-SW-FLOOR-179, scope=range_end)
   }
   // @relation(RF-SW-FLOOR-139, scope=range_start, role=Implementation)
   private recordCancellation(requestId: string, command?: CommandKey) {
