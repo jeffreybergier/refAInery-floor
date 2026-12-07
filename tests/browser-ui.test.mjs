@@ -24,7 +24,12 @@ function makeNode(tag) {
     hidden: false,
     title: '',
     setAttribute(name, value) { this.attributes[name] = String(value); },
-    append(...nodes) { for (const child of nodes) { child.parent = this; this.children.push(child); } },
+    append(...nodes) {
+      for (let child of nodes) {
+        if (typeof child !== 'object') child = { textContent: String(child), children: [], parent: null };
+        child.parent = this; this.children.push(child);
+      }
+    },
     appendChild(child) { this.append(child); return child; },
     insertBefore(child, before) {
       const index = before ? this.children.indexOf(before) : -1;
@@ -43,6 +48,10 @@ function makeNode(tag) {
     querySelectorAll() { return []; },
     closest() { return null; },
     focus() {},
+    showModal() { this.modalOpen = true; },
+    close() { this.modalOpen = false; },
+    reportValidity() { return true; },
+    setCustomValidity(message) { this.customValidity = message; },
     get firstElementChild() { return this.children[0] ?? null; },
   };
   return node;
@@ -78,10 +87,15 @@ function makeContext({ fetchImpl } = {}) {
     addEventListener() {}
     close() { this.closed = true; }
   }
+  const sessionStore = new Map();
+  class StubOption { constructor(text, value) { this.textContent = String(text); this.value = value; } }
   const sandbox = {
     document, location, window,
     Event: StubEvent, CustomEvent: StubEvent, EventSource: StubEventSource,
+    Option: StubOption,
     localStorage: { getItem: () => null, setItem() {} },
+    sessionStorage: { getItem: key => sessionStore.get(key) ?? null, setItem: (key, value) => sessionStore.set(key, String(value)), removeItem: key => sessionStore.delete(key) },
+    crypto: { getRandomValues: array => array.map((_, index) => index + 1) },
     setInterval: () => 0, clearInterval: () => {},
     fetch: fetchImpl ?? (async () => ({ ok: true, json: async () => ({ sessions: [] }) })),
     console,
@@ -110,6 +124,18 @@ const loadListPage = async options => {
   return harness;
 };
 
+// The home page loads submit-goal.js after the list scripts share their globals;
+// load it as its own script and let the deferred startup work settle.
+const loadGoalPage = async fetchImpl => {
+  const harness = await loadListPage({ fetchImpl });
+  vm.runInContext(source('submit-goal.js'), harness.context, { filename: 'submit-goal.js' });
+  for (let round = 0; round < 5; round++) await new Promise(resolve => setTimeout(resolve, 0));
+  return harness;
+};
+
+const flush = async () => { for (let round = 0; round < 5; round++) await new Promise(resolve => setTimeout(resolve, 0)); };
+const walk = node => [node, ...node.children.flatMap(walk)];
+const goalRowText = list => list.children.map(row => walk(row).map(node => node.textContent).join(' | ')).join(' ;; ');
 const plain = value => JSON.parse(JSON.stringify(value));
 const session = (key, extra = {}) => ({
   key, title: key, cwd: '/tmp/work', modified: 1000, unread: false,
@@ -306,3 +332,121 @@ test('session filtering is a case-insensitive substring intersected with view an
     'the Pi view with unread-only keeps only unmanaged unread rows');
 });
 // @relation(RF-SWT-FLOOR-142, scope=range_end)
+
+// @relation(RF-SWT-FLOOR-148, scope=range_start, role=Test)
+test('active goals render from queue state alone and a stale HTTP refresh never replaces a newer queue event', async () => {
+  const goal = (id, extra = {}) => ({ id, title: `Goal ${id}`, status: 'queued', rootAgent: 'orchestrator',
+    priority: 'background', cancelRequested: false, ...extra });
+  let listed = [goal('request-a')];
+  let hold = false, release;
+  const { page, nodesById, sandbox } = await loadGoalPage(async url => {
+    if (url === '/api/requests') {
+      if (hold) return new Promise(resolve => { release = resolve; });
+      return { ok: true, json: async () => ({ requests: listed }) };
+    }
+    if (url.startsWith('/api/pi-sessions')) return { ok: true, json: async () => ({ sessions: [] }) };
+    throw new Error(`unexpected GET ${url}`);
+  });
+  const list = nodesById.get('active-goals-list');
+  const emit = (name, detail) => { for (const handler of sandbox.window.listeners[name] ?? []) handler({ detail }); };
+
+  assert.equal(list.children.length, 1, 'the active goal renders without any session row');
+  assert.match(goalRowText(list), /Goal request-a \| queued · orchestrator · background/);
+  assert.equal(walk(list).some(node => node.tagName === 'a'), false, 'no session link exists while the root session is absent');
+
+  page.applySnapshot([session('k1', { managed: { requestId: 'request-a', agentId: 'agent-001' } })]);
+  emit('refainery-sessions');
+  await flush();
+  const link = walk(list).find(node => node.tagName === 'a');
+  assert.ok(link, 'the managed root session must link its goal row');
+  assert.equal(link.textContent, 'Open session');
+  assert.equal(link.href, page.sessionURL('k1'));
+  assert.equal(link.dataset.requestId, 'request-a');
+
+  // A queue event is newer than any in-flight HTTP refresh: the late response is dropped.
+  emit('refainery-queue', [goal('request-c')]);
+  assert.match(goalRowText(list), /Goal request-c/);
+  hold = true;
+  for (const handler of nodesById.get('session-refresh').listeners.click ?? []) handler({});
+  emit('refainery-queue', [goal('request-d')]);
+  release({ ok: true, json: async () => ({ requests: [goal('request-c')] }) });
+  await flush();
+  assert.match(goalRowText(list), /Goal request-d/, 'the newer queue event must survive the stale refresh');
+  assert.doesNotMatch(goalRowText(list), /Goal request-c/);
+});
+// @relation(RF-SWT-FLOOR-148, scope=range_end)
+
+// @relation(RF-SWT-FLOOR-149, scope=range_start, role=Test)
+test('an accepted web goal is tracked to its root session or its settled status without claiming a transcript', async () => {
+  let listed = [], requestStatus = 'queued';
+  const posts = [];
+  const { page, nodesById, sandbox } = await loadGoalPage(async (url, init) => {
+    if (url === '/api/agents') return { ok: true, json: async () => ({ agents: [{ id: 'orchestrator', name: 'Orchestrator' }], rootAgent: 'orchestrator' }) };
+    if (url === '/api/status') return { ok: true, json: async () => ({ enabled: true }) };
+    if (url === '/api/requests' && init?.method === 'POST') {
+      posts.push(JSON.parse(init.body));
+      return { ok: true, json: async () => ({ requestId: 'request-n1', runId: 'run-n1', status: 'queued' }) };
+    }
+    if (url === '/api/requests') return { ok: true, json: async () => ({ requests: listed }) };
+    if (url === '/api/requests/request-n1') return { ok: true, json: async () => ({ status: requestStatus }) };
+    if (url.startsWith('/api/pi-sessions')) return { ok: true, json: async () => ({ sessions: [] }) };
+    throw new Error(`unexpected ${init?.method ?? 'GET'} ${url}`);
+  });
+  const nodes = nodesById;
+  const emit = (name, detail) => { for (const handler of sandbox.window.listeners[name] ?? []) handler({ detail }); };
+
+  for (const handler of nodes.get('open-goal').listeners.click ?? []) await handler({});
+  await flush();
+  assert.equal(nodes.get('goal-dialog').modalOpen, true);
+  assert.equal(nodes.get('send-goal').disabled, false, 'the discovered catalog and enabled coordinator ready the form');
+
+  nodes.get('goal-prompt').value = 'Ship the fixture';
+  nodes.get('root-agent').value = 'orchestrator';
+  nodes.get('goal-priority').value = 'background';
+  const event = { preventDefault() {} };
+  for (const handler of nodes.get('goal-form').listeners.submit ?? []) await handler(event);
+  await flush();
+
+  // The stub crypto yields bytes 1..16, so the retry identity is fully deterministic.
+  assert.deepEqual(posts, [{ prompt: 'Ship the fixture', rootAgent: 'orchestrator', priority: 'background',
+    sourceRequestId: '0102030405060708090a0b0c0d0e0f10' }]);
+  assert.equal(nodes.get('goal-dialog').modalOpen, false, 'a confirmed submission closes the dialog');
+  assert.equal(nodes.get('goal-prompt').value, '');
+  assert.equal(nodes.get('goal-notice').hidden, false);
+  assert.equal(nodes.get('goal-notice').textContent, 'Goal accepted. The session will appear once Pi starts and saves it.',
+    'acceptance must not claim a transcript exists');
+
+  // The accepted goal links as soon as its managed root session is listed.
+  page.applySnapshot([session('k9', { managed: { requestId: 'request-n1', agentId: 'agent-001' } })]);
+  emit('refainery-sessions');
+  await flush();
+  const link = walk(nodes.get('goal-notice')).find(node => node.tagName === 'a');
+  assert.ok(link, 'the tracked goal must offer its root session link');
+  assert.equal(link.href, page.sessionURL('k9'));
+
+  // A goal that settles without a saved root session reports its status instead.
+  const other = await loadGoalPage2(requestStatus = 'complete');
+  assert.match(other, /Goal complete\. No Pi session is indexed yet\./);
+
+  async function loadGoalPage2(status) {
+    requestStatus = status;
+    const harness = await loadGoalPage(async (url, init) => {
+      if (url === '/api/agents') return { ok: true, json: async () => ({ agents: [{ id: 'orchestrator', name: 'Orchestrator' }], rootAgent: 'orchestrator' }) };
+      if (url === '/api/status') return { ok: true, json: async () => ({ enabled: true }) };
+      if (url === '/api/requests' && init?.method === 'POST') return { ok: true, json: async () => ({ requestId: 'request-n1', status: 'queued' }) };
+      if (url === '/api/requests') return { ok: true, json: async () => ({ requests: [] }) };
+      if (url === '/api/requests/request-n1') return { ok: true, json: async () => ({ status }) };
+      if (url.startsWith('/api/pi-sessions')) return { ok: true, json: async () => ({ sessions: [] }) };
+      throw new Error(`unexpected ${init?.method ?? 'GET'} ${url}`);
+    });
+    for (const handler of harness.nodesById.get('open-goal').listeners.click ?? []) await handler({});
+    await flush();
+    harness.nodesById.get('goal-prompt').value = 'Settle without a session';
+    harness.nodesById.get('root-agent').value = 'orchestrator';
+    harness.nodesById.get('goal-priority').value = 'background';
+    for (const handler of harness.nodesById.get('goal-form').listeners.submit ?? []) await handler({ preventDefault() {} });
+    await flush();
+    return harness.nodesById.get('goal-notice').textContent;
+  }
+});
+// @relation(RF-SWT-FLOOR-149, scope=range_end)

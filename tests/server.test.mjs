@@ -136,6 +136,30 @@ test("security headers restrict the page to local resources", async () => {
   assert.equal(response.headers.get("referrer-policy"), "no-referrer");
 });
 
+// @relation(RF-SWT-FLOOR-150, scope=range_start, role=Test)
+test("every response carries the anti-sniffing and no-referrer defaults before any route answers", async () => {
+  const labeled = async (response, route) => {
+    assert.equal(response.headers.get("x-content-type-options"), "nosniff", route);
+    assert.equal(response.headers.get("referrer-policy"), "no-referrer", route);
+  };
+  // Success, assets, HEAD metadata, route misses and method rejections all carry the defaults.
+  await labeled(await fetch(origin), "GET /");
+  await labeled(await fetch(origin + "/assets/session-ui.js"), "GET asset");
+  await labeled(await fetch(origin + "/assets/session-ui.js", { method: "HEAD" }), "HEAD asset");
+  await labeled(await fetch(origin + "/no-such-page"), "GET unknown path");
+  await labeled(await fetch(origin, { method: "POST", body: "hello" }), "POST home page");
+  // Rejections produced after routing keep the same defaults.
+  const submission = await fetch(origin + "/api/requests", { method: "POST",
+    headers: { Origin: origin, "Content-Type": "application/json", "X-Refainery-Request": "submit" }, body: '{"prompt":"x"}' });
+  assert.equal(submission.status, 503, "a factory without a dispatch refuses submissions");
+  await labeled(submission, "POST submission without dispatch");
+  const foreign = await fetch(origin + "/api/requests", { method: "POST",
+    headers: { Origin: "http://evil.example", "Content-Type": "application/json", "X-Refainery-Request": "submit" }, body: '{"prompt":"x"}' });
+  assert.equal(foreign.status, 403);
+  await labeled(foreign, "POST foreign origin");
+});
+// @relation(RF-SWT-FLOOR-150, scope=range_end)
+
 // ---------------------------------------------------------------------------
 // Routes whose data comes from the native session index, the live viewer and
 // the settings view. Fixtures are real Pi session files in a temporary root.
