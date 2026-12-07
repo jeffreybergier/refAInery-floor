@@ -610,6 +610,9 @@ try {
   const actions = panel.locator(':scope > .transcript-delegation-actions');
   assert.match(await actions.getByRole('link', { name: 'Open full session' }).getAttribute('href'), new RegExp(`/sessions/${childKey}\\?`));
   const moreChild = panel.locator(':scope > button').and(panel.getByRole('button', { name: 'Load more child entries' }));
+  await appendFile(rollup.childPath, jsonl(fixtureResponse('live-child', 'reply-51', 'Child-only live reply', 8, 14)));
+  await total('$0.095').waitFor();
+  await childCard.getByText('Child-only live reply', { exact: true }).waitFor();
   await moreChild.click();
   await childCard.getByText('Child reply 48', { exact: true }).waitFor();
   assert.equal(await panel.evaluate(node => node.querySelector('.transcript-child-timeline').contains(document.activeElement)), true);
@@ -617,13 +620,23 @@ try {
   await childCard.getByText('Child reply 51', { exact: true }).waitFor();
   const nested = childCard.locator('[data-delegation="agent-003"]');
   await nested.getByText('Grandchild reply', { exact: true }).waitFor();
-  await appendFile(rollup.childPath, jsonl(fixtureResponse('live-child', 'reply-51', 'Child-only live reply', 8, 14)));
-  await total('$0.095').waitFor();
-  await actions.getByRole('button', { name: 'Refresh child transcript' }).click();
-  await moreChild.click();
-  await childCard.getByText('Child reply 48', { exact: true }).waitFor();
-  await moreChild.click();
+  const childTimeline = panel.locator(':scope > .transcript-child-timeline').first();
+  await childTimeline.locator(':scope > :last-child').getByText('Child-only live reply', { exact: true }).waitFor();
+  assert.equal(await childCard.getByText('Child-only live reply', { exact: true }).count(), 1);
+  await appendFile(rollup.grandchildPath, jsonl(fixtureResponse('live-grandchild', 'end', 'Grandchild-only live reply')));
+  await nested.getByText('Grandchild-only live reply', { exact: true }).waitFor();
+
+  await page.goto(`${origin}/sessions/${rootKey}?order=desc`);
   await childCard.getByText('Child-only live reply', { exact: true }).waitFor();
+  assert.equal(await childCard.getByText('Child reply 0', { exact: true }).count(), 0);
+  await appendFile(rollup.childPath, jsonl(fixtureResponse('live-newest', 'live-child', 'Newest live child reply')));
+  await childTimeline.locator(':scope > :first-child').getByText('Newest live child reply', { exact: true }).waitFor();
+  for (let i = 0; i < 3 && await moreChild.isVisible(); i++) {
+    await moreChild.click();
+    await panel.locator(':scope > .transcript-child-timeline[aria-busy="false"]').first().waitFor();
+  }
+  await childCard.getByText('Child reply 0', { exact: true }).waitFor();
+  assert.equal(await childCard.getByText('Child-only live reply', { exact: true }).count(), 1, 'older pages do not duplicate live entries');
 
   const alternate = page.getByRole('combobox', { name: 'Branch' });
   await alternate.selectOption({ index: 1 });

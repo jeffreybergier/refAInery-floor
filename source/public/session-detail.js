@@ -535,15 +535,15 @@ function delegationPanel(item, id, child, params, managed) {
   timeline.setAttribute('aria-label', 'Child transcript');
   timeline.setAttribute('role', 'region');
   const moreChild = element('button', 'Load more child entries', 'btn btn-sm btn-outline-secondary');
-  const refreshChild = element('button', 'Refresh child transcript', 'btn btn-sm btn-outline-secondary');
   const retry = element('button', 'Retry loading child entries', 'btn btn-sm btn-outline-secondary');
-  moreChild.type = refreshChild.type = retry.type = 'button';
-  actions.append(link, refreshChild, retry);
+  moreChild.type = retry.type = 'button';
+  actions.append(link, retry);
   panel.append(label, actions, message, timeline, moreChild);
   item.dataset.delegation = id;
   item.append(panel);
 
-  let request, shown, pageTip, nextOffset, failedOffset;
+  const desc = params.get('order') === 'desc';
+  let request, shown, cursor, pageTip, nextOffset, firstLive, failed;
   const render = () => {
     const tokenUsage = usageByAgent.get(id);
     const tokens = tokenUsage?.metrics.totalTokens.value != null ? `${recorded(tokenUsage, 'totalTokens')} tokens` : '';
@@ -551,10 +551,9 @@ function delegationPanel(item, id, child, params, managed) {
     const target = child?.transcript;
     link.hidden = !target;
     if (target) link.href = `${sessionURL(target.key)}?${params}`;
-    refreshChild.hidden = !target || !shown || shown === target.revision;
     moreChild.hidden = nextOffset == null;
-    moreChild.disabled = refreshChild.disabled = !!request;
-    retry.hidden = failedOffset == null;
+    moreChild.disabled = !!request;
+    retry.hidden = !failed;
     if (!target) message.textContent = 'No saved child transcript available.';
   };
   function update(next) {
@@ -562,28 +561,36 @@ function delegationPanel(item, id, child, params, managed) {
     if (changed) {
       request?.abort();
       timeline.removeAttribute('aria-busy');
-      request = shown = pageTip = nextOffset = failedOffset = undefined;
+      request = shown = cursor = pageTip = nextOffset = firstLive = failed = undefined;
       replaceCards(timeline);
       message.textContent = '';
     }
     child = next;
     render();
-    if (changed) void load();
+    refresh();
   }
-  async function load(offset = 0) {
+  function refresh() {
+    const target = child?.transcript;
+    if (target && target.revision !== shown && target.revision !== failed?.revision) {
+      void load(cursor ? 'live' : 'first');
+    }
+  }
+  async function load(mode = 'first', offset = 0) {
     const target = child?.transcript;
     if (!target || request || !item.isConnected) return;
     const pending = request = new AbortController();
-    failedOffset = undefined;
+    failed = undefined;
     const query = new URLSearchParams(params);
-    if (offset) {
+    if (mode === 'more') {
       query.set('offset', offset);
       if (pageTip) query.set('tip', pageTip);
-    }
-    const moveFocus = offset && document.activeElement === moreChild;
+    } else if (mode === 'live') query.set('after', cursor);
+    const moveFocus = mode === 'more' && document.activeElement === moreChild;
     render();
-    message.textContent = 'Loading child transcript…';
-    timeline.setAttribute('aria-busy', 'true');
+    if (mode !== 'live') {
+      message.textContent = 'Loading child transcript…';
+      timeline.setAttribute('aria-busy', 'true');
+    }
     try {
       const data = await read(`/api/pi-sessions/${target.key}?${query}`, pending.signal);
       if (pending.signal.aborted) return;
@@ -592,20 +599,37 @@ function delegationPanel(item, id, child, params, managed) {
           saved.runId !== managed.runId || saved.requestId !== managed.requestId) throw new Error('Saved child transcript is unavailable.');
       const batch = pageView(data, params);
       const first = batch.firstElementChild;
-      if (offset) timeline.append(batch);
-      else replaceCards(timeline, batch);
+      if (mode === 'more') {
+        // Fill the gap before entries that arrived while paging oldest-first.
+        timeline.insertBefore(batch, firstLive ?? null);
+        nextOffset = data.nextOffset;
+        if (nextOffset === null) firstLive = undefined;
+      } else {
+        if (mode === 'live' && !data.reset) {
+          if (desc) timeline.prepend(batch);
+          else {
+            if (nextOffset !== null && !firstLive) firstLive = first;
+            timeline.append(batch);
+          }
+        } else {
+          replaceCards(timeline, batch);
+          firstLive = undefined;
+          pageTip = data.pageTip;
+          nextOffset = data.nextOffset;
+        }
+        cursor = data.cursor;
+        // A burst can require several requests before this revision is fully shown.
+        if (!data.deltaMore) shown = target.revision;
+      }
       if (moveFocus && first && (document.activeElement === moreChild || document.activeElement === document.body)) {
         first.tabIndex = -1;
         first.focus();
       }
-      if (!offset) shown = target.revision;
-      pageTip = data.pageTip;
-      nextOffset = data.nextOffset;
       updateDelegations(timeline, data.delegations);
       message.textContent = timeline.hasChildNodes() ? '' : 'No child entries match this view.';
     } catch (error) {
       if (!pending.signal.aborted) {
-        failedOffset = offset;
+        failed = { mode, offset, revision: target.revision };
         message.textContent = error.message;
       }
     } finally {
@@ -613,12 +637,12 @@ function delegationPanel(item, id, child, params, managed) {
         request = undefined;
         timeline.setAttribute('aria-busy', 'false');
         render();
+        refresh();
       }
     }
   }
-  moreChild.addEventListener('click', () => void load(nextOffset));
-  refreshChild.addEventListener('click', () => void load());
-  retry.addEventListener('click', () => void load(failedOffset));
+  moreChild.addEventListener('click', () => void load('more', nextOffset));
+  retry.addEventListener('click', () => { if (failed) void load(failed.mode, failed.offset); });
   delegationCards.set(item, { update, render, abort: () => request?.abort() });
   render();
   // Start after the transcript page inserts the card, including nested and live pages.
