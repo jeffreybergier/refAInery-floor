@@ -212,14 +212,25 @@ test('busy HTTP intake forwards priority/retry identity and cancellation has the
   // @relation(RF-SWT-FLOOR-122, scope=line, role=Test)
   assert.deepEqual(submitted, [{ prompt: 'Urgent', rootAgent: 'orchestrator', priority: 'user-interactive', sourceRequestId: 'web-retry', timeBound: undefined }]);
   for (const extra of [{ priority: 'urgent' }, { priority: 1 }, { sourceRequestId: '' }, { sourceRequestId: '../key' }, { source: 'spoofed' },
-    { timeBound: '1h' }, { timeBound: '6h' }, { timeBound: 8 }, { timeBound: null }]) {
+    { timeBound: '1h' }, { timeBound: '6h' }, { timeBound: 8 }, { timeBound: null },
+    // @relation(RF-SWT-FLOOR-157, scope=line, role=Test)
+    { thinkingLevels: 'nope' }, { thinkingLevels: [] }, { thinkingLevels: { orchestrator: 'loud' } },
+    { thinkingLevels: { '../x': 'high' } }, { thinkingLevels: { orchestrator: 1 } },
+    // @relation(RF-SWT-FLOOR-157, scope=line, role=Test)
+  ]) {
     assert.equal((await post({ prompt: 'bad', ...extra })).status, 400);
   }
+  // @relation(RF-SWT-FLOOR-157, scope=range_start, role=Test)
+  // A well-shaped override map is forwarded untouched; the dispatcher owns semantics.
+  assert.equal((await post({ prompt: 'Thinking', thinkingLevels: { orchestrator: 'high' } })).status, 202);
+  assert.deepEqual(submitted.at(-1), { prompt: 'Thinking', rootAgent: 'orchestrator', priority: 'user-initiated',
+    sourceRequestId: undefined, timeBound: undefined, thinkingLevels: { orchestrator: 'high' } });
+  // @relation(RF-SWT-FLOOR-157, scope=range_end)
   const cancel = headers => fetch(origin + '/api/requests/request-queued/cancel', { method: 'POST', headers, body: '{}' });
   assert.equal((await cancel({ ...headers, Origin: 'http://evil.example' })).status, 403);
   assert.equal((await cancel(headers)).status, 200); assert.deepEqual(cancelled, ['request-queued']);
   assert.equal((await fetch(origin + '/api/requests/request-queued/cancel')).status, 404);
-  assert.equal(submitted.length, 1);
+  assert.equal(submitted.length, 2);
 });
 
 // @relation(RF-SWT-FLOOR-001, scope=line, role=Test)

@@ -7,7 +7,7 @@ import { once } from "node:events";
 import { CoordinatorState, IntakeConflict, activeStatus, type CommandKey, type CommandReceipts,
   type QueueItem, type QueueStatus } from "./coordinator-state.ts";
 import { ProviderScheduler, priorityRank, type Priority } from "./scheduler.ts";
-import { modelBinding, type FrozenModel } from "./models.ts";
+import { isThinkingLevel, isThinkingOverrideMap, modelBinding, type FrozenModel } from "./models.ts";
 import { loadAgentConfiguration, selectableRootCatalog, type AgentConfiguration } from "./agent-config.ts";
 import { runAgentTree, type RunOptions } from "./agent-runner.ts";
 import { configRoot, stateRoot, controlDirectory } from "../environment.ts";
@@ -23,7 +23,10 @@ import { budgetCheckIntervalMs, budgetElapsedMs, budgetWarningMs, defaultTimeBou
 // @relation(RF-SW-FLOOR-134, scope=range_start, role=Implementation)
 export const controlSocket = join(controlDirectory, "control.sock");
 export interface Acceptance { requestId: string; runId: string | null; status?: QueueStatus; timeBound?: TimeBound }
-export interface SubmitOptions { priority?: Priority; sourceRequestId?: string; source?: string; timeBound?: TimeBound }
+// @relation(RF-SW-FLOOR-183, scope=line, role=Implementation)
+export interface SubmitOptions { priority?: Priority; sourceRequestId?: string; source?: string; timeBound?: TimeBound;
+  /** Per-agent-kind thinking level overrides validated against the root's reachable tree. */
+  thinkingLevels?: Record<string, string>; }
 export interface WebDispatch {
   enabled(): boolean;
   busy(): boolean;
@@ -68,6 +71,23 @@ export class RequestDispatcher implements WebDispatch {
   // @relation(RF-SW-FLOOR-136, scope=range_start, role=Implementation)
   busy() { return this.active.size > 0; }
   catalog() { return this.runtime && selectableRootCatalog(this.runtime.agents); }
+  // @relation(RF-SW-FLOOR-182, scope=range_start, role=Implementation)
+  /** Per-agent model, thinking-level choices, and delegation edges for the intake UIs. */
+  thinkingCatalog() {
+    const runtime = this.runtime;
+    if (!runtime) return [];
+    return runtime.agents.agents.map(agent => {
+      const binding = modelBinding(agent.model, runtime.pi.defaultModel);
+      const model = runtime.models.find(candidate =>
+        candidate.provider === binding.provider && candidate.modelId === binding.model);
+      return { id: agent.id, name: agent.name, model: binding,
+        thinkingLevel: agent.thinkingLevel ?? null,
+        thinkingLevels: model?.thinkingLevels ?? [],
+        defaultThinkingLevel: model?.defaultThinkingLevel ?? null,
+        allowedAgents: agent.allowedAgents };
+    });
+  }
+  // @relation(RF-SW-FLOOR-182, scope=range_end)
   agents() { return this.runtime?.agents; }
   pi() { return this.runtime?.pi; }
   activeRequests() { return this.runtime?.db.active() ?? []; }
@@ -102,6 +122,8 @@ export class RequestDispatcher implements WebDispatch {
     const agents = await loadAgentConfiguration(configRoot);
     // @relation(RF-SW-FLOOR-138, scope=range_start, role=Implementation)
     const pi = await discoverHostPi(configRoot);
+    // @relation(RF-SW-FLOOR-182, scope=line, role=Implementation)
+    await pi.probeThinkingLevels(agents.agents);
     const { agents: definitions, models } = pi.resolve(agents.agents);
     // Unknown skill grants fail startup, before the service can accept work.
     if (definitions.some(agent => agent.skills !== undefined)) {
@@ -175,10 +197,12 @@ export class RequestDispatcher implements WebDispatch {
   }
   // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
   async submitCommand(goal: string, root: string | undefined, priority: Priority | undefined, source: string,
-    id: string, timeBound?: TimeBound) {
-    // The selected bound participates in retry identity alongside goal, root, and priority.
-    const key = this.commandKey(id, [goal, root, priority, timeBound ?? defaultTimeBound]);
-    return this.replay("submit", key) ?? this.submit(goal, root, { priority, source, timeBound }, key);
+    id: string, timeBound?: TimeBound, thinkingLevels?: Record<string, string>) {
+    // @relation(RF-SW-FLOOR-183, scope=line, role=Implementation)
+    // The selected bound and thinking overrides participate in retry identity alongside goal, root, and priority.
+    const key = this.commandKey(id, [goal, root, priority, timeBound ?? defaultTimeBound, thinkingLevels ?? null]);
+    // @relation(RF-SW-FLOOR-183, scope=line, role=Implementation)
+    return this.replay("submit", key) ?? this.submit(goal, root, { priority, source, timeBound, thinkingLevels }, key);
   }
   async submit(prompt: string, rootAgent?: string, options: SubmitOptions = {}, command?: CommandKey): Promise<Acceptance> {
     // @relation(RF-SW-FLOOR-139, scope=range_end)
@@ -192,14 +216,40 @@ export class RequestDispatcher implements WebDispatch {
       throw new SubmissionError(400, "Choose a selectable root agent from the current catalog.");
     }
     // @relation(RF-SW-FLOOR-005, scope=range_end)
+    // @relation(RF-SW-FLOOR-183, scope=range_start, role=Implementation)
+    // Every override must name an agent reachable from the selected root and a level
+    // its bound model actually offers; anything else is rejected before durable intake.
+    if (options.thinkingLevels !== undefined) {
+      const { agents: definitions, models } = this.runtime!;
+      const seen = new Set<string>([rootAgent]);
+      const queue = [rootAgent];
+      while (queue.length) {
+        for (const child of definitions.agents.find(agent => agent.id === queue.shift())?.allowedAgents ?? []) {
+          if (!seen.has(child)) { seen.add(child); queue.push(child); }
+        }
+      }
+      for (const [kind, level] of Object.entries(options.thinkingLevels)) {
+        const agent = definitions.agents.find(candidate => candidate.id === kind);
+        if (!agent || !seen.has(kind) || !isThinkingLevel(level)) {
+          throw new SubmissionError(400, `Choose a thinking level for an agent reachable from root ${rootAgent}.`);
+        }
+        const binding = modelBinding(agent.model, this.runtime!.pi.defaultModel);
+        const model = models.find(candidate => candidate.provider === binding.provider && candidate.modelId === binding.model);
+        if (model?.thinkingLevels && !model.thinkingLevels.includes(level)) {
+          throw new SubmissionError(400, `Thinking level ${level} is not available on ${binding.provider}/${binding.model}.`);
+        }
+      }
+    }
+    // @relation(RF-SW-FLOOR-183, scope=range_end)
     // @relation(RF-SW-FLOOR-135, scope=line, role=Implementation)
     const { db } = this.runtime!;
     // @relation(RF-SW-FLOOR-030, scope=line, role=Implementation)
     try {
       // @relation(RF-SW-FLOOR-004, RF-SW-FLOOR-030, scope=range_start, role=Implementation)
       const item = db.submit({ prompt, rootAgent, source: options.source ?? "web",
-        // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
-        priority: options.priority, sourceRequestId: options.sourceRequestId, timeBound: options.timeBound }, command);
+        // @relation(RF-SW-FLOOR-177, RF-SW-FLOOR-183, scope=line, role=Implementation)
+        priority: options.priority, sourceRequestId: options.sourceRequestId, timeBound: options.timeBound,
+        thinkingLevels: options.thinkingLevels }, command);
       // @relation(RF-SW-FLOOR-004, RF-SW-FLOOR-030, scope=range_end)
       // @relation(RF-SW-FLOOR-140, scope=line, role=Implementation)
       if (item.status === "queued") this.launch(item);
@@ -241,6 +291,8 @@ export class RequestDispatcher implements WebDispatch {
       if (runId && (!checkpoint?.recovery || checkpoint.status !== "running" || checkpoint.requestId !== request.id)) {
         throw new Error("Invalid saved workflow");
       }
+      // @relation(RF-SW-FLOOR-182, scope=line, role=Implementation)
+      if (checkpoint?.recovery) await pi.probeThinkingLevels(checkpoint.recovery.configuration.agents);
       const runModels = checkpoint?.recovery ? pi.resolve(checkpoint.recovery.configuration.agents).models : models;
       const definition = (checkpoint?.recovery?.configuration ?? agents).agents.find(a => a.id === request.rootAgent);
       if (!definition) throw new Error("Root agent does not exist");
@@ -255,6 +307,8 @@ export class RequestDispatcher implements WebDispatch {
       if (!this.enabled() || (!checkpoint && !db.claim(request.id))) return;
       const options: RunOptions = { db, request, pi, models: runModels, signal, checkpoint, onControl,
         checkBudget: () => this.checkTimeBound(request.id), configuration: agents,
+        // @relation(RF-SW-FLOOR-183, scope=line, role=Implementation)
+        thinkingLevels: request.thinkingLevels,
         execution: { scheduler, priority: request.priority, initialSlot: slot } };
       await runAgentTree(options);
     // @relation(RF-SW-FLOOR-140, scope=range_end)
@@ -423,9 +477,15 @@ export async function listenForControl(dispatcher: RequestDispatcher, path = con
             if (data.timeBound !== undefined && !timeBounds.includes(data.timeBound)) {
               socket.end("rejected: Invalid time bound. Choose 2h, 4h, 8h, or unbound.\n"); return;
             }
+            // @relation(RF-SW-FLOOR-183, scope=range_start, role=Implementation)
+            if (data.thinkingLevels !== undefined && !isThinkingOverrideMap(data.thinkingLevels)) {
+              socket.end("rejected: Invalid thinking levels.\n"); return;
+            }
             const accepted = await dispatcher.submit(data.prompt, data.rootAgent,
               { priority: data.priority, sourceRequestId: data.sourceRequestId, source: "cli",
-                timeBound: data.timeBound });
+                timeBound: data.timeBound,
+                ...(data.thinkingLevels === undefined ? {} : { thinkingLevels: data.thinkingLevels }) });
+            // @relation(RF-SW-FLOOR-183, scope=range_end)
             socket.end(JSON.stringify(accepted) + "\n");
           // @relation(RF-SW-FLOOR-003, scope=range_end)
           // @relation(RF-SW-FLOOR-142, scope=range_end)

@@ -123,6 +123,11 @@ export class HostAdapter {
       signal?.throwIfAborted();
       rpc = new PiRpc(this.pi.executable, [...hostResourceFlags, ...skills,
         "--provider", model.provider, "--model", model.modelId,
+        // @relation(RF-SW-FLOOR-183, scope=range_start, role=Implementation)
+        // The effective level (intake override or agent configuration) starts the session;
+        // Pi clamps it to the model's capabilities.
+        ...(agent.thinkingLevel === undefined ? [] : ["--thinking", agent.thinkingLevel]),
+        // @relation(RF-SW-FLOOR-183, scope=range_end)
         ...(binding.resumeFile ? ["--session", binding.resumeFile] : ["--session-id", sessionId,
           "--name", `refAInery · ${agent.name} · ${this.workflow.state.requestId} · ${name}`]),
         ...(agent.instructions.trim() ? ["--append-system-prompt", instructions] : []),

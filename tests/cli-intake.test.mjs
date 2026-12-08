@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { readFileSync, rmSync } from 'node:fs';
 
 function invoke(reply, args = []) {
   const replacement = `export async function controlRequest(message) {
@@ -35,3 +36,31 @@ test('CLI never treats an empty, truncated or rejected acknowledgment as success
     assert.match(result.stderr, /confirm durable acceptance|Submission rejected/);
   }
 });
+
+// @relation(RF-SWT-FLOOR-157, scope=range_start, role=Test)
+test('CLI forwards --thinking-levels pairs to the control socket and rejects malformed values', () => {
+  const echo = `/tmp/refainery-cli-echo-${process.pid}`;
+  const replacement = `import { writeFileSync } from 'node:fs';
+export async function controlRequest(message) {
+  writeFileSync(process.env.CONTROL_ECHO, JSON.stringify(message));
+  return ${JSON.stringify(JSON.stringify({ requestId: 'request-accepted', runId: null }))};
+}`;
+  const hook = `import { registerHooks } from 'node:module'; registerHooks({ load(url, context, next) {
+    if (url.endsWith('/source/backend/web-dispatch.ts')) return { format: 'module', shortCircuit: true, source: ${JSON.stringify(replacement)} };
+    return next(url, context);
+  }});`;
+  const run = args => spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(hook)}`,
+    'source/submit.ts', '--prompt-stdin', ...args], { input: 'Keep my goal.\n', encoding: 'utf8', timeout: 15000,
+    env: { ...process.env, CONTROL_ECHO: echo } });
+  try {
+    const accepted = run(['--root-agent', 'worker', '--thinking-levels', 'worker=high,finisher=off']);
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(echo, 'utf8')).thinkingLevels, { worker: 'high', finisher: 'off' });
+    for (const value of ['worker=loud', 'worker', '=high']) {
+      const rejected = run(['--root-agent', 'worker', '--thinking-levels', value]);
+      assert.equal(rejected.status, 1, `accepted ${value}`);
+      assert.match(rejected.stderr, /Invalid --thinking-levels/);
+    }
+  } finally { rmSync(echo, { force: true }); }
+});
+// @relation(RF-SWT-FLOOR-157, scope=range_end)

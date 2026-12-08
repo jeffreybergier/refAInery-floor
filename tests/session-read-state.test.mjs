@@ -121,7 +121,7 @@ test('receipts written before the merge are copied into the coordinator database
   const merged = new DatabaseSync(join(root, 'coordinator.sqlite'), { readOnly: true });
   assert.deepEqual(merged.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('requests','runs','session_reads') ORDER BY name")
     .all().map(row => row.name), ['requests', 'runs', 'session_reads']);
-  assert.equal(merged.prepare('PRAGMA user_version').get().user_version, 4, 'current schema version including the RF-SYS-076 time-bound column');
+  assert.equal(merged.prepare('PRAGMA user_version').get().user_version, 5, 'current schema version including the RF-SW-FLOOR-183 thinking-overrides column');
   assert.equal(merged.prepare('SELECT count(*) n FROM requests').get().n, 1, 'the queue survived the merge');
   merged.close();
   queue.close();

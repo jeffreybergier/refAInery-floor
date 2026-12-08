@@ -320,3 +320,24 @@ test('a skill grant naming an unavailable skill fails before Pi is spawned', asy
   const { adapter, binding, configuration } = await runAdapter(t, 'ok', { skills: ['demo'] });
   await assert.rejects(adapter.create(configuration.agents[0], 'run-1', binding), /Unknown skill "demo"/);
 });
+
+// @relation(RF-SWT-FLOOR-158, scope=range_start, role=Test)
+test('the adapter passes the agent thinking level to Pi and omits the flag when unset', async t => {
+  const pinned = await runAdapter(t, 'ok', { thinkingLevel: 'xhigh' });
+  const conversation = await pinned.adapter.create(pinned.configuration.agents[0], 'run-1', pinned.binding);
+  try {
+    assert.equal(pinned.configuration.agents[0].thinkingLevel, 'xhigh');
+    const args = hostPiArgs((await readEvidence(pinned.fakeDir)).argv);
+    assert.deepEqual(flagValues(args, '--thinking'), ['xhigh']);
+  } finally { await conversation.close(); }
+  // An agent without a configured level starts Pi without --thinking, leaving
+  // the host profile default in charge.
+  const plain = await runAdapter(t, 'ok');
+  const other = await plain.adapter.create(plain.configuration.agents[0], 'run-1', plain.binding);
+  try {
+    assert.equal(plain.configuration.agents[0].thinkingLevel, undefined);
+    const args = hostPiArgs((await readEvidence(plain.fakeDir)).argv);
+    assert.deepEqual(flagValues(args, '--thinking'), []);
+  } finally { await other.close(); }
+});
+// @relation(RF-SWT-FLOOR-158, scope=range_end)

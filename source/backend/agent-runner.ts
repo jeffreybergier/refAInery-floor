@@ -16,6 +16,9 @@ export interface RunOptions {
   pi: HostPi; models: FrozenModel[]; signal: AbortSignal; execution: ScheduledExecution; checkpoint?: WorkflowCheckpoint;
   onControl?: (control: { workflow: AgentWorkflow; skipUnstarted: () => void; interruptBranch: (id: string) => void }) => void;
   checkBudget?: () => void;
+  // @relation(RF-SW-FLOOR-183, scope=line, role=Implementation)
+  /** Intake-selected thinking level overrides, keyed by agent kind. */
+  thinkingLevels?: Record<string, string>;
 }
 
 /** A parent waits in the same Pi session without a provider seat. */
@@ -43,6 +46,14 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
     if (!saved) for (const definition of config.agents) {
       definition.instructions = resolveWorkingDirectoryInstructions(definition.instructions, cwd);
     }
+    // @relation(RF-SW-FLOOR-183, scope=range_start, role=Implementation)
+    // An intake override replaces the configured level for this run only; the
+    // shared configuration and other requests keep their own levels.
+    if (options.thinkingLevels !== undefined) for (const definition of config.agents) {
+      const level = options.thinkingLevels[definition.id];
+      if (level !== undefined) definition.thinkingLevel = level;
+    }
+    // @relation(RF-SW-FLOOR-183, scope=range_end)
     const workflow = flow = new AgentWorkflow(db, request, config, cwd, options.checkpoint);
     // @relation(RF-SW-FLOOR-041, scope=line, role=Implementation)
     const host = new HostAdapter(options.pi, workflow, cwd, options.execution, options.models, options.checkBudget);

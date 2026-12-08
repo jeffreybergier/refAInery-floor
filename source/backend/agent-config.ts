@@ -11,6 +11,8 @@ import { emptyPrompts, lifecycleNames, validateLifecycleTools, type LifecyclePro
 import type { ModelBinding } from "./models.ts";
 interface AgentFields {
   id: string; name: string; instructions: string; model?: string | ModelBinding;
+  /** Startup thinking level for this agent's model; inherited like the model binding. */
+  thinkingLevel?: string;
   availableTools: string[]; allowedAgents: string[];
   /** Undefined means the profile's discovered skills; an explicit list closes the set. */
   skills?: string[];

@@ -86,6 +86,11 @@ Keep the pinned dependency reviewed and updated.
   `model: {provider: provider-id, model: model-id}`; a bare string names a model
   on the default provider. An explicit pair replaces the entire inherited pair.
   See [provider scheduling](../../../docs/provider-scheduling.md).
+- `thinkingLevel` inherits as one value and starts the agent's Pi session at
+  that level (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`).
+  Omission leaves the host profile default in charge. A level the bound model
+  does not offer fails boot before any session starts. Intake may override the
+  resolved level per agent kind for one run.
 
 `{{ SUPER }}` means the immediate parent's **already resolved value of the same
 field**. Whitespace inside the braces is optional. It is supported in:

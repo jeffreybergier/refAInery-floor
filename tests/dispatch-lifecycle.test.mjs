@@ -155,3 +155,54 @@ test('an accepted record launches one task that waits for its provider seat, cla
   assert.deepEqual(scheduler.snapshot().map(provider => provider.occupiedSlots), [0], 'the seat is released when the task retires');
 });
 // @relation(RF-SWT-FLOOR-151, scope=range_end)
+// @relation(RF-SWT-FLOOR-157, scope=range_start, role=Test)
+test('intake thinking overrides are validated against the reachable tree and model levels, persisted, and part of retry identity', async t => {
+  const dispatcher = new RequestDispatcher();
+  const db = CoordinatorState.memory();
+  const agents = await loadAgentConfiguration(config);
+  const scheduler = new ProviderScheduler({ fixture: 1 });
+  dispatcher.runtime = {
+    pi: {
+      executable: 'false', env: {}, version: '0-fake',
+      get defaultWorkingDirectory() { throw new Error('host unusable'); },
+      defaultModel: { provider: 'fixture', model: 'm' },
+      capacity: { fixture: 1 },
+      resolve: list => ({ agents: list, models: [] }),
+    },
+    db, scheduler, agents,
+    models: [{ id: 'default', provider: 'fixture', modelId: 'm', contextWindow: 65536,
+      reasoning: true, input: ['text'], thinkingLevels: ['off', 'medium'], defaultThinkingLevel: 'medium' }],
+  };
+  t.after(() => dispatcher.stop());
+  // The catalog exposes each kind's model and offered thinking levels for intake UIs.
+  assert.deepEqual(dispatcher.thinkingCatalog().find(agent => agent.id === 'orchestrator'), {
+    id: 'orchestrator', name: 'Orchestrator', model: { provider: 'fixture', model: 'm' },
+    thinkingLevel: null, thinkingLevels: ['off', 'medium'], defaultThinkingLevel: 'medium', allowedAgents: [] });
+  // A level the bound model does not offer is rejected before durable intake.
+  await assert.rejects(dispatcher.submit('Nope', 'orchestrator', { thinkingLevels: { orchestrator: 'xhigh' } }),
+    error => error.status === 400 && /not available on fixture\/m/.test(error.message));
+  // A kind outside the root's reachable tree is rejected even with a valid level.
+  await assert.rejects(dispatcher.submit('Nope', 'orchestrator', { thinkingLevels: { alternate: 'medium' } }),
+    error => error.status === 400);
+  // So is a level outside the Pi set.
+  await assert.rejects(dispatcher.submit('Nope', 'orchestrator', { thinkingLevels: { orchestrator: 'loud' } }),
+    error => error.status === 400);
+  // Occupy the only seat so the accepted run waits instead of settling, keeping
+  // intake open while the stored overrides are observed.
+  const blocker = scheduler.session({ requestId: 'blocker', agentId: 'agent-001',
+    provider: 'fixture', priority: 'user-initiated', model: 'm' });
+  await blocker.acquire();
+  const accepted = await dispatcher.submit('With overrides', 'orchestrator',
+    { sourceRequestId: 'overrides', thinkingLevels: { orchestrator: 'medium' } });
+  assert.deepEqual(db.get(accepted.requestId).request.thinkingLevels, { orchestrator: 'medium' });
+  // Retry identity includes the overrides: identical content replays, changed content conflicts.
+  const replay = await dispatcher.submit('With overrides', 'orchestrator',
+    { sourceRequestId: 'overrides', thinkingLevels: { orchestrator: 'medium' } });
+  assert.equal(replay.requestId, accepted.requestId);
+  await assert.rejects(dispatcher.submit('With overrides', 'orchestrator',
+    { sourceRequestId: 'overrides', thinkingLevels: { orchestrator: 'off' } }),
+    error => error.status === 409);
+  blocker.release();
+  await until(() => dispatcher.active.size === 0);
+});
+// @relation(RF-SWT-FLOOR-157, scope=range_end)

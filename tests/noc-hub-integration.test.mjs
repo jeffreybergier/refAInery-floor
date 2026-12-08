@@ -151,6 +151,17 @@ test('the real headless FLOOR serves readiness through the real NOC hub', { skip
 });
 // @relation(RF-SWT-FLOOR-080, scope=range_end)
 
+/** floor.roots carries the agent catalog (model, thinking levels, delegation edges)
+ * beside the root list; the offline fixture Pi offers no probed levels. */
+// @relation(RF-SWT-FLOOR-155, scope=range_start, role=Test)
+const fixtureCatalog = rootAgent => ({ defaultRoot: rootAgent, roots: [rootAgent], agents: [
+  { id: 'orchestrator', name: 'Orchestrator', model: { provider: 'loopback', model: 'fixture' },
+    thinkingLevel: null, thinkingLevels: [], defaultThinkingLevel: null, allowedAgents: ['worker'] },
+  { id: 'worker', name: 'Worker', model: { provider: 'loopback', model: 'fixture' },
+    thinkingLevel: null, thinkingLevels: [], defaultThinkingLevel: null, allowedAgents: [] },
+] });
+// @relation(RF-SWT-FLOOR-155, scope=range_end)
+
 async function deployment(t) {
   const { listenForFloor } = await import(join(nocRoot, 'source/floor-hub.js'));
   const sandbox = await floorSandbox(t);
@@ -170,7 +181,9 @@ test('the headless entry point wires the coordinator to the NOC module channel',
   await poll('FLOOR registration', async () => (await hub.status()).enabled);
 
   // Roots and active goals come from the coordinator's own configuration and queue.
-  assert.deepEqual((await hub.call('floor.roots')).result, { defaultRoot: 'orchestrator', roots: ['orchestrator'] });
+  // @relation(RF-SWT-FLOOR-155, scope=line, role=Test)
+  assert.deepEqual((await hub.call('floor.roots')).result, fixtureCatalog('orchestrator'));
+  // @relation(RF-SWT-FLOOR-155, scope=line, role=Test)
   const submitted = (await hub.call('floor.submit', { goal: '  Prove   the wiring  ', root: 'orchestrator',
     priority: 'background', source: 'web', operationId: 'headless-wiring' })).result;
   // @relation(RF-SWT-FLOOR-122, scope=line, role=Test)
@@ -429,7 +442,9 @@ test('NOC web and CLI submit to the same real headless FLOOR with no available p
   await floor.ready();
   await poll('FLOOR registration', async () => (await hub.status()).enabled);
   const { read, submit, cli } = await clients(t, sandbox, hub);
-  assert.deepEqual(await (await read('/api/roots')).json(), { defaultRoot: 'orchestrator', roots: ['orchestrator'] });
+  // @relation(RF-SWT-FLOOR-155, scope=line, role=Test)
+  assert.deepEqual(await (await read('/api/roots')).json(), fixtureCatalog('orchestrator'));
+  // @relation(RF-SWT-FLOOR-155, scope=line, role=Test)
   const goal = '  Multiline 目標\n  ' + 'a'.repeat(180) + ' PRIVATE_SUFFIX  ';
   const cliGoal = `${goal} cli  `;
   const body = { goal, root: 'orchestrator', priority: 'background' };
@@ -578,7 +593,7 @@ test('durable submit and cancel survive a lost reply, FLOOR crash and reconnect 
   floor = startFloor(t, sandbox, keyFile, link.port);
   await floor.ready();
   await connected();
-  assert.deepEqual(await (await read('/api/roots')).json(), { defaultRoot: 'worker', roots: ['worker'] });
+  assert.deepEqual(await (await read('/api/roots')).json(), fixtureCatalog('worker'));
   assert.deepEqual(await cli('submit', input), { status: 202, body: accepted });
   assert.deepEqual(await cli('cancel', { id: accepted.requestId, operationId: 'after-cancel' }), { status: 202, body: cancelled });
   assert.equal((await submit({ ...input, goal: 'different' })).status, 409);

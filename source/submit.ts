@@ -5,6 +5,8 @@ import { controlRequest } from "./backend/web-dispatch.ts";
 import { priorities } from "./backend/scheduler.ts";
 // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
 import { timeBounds, type TimeBound } from "./backend/time-bound.ts";
+// @relation(RF-SW-FLOOR-183, scope=line, role=Implementation)
+import { isThinkingOverrideMap } from "./backend/models.ts";
 
 // The CLI is an intake client of the same coordinator, never another runner.
 try {
@@ -12,8 +14,24 @@ try {
     "prompt-file": { type: "string" }, "prompt-stdin": { type: "boolean" },
     "root-agent": { type: "string" }, "priority": { type: "string", default: "user-initiated" },
     "request-key": { type: "string" }, "time-bound": { type: "string" },
+    "thinking-levels": { type: "string" },
   } });
   if (!priorities.includes(values.priority as typeof priorities[number])) throw new Error("Invalid priority");
+  // @relation(RF-SW-FLOOR-183, scope=range_start, role=Implementation)
+  // Per-kind overrides as kind=level pairs: --thinking-levels programmer=xhigh,worker=high
+  let thinkingLevels: Record<string, string> | undefined;
+  if (values["thinking-levels"]) {
+    thinkingLevels = Object.fromEntries(values["thinking-levels"].split(",")
+      .filter(pair => pair.trim()).map(pair => {
+        const match = /^([A-Za-z0-9][A-Za-z0-9_-]{0,127})=([a-z]+)$/.exec(pair.trim());
+        if (!match) throw new Error("Invalid --thinking-levels. Use kind=level pairs, like programmer=xhigh,worker=high.");
+        return [match[1], match[2]];
+      }));
+    if (!isThinkingOverrideMap(thinkingLevels)) {
+      throw new Error("Invalid --thinking-levels. Choose off, minimal, low, medium, high, xhigh, or max.");
+    }
+  }
+  // @relation(RF-SW-FLOOR-183, scope=range_end)
   // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
   const timeBound = values["time-bound"] as TimeBound | undefined;
   if (timeBound !== undefined && !timeBounds.includes(timeBound)) {
@@ -33,7 +51,9 @@ try {
   // @relation(RF-SW-FLOOR-003, scope=range_start, role=Implementation)
   // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
   const reply = await controlRequest({ type: "submit", prompt, rootAgent: values["root-agent"],
-    priority: values.priority, sourceRequestId, ...(timeBound === undefined ? {} : { timeBound }) });
+    priority: values.priority, sourceRequestId, ...(timeBound === undefined ? {} : { timeBound }),
+    // @relation(RF-SW-FLOOR-183, scope=line, role=Implementation)
+    ...(thinkingLevels === undefined ? {} : { thinkingLevels }) });
   if (reply.startsWith("rejected")) {
     const reason = reply.slice("rejected".length).replace(/^:\s*/, "");
     throw new Error(`Submission rejected${reason ? `: ${reason}` : ""}. Check the coordinator status or retry unchanged with the same key.`);

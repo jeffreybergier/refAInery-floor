@@ -22,7 +22,7 @@ const SECRET_KEY = 'sk-fake-credential-must-never-be-copied';
 /** Standalone fake Pi (not the PiRpc harness in tests/fake-pi.mjs, which is
  * pinned to `--mode rpc` argv and cannot answer `--version`). The script
  * records its rpc-mode argv + env marker as JSON at <executable>.argv.json. */
-async function fakePi(t, { version = '1.7.3', models, selected }) {
+async function fakePi(t, { version = '1.7.3', models, selected, levels, thinkingLevel }) {
   const dir = await mkdtemp(join(tmpdir(), 'refainery-discovery-pi-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const executable = join(dir, 'pi.mjs');
@@ -35,10 +35,23 @@ if (argv[0] !== '--mode' || argv[1] !== 'rpc') { console.error('fake pi: expecte
 writeFileSync(new URL('./argv.json', import.meta.url), JSON.stringify({ argv }));
 const models = ${JSON.stringify(models)};
 const selected = ${JSON.stringify(selected)};
+const levels = ${JSON.stringify(levels ?? null)};
+const thinkingLevel = ${JSON.stringify(thinkingLevel ?? null)};
+// The probe session tracks the selected model so levels follow set_model.
+let current = selected;
 process.stdin.on('end', () => process.exit(0));
 createInterface({ input: process.stdin }).on('line', line => {
   const record = JSON.parse(line);
-  const data = record.type === 'get_available_models' ? { models } : record.type === 'get_state' ? { model: selected } : undefined;
+  let data;
+  if (record.type === 'get_available_models') data = { models };
+  else if (record.type === 'set_model') {
+    current = models.find(m => m.provider === record.provider && m.id === record.modelId) ?? current;
+    data = current;
+  } else if (record.type === 'get_state') {
+    data = { model: current, ...(thinkingLevel === null ? {} : { thinkingLevel }) };
+  } else if (record.type === 'get_available_thinking_levels') {
+    data = levels === null ? undefined : { levels: levels[\`\${current.provider}/\${current.id}\`] ?? ['off'] };
+  }
   process.stdout.write(JSON.stringify({ type: 'response', id: record.id, success: true, data }) + '\\n');
 });
 `;
@@ -244,3 +257,34 @@ test('bindings need a text-capable model with a positive context window; everyth
   const { models: frozen } = pi.resolve([agent({ provider: 'fixture', model: 'm' })]);
   assert.deepEqual(frozen.map(m => m.id), ['default']);
 });
+
+// @relation(RF-SWT-FLOOR-156, scope=range_start, role=Test)
+test('thinking levels are probed per bound model, frozen into the model, and validated against agent config', async t => {
+  const config = await configDir(t);
+  await writeFile(join(config, 'host.json'), JSON.stringify({ schemaVersion: 1,
+    defaultModel: { provider: 'fixture', model: 'm' } }));
+  const { executable } = await fakePi(t, { models: [model('fixture', 'm'), model('other', 'n')],
+    selected: model('fixture', 'm'),
+    levels: { 'fixture/m': ['off', 'low', 'medium', 'high'], 'other/n': ['off'] },
+    thinkingLevel: 'medium' });
+  useFakePi(t, executable);
+  const pi = await discoverHostPi(config);
+  const agent = (extra = {}) => ({ schemaVersion: 3, id: 'worker', name: 'Worker',
+    instructions: 'x', availableTools: [], ...extra });
+  // Only the referenced bindings are probed; the default model is always included.
+  await pi.probeThinkingLevels([agent(), agent({ model: { provider: 'other', model: 'n' } })]);
+  const { models: frozen } = pi.resolve([agent()]);
+  assert.deepEqual(frozen[0].thinkingLevels, ['off', 'low', 'medium', 'high']);
+  assert.equal(frozen[0].defaultThinkingLevel, 'medium');
+  // A configured level the model does not offer is a startup-visible config error.
+  assert.throws(() => pi.resolve([agent({ thinkingLevel: 'xhigh' })]),
+    /Agent worker thinking level xhigh is not available in host Pi/);
+  // A level the model offers resolves normally.
+  assert.deepEqual(pi.resolve([agent({ thinkingLevel: 'high' })]).agents[0].thinkingLevel, 'high');
+  // Without a probe the model carries no level list and nothing is validated.
+  const fresh = await discoverHostPi(config);
+  const unpinned = fresh.resolve.bind(fresh);
+  assert.doesNotThrow(() => unpinned([agent({ thinkingLevel: 'xhigh' })]));
+  assert.equal(unpinned([agent()]).models[0].thinkingLevels, undefined);
+});
+// @relation(RF-SWT-FLOOR-156, scope=range_end)

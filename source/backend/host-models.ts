@@ -5,7 +5,7 @@ import { constants } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
-import { bindingKey, modelBinding, type FrozenModel, type ModelBinding } from "./models.ts";
+import { bindingKey, isThinkingLevel, modelBinding, type FrozenModel, type ModelBinding } from "./models.ts";
 import { safeRead } from "./storage.ts";
 import { PiRpc } from "./pi-rpc.ts";
 import type { AgentDefinition } from "./agent-config.ts";
@@ -54,7 +54,11 @@ async function hostPolicy(config: string): Promise<HostPolicy> {
 export interface HostPi {
   executable: string; env: NodeJS.ProcessEnv; version: string;
   defaultWorkingDirectory: string; defaultModel: ModelBinding; capacity: Record<string, number>;
+  // @relation(RF-SW-FLOOR-182, scope=range_start, role=Implementation)
+  /** Probe the host Pi for the thinking levels each referenced model offers and caches them. */
+  probeThinkingLevels(agents: AgentDefinition[]): Promise<void>;
   resolve(agents: AgentDefinition[]): { agents: AgentDefinition[]; models: FrozenModel[] };
+  // @relation(RF-SW-FLOOR-182, scope=range_end)
 }
 // @relation(RF-SW-FLOOR-076, scope=range_end)
 
@@ -96,24 +100,73 @@ export async function discoverHostPi(config: string): Promise<HostPi> {
   if (!defaultModel) throw new Error("No default model is configured in host Pi");
 // @relation(RF-SW-FLOOR-113, scope=range_end)
   const byKey = new Map(models.map(model => [bindingKey({ provider: model.provider, model: model.id }), model]));
+  // @relation(RF-SW-FLOOR-182, scope=range_start, role=Implementation)
+  const levels = new Map<string, { levels?: string[]; defaultThinkingLevel?: string }>();
+  const bindingsOf = (agents: AgentDefinition[]) => [defaultModel,
+    ...agents.map(agent => modelBinding(agent.model, defaultModel))];
+  async function probeThinkingLevels(agents: AgentDefinition[]) {
+    const missing = [...new Map(bindingsOf(agents).map(binding => [bindingKey(binding), binding])).values()]
+      .filter(binding => !levels.has(bindingKey(binding)));
+    if (!missing.length) return;
+    // One throwaway offline session; no inference and no session file is involved.
+    const probe = new PiRpc(executable, [...hostResourceFlags, "--offline", "--no-session", "--no-context-files"], home, env);
+    try {
+      for (const binding of missing) {
+        const key = bindingKey(binding);
+        try {
+          await probe.command("set_model", { provider: binding.provider, modelId: binding.model });
+          const [state, available] = await Promise.all([
+            probe.command<{ thinkingLevel?: string }>("get_state"),
+            probe.command<{ levels?: unknown }>("get_available_thinking_levels"),
+          ]);
+          // An older or unusual host may not answer a probe; an unprobed model simply
+          // offers no level list, and resolve() still refuses models the catalog lacks.
+          levels.set(key, {
+            ...(Array.isArray(available?.levels) && available.levels.every(isThinkingLevel)
+              ? { levels: [...available.levels] } : {}),
+            ...(isThinkingLevel(state?.thinkingLevel) ? { defaultThinkingLevel: state.thinkingLevel } : {}),
+          });
+        } catch { /* Leave the binding unprobed; resolve() reports availability. */ }
+      }
+    } finally { await probe.close(true); }
+  }
+  // @relation(RF-SW-FLOOR-182, scope=range_end)
   return { executable, env, version, defaultWorkingDirectory, defaultModel,
     capacity: Object.fromEntries([...new Set(models.map(m => m.provider))].map(id =>
       [id, Object.hasOwn(policy.capacity, id) ? policy.capacity[id]! : 1])),
+    // @relation(RF-SW-FLOOR-182, scope=range_start, role=Implementation)
+    probeThinkingLevels,
+    // @relation(RF-SW-FLOOR-182, scope=range_end)
     resolve(agents) {
       const resolved = agents.map(agent => ({ ...structuredClone(agent), model: modelBinding(agent.model, defaultModel) }));
       const bindings = [defaultModel, ...resolved.map(a => a.model)];
       const distinct = [...new Map(bindings.map(b => [bindingKey(b), b])).values()];
-      return { agents: resolved, models: distinct.map((binding, index) => {
+      const frozen = distinct.map((binding, index) => {
         const model = byKey.get(bindingKey(binding));
         if (!model || !model.input?.includes("text") || !Number.isSafeInteger(model.contextWindow) || model.contextWindow < 1) {
           throw new Error(`Model ${binding.provider}/${binding.model} is not available in host Pi`);
         }
         // Do not publish a model's URL, headers, environment or credentials.
+        const probed = levels.get(bindingKey(binding));
         return { id: index ? `model-${index + 1}` : "default", provider: model.provider, modelId: model.id,
           contextWindow: model.contextWindow, reasoning: model.reasoning, input: [...model.input],
           ...(Number.isSafeInteger(model.maxTokens) && model.maxTokens > 0 && model.maxTokens <= model.contextWindow
-            ? { maxOutputTokens: model.maxTokens } : {}) };
-      }) };
+            ? { maxOutputTokens: model.maxTokens } : {}),
+          ...(probed?.levels ? { thinkingLevels: probed.levels } : {}),
+          ...(probed?.defaultThinkingLevel ? { defaultThinkingLevel: probed.defaultThinkingLevel } : {}) };
+      });
+      // @relation(RF-SW-FLOOR-182, scope=range_start, role=Implementation)
+      // A configured level the host Pi does not offer for the bound model is a
+      // configuration error, reported before any session can start.
+      for (const agent of resolved) {
+        if (agent.thinkingLevel === undefined) continue;
+        const probed = levels.get(bindingKey(agent.model));
+        if (probed?.levels && !probed.levels.includes(agent.thinkingLevel)) {
+          throw new Error(`Agent ${agent.id} thinking level ${agent.thinkingLevel} is not available in host Pi`);
+        }
+      }
+      // @relation(RF-SW-FLOOR-182, scope=range_end)
+      return { agents: resolved, models: frozen };
     },
   };
 }

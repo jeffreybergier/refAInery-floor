@@ -15,6 +15,8 @@ import { AssetResponses, sendBytes } from "./assets.ts";
 import { priorities, type Priority } from "./backend/scheduler.ts";
 // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
 import { timeBounds, type TimeBound } from "./backend/time-bound.ts";
+// @relation(RF-SW-FLOOR-183, scope=line, role=Implementation)
+import { isThinkingOverrideMap } from "./backend/models.ts";
 import { cursorPattern, PiSessionError, PiSessionIndex, type SessionSummary } from "./backend/pi-session-index.ts";
 import { SessionLive } from "./backend/session-live.ts";
 import { SessionReadState, type SessionRead } from "./backend/session-read-state.ts";
@@ -239,9 +241,11 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
         let sourceRequestId: string | undefined;
         // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
         let timeBound: TimeBound | undefined;
+        // @relation(RF-SW-FLOOR-183, scope=line, role=Implementation)
+        let thinkingLevels: Record<string, string> | undefined;
         try {
           const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-          if (!body || Array.isArray(body) || Object.keys(body).some(key => !["prompt", "rootAgent", "priority", "sourceRequestId", "timeBound"].includes(key))) {
+          if (!body || Array.isArray(body) || Object.keys(body).some(key => !["prompt", "rootAgent", "priority", "sourceRequestId", "timeBound", "thinkingLevels"].includes(key))) {
             throw new Error("Invalid body");
           }
           // @relation(RF-SW-FLOOR-050, scope=line, role=Implementation)
@@ -256,6 +260,9 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
           if (body.timeBound !== undefined && !timeBounds.includes(body.timeBound)) throw new Error("Invalid time bound");
           timeBound = body.timeBound as TimeBound | undefined;
+          // @relation(RF-SW-FLOOR-183, scope=line, role=Implementation)
+          if (body.thinkingLevels !== undefined && !isThinkingOverrideMap(body.thinkingLevels)) throw new Error("Invalid thinking levels");
+          thinkingLevels = body.thinkingLevels;
         } catch { sendJSON(400, { error: "Enter a goal of 1–65,536 characters and a valid root agent." }); return; }
         // @relation(RF-SW-FLOOR-144, scope=range_end)
         // @relation(RF-SW-FLOOR-005, scope=range_start, role=Implementation)
@@ -265,8 +272,9 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           sendJSON(400, { error: "Choose a selectable root agent from the current catalog." }); return;
         }
         // @relation(RF-SW-FLOOR-005, scope=range_end)
-        // @relation(RF-SW-FLOOR-002, RF-SW-FLOOR-177, scope=line, role=Implementation)
-        sendJSON(202, await dispatch.submit(prompt, rootAgent, { priority, sourceRequestId, timeBound }));
+        // @relation(RF-SW-FLOOR-002, RF-SW-FLOOR-177, RF-SW-FLOOR-183, scope=line, role=Implementation)
+        sendJSON(202, await dispatch.submit(prompt, rootAgent, { priority, sourceRequestId, timeBound,
+          ...(thinkingLevels === undefined ? {} : { thinkingLevels }) }));
       // @relation(RF-SW-FLOOR-141, scope=range_start, role=Implementation)
       } catch (error) {
         // @relation(RF-SW-FLOOR-006, RF-SW-FLOOR-031, RF-SW-FLOOR-036, scope=line, role=Implementation)

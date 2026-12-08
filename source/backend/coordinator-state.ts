@@ -9,6 +9,8 @@ import { now, requestIdentity, requireText, syncDirectory } from "./storage.ts";
 import { priorities, type Priority } from "./scheduler.ts";
 // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
 import { defaultTimeBound, timeBounds, type TimeBound } from "./time-bound.ts";
+// @relation(RF-SW-FLOOR-183, scope=line, role=Implementation)
+import { isThinkingLevel } from "./models.ts";
 import type { WorkflowCheckpoint } from "./agent-workflow.ts";
 
 export interface RequestRecord {
@@ -16,6 +18,8 @@ export interface RequestRecord {
   rootAgent: string; priority: Priority; sourceRequestId?: string;
   /** Per-goal wall-clock budget selected at intake (RF-SW-FLOOR-177). */
   timeBound: TimeBound;
+  /** Per-agent-kind thinking level overrides selected at intake (RF-SW-FLOOR-183). */
+  thinkingLevels?: Record<string, string>;
 }
 export type QueueStatus = "queued" | "starting" | "running" | "completed" | "failed" | "blocked" | "interrupted" | "cancelled";
 export interface QueueItem {
@@ -35,12 +39,27 @@ interface RequestRow {
   id: string; prompt: string; received_at: string; source: string; root_agent: string;
   priority: Priority; source_key: string | null; status: QueueStatus; run_id: string | null;
   updated_at: string; error: string | null; cancel_requested: number; time_bound: TimeBound;
+  thinking_overrides: string | null;
 }
+// @relation(RF-SW-FLOOR-183, scope=range_start, role=Implementation)
+/** Overrides are written only after intake validation; a damaged cell degrades to none. */
+function parseOverrides(value: unknown): Record<string, string> | undefined {
+  if (typeof value !== "string" || !value) return undefined;
+  try {
+    const parsed = JSON.parse(value);
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, string> : undefined;
+  } catch { return undefined; }
+}
+// @relation(RF-SW-FLOOR-183, scope=range_end)
 function item(row?: RequestRow): QueueItem | undefined {
   if (!row) return undefined;
   const { id, prompt, received_at, source, root_agent, priority, source_key } = row;
+  // @relation(RF-SW-FLOOR-183, scope=range_start, role=Implementation)
+  const overrides = parseOverrides(row.thinking_overrides);
+  // @relation(RF-SW-FLOOR-183, scope=range_end)
   return { request: { id, prompt, receivedAt: received_at, source, rootAgent: root_agent, priority,
     timeBound: row.time_bound,
+    ...(overrides ? { thinkingLevels: overrides } : {}),
     ...(source_key === null ? {} : { sourceRequestId: source_key }) }, status: row.status,
     runId: row.run_id, updatedAt: row.updated_at, error: row.error, cancelRequested: row.cancel_requested === 1 };
 }
@@ -60,6 +79,7 @@ CREATE TABLE requests (
   run_id TEXT UNIQUE, updated_at TEXT NOT NULL, error TEXT,
   cancel_requested INTEGER NOT NULL DEFAULT 0 CHECK(cancel_requested IN (0,1)),
   time_bound TEXT NOT NULL DEFAULT '8h',
+  thinking_overrides TEXT,
   UNIQUE(source, source_key)
 ) STRICT;
 CREATE INDEX request_status ON requests(status, received_at);
@@ -69,10 +89,12 @@ CREATE TABLE runs (
 ) STRICT;
 ${sessionReadsTable}
 ${commandReceiptsTable}
-PRAGMA user_version = 4;`;
+PRAGMA user_version = 5;`;
 
 // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
 const timeBoundColumn = "ALTER TABLE requests ADD COLUMN time_bound TEXT NOT NULL DEFAULT '8h'";
+// @relation(RF-SW-FLOOR-183, scope=line, role=Implementation)
+const thinkingOverridesColumn = "ALTER TABLE requests ADD COLUMN thinking_overrides TEXT";
 
 /** A lock file is only a name the OS can hand to one process at a time, so it is a
  * 0-byte PID file, not a database: Node has no flock()/fcntl() binding, and SQLite
@@ -183,12 +205,16 @@ export class CoordinatorState {
       db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;");
       const version = db.prepare("PRAGMA user_version").get()?.user_version as number | undefined;
       if (version === 0) db.exec(`BEGIN; ${schema} COMMIT;`);
-      else if (typeof version === "number" && version >= 1 && version <= 3) {
+      else if (typeof version === "number" && version >= 1 && version <= 4) {
         // A downgrade test fixture can leave a later column in place, so add it only when absent.
-        const hasTimeBound = db.prepare("SELECT 1 FROM pragma_table_info('requests') WHERE name = 'time_bound'").get();
+        const columns = new Set((db.prepare("SELECT name FROM pragma_table_info('requests')").all() as { name: string }[])
+          .map(row => row.name));
         db.exec(["BEGIN", ...(version === 1 || version === 2 ? [sessionReadsTable, commandReceiptsTable] : []),
-          ...(hasTimeBound ? [] : [timeBoundColumn]), "PRAGMA user_version = 4", "COMMIT"].join("; "));
-      } else if (version !== 4) throw new Error("Unsupported coordinator database version");
+          ...(columns.has("time_bound") || version >= 4 ? [] : [timeBoundColumn]),
+          // @relation(RF-SW-FLOOR-183, scope=line, role=Implementation)
+          ...(columns.has("thinking_overrides") ? [] : [thinkingOverridesColumn]),
+          "PRAGMA user_version = 5", "COMMIT"].join("; "));
+      } else if (version !== 5) throw new Error("Unsupported coordinator database version");
       await syncDirectory(root);
       if (firstCreated) {
         for (let directory = root; directory !== firstCreated; directory = dirname(directory)) {
@@ -295,11 +321,20 @@ export class CoordinatorState {
   }
 
   submit(input: { prompt: string; rootAgent: string; source: string; priority?: Priority; sourceRequestId?: string;
-    timeBound?: TimeBound }, command?: CommandKey): QueueItem {
+    timeBound?: TimeBound; thinkingLevels?: Record<string, string> }, command?: CommandKey): QueueItem {
     // @relation(RF-SW-FLOOR-050, scope=line, role=Implementation)
     const prompt = requireText(input.prompt), priority = input.priority ?? "user-initiated";
     // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
     const timeBound = input.timeBound === undefined ? defaultTimeBound : input.timeBound;
+    // @relation(RF-SW-FLOOR-183, scope=range_start, role=Implementation)
+    // Overrides are stored in a canonical, key-sorted form so retry identity is stable.
+    const overrides = input.thinkingLevels === undefined ? undefined : Object.fromEntries(
+      Object.keys(input.thinkingLevels).sort().map(key => [key, input.thinkingLevels![key]]));
+    if (overrides !== undefined && (Object.keys(overrides).length > 64 ||
+        Object.entries(overrides).some(([kind, level]) => !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(kind) ||
+          !isThinkingLevel(level)))) throw new Error("Invalid request");
+    const overrideColumn = overrides === undefined ? null : JSON.stringify(overrides);
+    // @relation(RF-SW-FLOOR-183, scope=range_end)
     // An omitted bound becomes the stored eight-hour default; anything outside the set is rejected.
     if (!priorities.includes(priority) || !timeBounds.includes(timeBound) ||
         !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(input.rootAgent) ||
@@ -311,22 +346,24 @@ export class CoordinatorState {
     const existing = input.sourceRequestId === undefined ? undefined : item(this.db.prepare(
       "SELECT * FROM requests WHERE source = ? AND source_key = ?").get(input.source, input.sourceRequestId) as unknown as RequestRow | undefined);
     if (existing) {
-      // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
+      // @relation(RF-SW-FLOOR-177, RF-SW-FLOOR-183, scope=line, role=Implementation)
       if (existing.request.prompt !== prompt || existing.request.rootAgent !== input.rootAgent ||
-          existing.request.priority !== priority || existing.request.timeBound !== timeBound) {
+          existing.request.priority !== priority || existing.request.timeBound !== timeBound ||
+          JSON.stringify(existing.request.thinkingLevels ?? null) !== JSON.stringify(overrides ?? null)) {
         throw new IntakeConflict("Source request ID was already used for different work");
       }
+      // @relation(RF-SW-FLOOR-183, scope=line, role=Implementation)
       return existing;
     }
     // @relation(RF-SW-FLOOR-006, scope=range_end)
     const at = now(), id = requestIdentity();
     // @relation(RF-SW-FLOOR-004, RF-SW-FLOOR-030, scope=range_start, role=Implementation)
     this.transaction(() => {
-      // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
+      // @relation(RF-SW-FLOOR-177, RF-SW-FLOOR-183, scope=line, role=Implementation)
       this.db.prepare(`INSERT INTO requests
-        (id, prompt, received_at, source, root_agent, priority, source_key, status, updated_at, time_bound)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`).run(id, prompt, at, input.source, input.rootAgent, priority,
-          command?.id ?? input.sourceRequestId ?? null, at, timeBound);
+        (id, prompt, received_at, source, root_agent, priority, source_key, status, updated_at, time_bound, thinking_overrides)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`).run(id, prompt, at, input.source, input.rootAgent, priority,
+          command?.id ?? input.sourceRequestId ?? null, at, timeBound, overrideColumn);
       // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
       if (command) this.saveCommand("submit", command, { requestId: id, runId: null, status: "queued", timeBound });
     });

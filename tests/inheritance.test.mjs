@@ -163,3 +163,27 @@ test('skill grants are closed sets that inherit and compose with SUPER; omission
   await save('root', { ...definitions.root, extends: undefined, skills: ['{{ SUPER }}'] });
   await assert.rejects(loadAgentConfiguration(config), /Configuration error/);
 });
+
+// @relation(RF-SWT-FLOOR-159, scope=range_start, role=Test)
+test('thinking levels inherit like the model binding, override per child, and reject unknown levels', async t => {
+  const { config, definitions, save } = await setup(t);
+  // A level set on the parent flows to a child that omits it.
+  definitions.root.thinkingLevel = 'xhigh';
+  await save('root');
+  // Re-parent under root and close the child's delegation set so the fixture
+  // stays loadable; only the thinking level is under test here.
+  definitions.child.extends = 'config:root';
+  definitions.child.allowedAgents = [];
+  await save('child');
+  let loaded = await loadAgentConfiguration(config);
+  assert.equal(loaded.agents[0].thinkingLevel, 'xhigh');
+  assert.equal(loaded.agents[1].thinkingLevel, 'xhigh', 'the child inherits the parent level');
+  // An explicit child level replaces the inherited one.
+  await save('child', { ...definitions.child, thinkingLevel: 'low' });
+  loaded = await loadAgentConfiguration(config);
+  assert.equal(loaded.agents[1].thinkingLevel, 'low');
+  // A level outside the Pi set fails schema validation before intake.
+  await save('child', { ...definitions.child, thinkingLevel: 'loud' });
+  await assert.rejects(loadAgentConfiguration(config), /Invalid/);
+});
+// @relation(RF-SWT-FLOOR-159, scope=range_end)
