@@ -66,7 +66,7 @@ test('a steer-kind instruction renders with the steering title and unknown custo
     entry('custom', 'steer-2', 'budget-1', { customType: 'refainery-steering', data: { operationId: 'op-2', kind: 'steer', message: 'Prioritize verification.' } }),
     entry('custom', 'other', 'steer-2', { customType: 'some-other-extension', data: { keep: 'verbatim' } }),
   ]);
-  // @relation(RF-SW-FLOOR-179, scope=line, role=Test)
+  // @relation(RF-SWT-FLOOR-172, scope=line, role=Test)
   assert.deepEqual(page.entries.map(item => item.title), ['GOAL Desk wrap-up', 'Time budget notice', 'Operator steering']);
   // Unknown custom entries keep their previous projection (raw activity at tier >= 3, hidden at tier 2).
   const root = await mkdtemp(join(tmpdir(), 'refainery-notices-'));
@@ -172,7 +172,7 @@ test('a resumed worker does not duplicate mirrors already present on the branch'
   assert.deepEqual(pi.entries, []);
 });
 
-// @relation(RF-SW-FLOOR-179, scope=range_start, role=Test)
+// @relation(RF-SWT-FLOOR-172, scope=range_start, role=Test)
 test('a resumed worker does not re-mirror a per-agent steer instruction already in its history', async t => {
   const steer = { operationId: 'op-9', kind: 'steer', message: 'Prefer the durable store over the UI.' };
   // The worker restarted after the instruction was already mirrored and delivered.
@@ -191,7 +191,7 @@ test('a resumed worker does not re-mirror a per-agent steer instruction already 
   await contextTick(pi, ctx);
   assert.deepEqual(pi.entries, [], 'later ticks never re-persist an instruction the history already holds');
 });
-// @relation(RF-SW-FLOOR-179, scope=range_end)
+// @relation(RF-SWT-FLOOR-172, scope=range_end)
 
 test('a new instruction on a resumed worker persists once while old mirrors are skipped', async t => {
   const persisted = [

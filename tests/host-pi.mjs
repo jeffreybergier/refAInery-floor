@@ -224,7 +224,7 @@ async function steeringDesk(t, f, extraEnv = {}, timeBound) {
   assert.equal(submitted.status, 202);
   const { requestId } = await submitted.json();
   const action = (kind, operationId) => web.post(`/api/requests/${requestId}/${kind}`, { operationId }, web.url, kind);
-  // @relation(RF-SW-FLOOR-179, scope=line, role=Test)
+  // @relation(RF-SWT-FLOOR-172, scope=line, role=Test)
   const steer = (agentId, operationId, message) =>
     web.post(`/api/requests/${requestId}/agents/${agentId}/steer`, { operationId, message }, web.url, 'steer');
   const state = async () => {
@@ -311,7 +311,7 @@ test('FLOOR cancels a hung bounded provider call after the grace period', { skip
   assert.equal(f.calls.length, 1);
 });
 
-// @relation(RF-SW-FLOOR-179, RF-SWT-FLOOR-153, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-172, scope=line, role=Test)
 test('per-agent steering reaches only the addressed running child, not the queued sibling or the waiting root', { skip: nocSkip, timeout: 30_000 }, async t => {
   const marker = 'STEERING-MARKER-70';
   const f = await fixture(t, async (call, n) => {
@@ -411,7 +411,7 @@ test('GOAL Desk Wrap up skips staged assignments and carries instructions across
   t.after(() => db.close());
   await until(() => db.prepare("SELECT 1 FROM runs WHERE json_extract(checkpoint, '$.agents[1].status') = 'staged'").get());
   await until(() => access(join(f.workspace, 'mixed-round')).then(() => true, () => false));
-  // @relation(RF-SW-FLOOR-179, scope=line, role=Test)
+  // @relation(RF-SWT-FLOOR-154, scope=line, role=Test)
   assert.equal((await desk.steer('agent-001', 'old', 'Finish with the findings you already have.')).status, 202);
   assert.equal((await desk.action('wrap-up', 'wrap')).status, 202);
   await writeFile(join(f.workspace, 'release-round'), '');
@@ -422,7 +422,7 @@ test('GOAL Desk Wrap up skips staged assignments and carries instructions across
   assert.deepEqual(f.fixtureErrors, []);
 });
 
-// @relation(RF-SW-FLOOR-179, RF-SWT-FLOOR-153, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-172, scope=line, role=Test)
 test('per-agent steering reports non-delivery if the current model turn submits before the instruction can reach it', { skip: nocSkip, timeout: 30_000 }, async t => {
   const held = Promise.withResolvers();
   const f = await fixture(t, () => held.promise);

@@ -5,7 +5,7 @@
 // RF-SWT-FLOOR-153 left open: a steer must be addressed to exactly one agent,
 // a retry must never apply it twice, distinct identifiers must never coalesce,
 // and "delivered" must mean the instruction reached the model input.
-// @relation(RF-SW-FLOOR-179, RF-SWT-FLOOR-153, scope=range_start, role=Test)
+// @relation(RF-SWT-FLOOR-153, scope=range_start, role=Test)
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -166,4 +166,4 @@ test('a steer to an unknown request or an unsteerable request state is rejected'
   f.workflow.interrupt(); // The request stops being running.
   assert.throws(() => f.steer('Anyone left?', 'op-interrupted'), status(409, 'Request is not steerable.'));
 });
-// @relation(RF-SW-FLOOR-179, RF-SWT-FLOOR-153, scope=range_end, role=Test)
+// @relation(RF-SWT-FLOOR-153, scope=range_end, role=Test)
