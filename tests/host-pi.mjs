@@ -12,6 +12,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { stringify } from 'yaml';
 import { fixtureGuidance, writeGuidance } from './helpers/guidance.mjs';
+import { siblingGate } from './helpers/sibling.mjs';
 import { readPiCatalog } from '../source/backend/pi-catalog.ts';
 import { agentTools } from '../source/backend/agent-config.ts';
 import { controlRequest } from '../source/backend/web-dispatch.ts';
@@ -185,8 +186,9 @@ exec "$REFAINERY_WRAPPED_PI" "$@"
     fixtureKey, fixtureURL, database, crashEnv, trackWorker, expectCrash };
 }
 
-const nocHubPath = fileURLToPath(new URL('../../refAInery-noc/source/floor-hub.js', import.meta.url));
-const nocSkip = await access(nocHubPath).then(() => false, () => 'refAInery-noc is not checked out beside this repository');
+const nocRoot = fileURLToPath(new URL('../../refAInery-noc/', import.meta.url));
+const nocHubPath = join(nocRoot, 'source/floor-hub.js');
+const nocSkip = await siblingGate(nocRoot, 'source/floor-hub.js');
 
 async function nocWeb(t, hub) {
   const { createPatStore } = await import(new URL('../../refAInery-noc/source/pats.js', import.meta.url));

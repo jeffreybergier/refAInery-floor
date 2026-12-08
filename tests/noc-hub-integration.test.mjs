@@ -9,19 +9,19 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { connect } from 'node:net';
 import { WebSocket, WebSocketServer } from 'ws';
-import { access, appendFile, chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { writeCatalog } from './helpers/catalog.mjs';
+import { siblingGate } from './helpers/sibling.mjs';
 import { entry, jsonl, message, piSessionsFixture, transcriptEntries } from './helpers/pi-sessions.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const nocRoot = join(repoRoot, '..', 'refAInery-noc');
 const key = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
-const skip = await access(join(nocRoot, 'source/floor-hub.js')).then(() => false,
-  () => 'refAInery-noc is not checked out beside this repository');
+const skip = await siblingGate(nocRoot, 'source/floor-hub.js');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const poll = async (describe, check, attempts = 200) => {
   for (let attempt = 0; attempt < attempts; attempt += 1) {
