@@ -118,6 +118,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
             : definition.prompts.spawnFinished,
           data: { event: childReturnedEvent, ...(results.length === 1 ? results[0] : { children: results }) },
         });
+        // @relation(RF-SW-FLOOR-013, scope=range_end)
         const launched = new Set<string>();
         const childTasks = new Map<string, Promise<void>>();
         const launchChildren = (ids: string[]) => {
@@ -129,6 +130,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
         // A parent may submit while siblings are still running; their branches
         // finish and record their reports before this one returns.
         const drainChildren = async () => { await Promise.allSettled([...childTasks.values()]); };
+        // @relation(RF-SW-FLOOR-189, scope=range_start, role=Implementation)
         /** Launch the owed children, then resume with the first batch of reports
          * that arrives. There is no whole-batch barrier: a parent that finishes
          * early simply stops collecting, and drainChildren() still joins it. */
@@ -147,6 +149,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
             await waiting;
           }
         };
+        // @relation(RF-SW-FLOOR-189, scope=range_end)
         let prompt: LifecycleInput;
         if (children.length) {
           prompt = await deliverReports(children, true);
