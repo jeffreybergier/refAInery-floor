@@ -23,10 +23,13 @@ export interface CommandReport {
 
 interface Block { type: string; text?: string; name?: string }
 export interface PiMessage { role: string; content: Block[]; provider?: string; stopReason?: string }
+/** A persisted session-tree entry as reported by getBranch(). Plain custom
+ * entries carry their payload in data and never participate in model context. */
+export interface BranchEntry { type: string; message?: PiMessage; customType?: string; data?: unknown }
 interface Context {
   signal?: AbortSignal;
   abort(): void;
-  sessionManager: { getSessionId(): string; getBranch(): { type: string; message?: PiMessage }[] };
+  sessionManager: { getSessionId(): string; getBranch(): BranchEntry[] };
 }
 interface Events {
   session_start: unknown; before_agent_start: unknown; before_provider_request: unknown;

@@ -81,6 +81,11 @@ export default async function hostPi(pi: PiExtension) {
   // Pull at the model boundary instead of relying on Pi's in-memory steer queue:
   // a handoff can end a native phase before Pi consumes a queued message.
   let steeringContext: string[] = [];
+  // Persistent mirrors of the harness notices for the NOC transcript. Plain
+  // custom entries never enter model context, so the transient injection below
+  // stays the single delivery path; the entries only make the notices visible.
+  const persistedNotices = new Set<string>();
+  let noticesSeeded = false;
   pi.on("context", async (event, ctx) => {
     steeringContext = [];
     if (!running || failed || terminal || ctx.signal?.aborted) return;
@@ -96,6 +101,30 @@ export default async function hostPi(pi: PiExtension) {
       const text = instructions.map(item =>
         `${item.kind === "wrap-up" ? "GOAL Desk wrap-up instruction" : "GOAL Desk steering instruction"}:\n${item.message}`);
       if (budgetContext) text.push(budgetContext.text);
+      try {
+        if (!noticesSeeded) {
+          noticesSeeded = true;
+          for (const entry of ctx.sessionManager.getBranch()) {
+            if (entry.type !== "custom") continue;
+            const data = entry.data as { operationId?: string; sequence?: string } | undefined;
+            if (entry.customType === "refainery-steering" && typeof data?.operationId === "string") persistedNotices.add(`steering:${data.operationId}`);
+            if (entry.customType === "refainery-budget" && typeof data?.sequence === "string") persistedNotices.add(`budget:${data.sequence}`);
+          }
+        }
+        for (const item of instructions) {
+          const key = `steering:${item.operationId}`;
+          if (persistedNotices.has(key)) continue;
+          pi.appendEntry("refainery-steering", { operationId: item.operationId, kind: item.kind, message: item.message });
+          persistedNotices.add(key);
+        }
+        if (budgetNotice) {
+          const key = `budget:${budgetNotice.sequence}`;
+          if (!persistedNotices.has(key)) {
+            pi.appendEntry("refainery-budget", { sequence: budgetNotice.sequence, text: budgetNotice.text });
+            persistedNotices.add(key);
+          }
+        }
+      } catch { /* Visibility only: model delivery must never depend on the mirror. */ }
       if (text.length) return { messages: [...event.messages,
         { role: "user", content: [{ type: "text", text: text.join("\n\n") }], timestamp: Date.now() }] };
     } catch { failed = true; ctx.abort(); }

@@ -157,6 +157,7 @@
 .transcript-card[data-kind="answer"] { --ink: #a3ddd0; }
 .transcript-card[data-kind="thinking"] { --ink: #c6b0e3; --paper: #201d26; }
 .transcript-card[data-kind="call"], .transcript-card[data-kind="result"] { --ink: #d1c189; }
+.transcript-card[data-kind="steering"] { --ink: #9fd8cb; --paper: #1a2422; border-color: #3d5a52; }
 .transcript-usage, .transcript-scope { --ink: #a7c9e9; --paper: #18222b; scroll-margin-top: 7rem; }
 /* @relation(RF-SW-FLOOR-054, scope=range_end) */
 /* @relation(RF-SW-FLOOR-053, scope=range_start, role=Implementation) */

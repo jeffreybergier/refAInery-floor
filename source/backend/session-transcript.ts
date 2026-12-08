@@ -35,7 +35,7 @@ export interface UsageView {
   stopReason?: string;
 }
 
-type Kind = "goal" | "report" | "spawn" | "prompt" | "answer" | "thinking" | "call" | "result" | "activity" | "error" | "usage";
+type Kind = "goal" | "report" | "spawn" | "prompt" | "answer" | "thinking" | "call" | "result" | "activity" | "error" | "usage" | "steering";
 interface Card {
   kind: Kind;
   title: string;
@@ -375,6 +375,20 @@ function* cards(record: SessionRecord, filters: TranscriptFilters, goal: number 
     if (tier >= 3 || errors) {
       const body = harnessErrors(details, !results.length);
       if (body.length) yield { kind: "error", title: "Harness failure", context, failed: true, body };
+    }
+    return;
+  }
+  // Harness steering and time-budget notices are conversation information,
+  // not tool activity: mirror entries render at tier 2 with a distinct kind.
+  if (entry.type === "custom" && (entry.customType === "refainery-steering" || entry.customType === "refainery-budget")) {
+    if (tier >= 2) {
+      const data = object(entry.data);
+      const kind = string(data?.kind);
+      const text = string(data?.text) ?? string(data?.message);
+      if (text?.trim()) yield entry.customType === "refainery-budget"
+        ? { kind: "steering", title: "Time budget notice", context: "Harness", body: [plain(text)] }
+        : { kind: "steering", title: kind === "wrap-up" ? "GOAL Desk wrap-up" : "GOAL Desk steering",
+            context: "Harness", body: [plain(text)] };
     }
     return;
   }
