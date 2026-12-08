@@ -9,7 +9,11 @@
   fixture. Never authorize live or paid execution to validate changes.
 - After committing a change to the running FLOOR application, restart
   `refainery-native.service` and verify service readiness and the changed
-  surface. Check for active work first; defer until idle rather than interrupting
+  surface. Both units pin `WorkingDirectory` to the main checkout, so this
+  describes restarting *that* code: a restart issued from a worktree runs the
+  main checkout, not your change, and interrupts whatever the service belongs
+  to. Verify worktree changes with the test suites instead (see `../AGENTS.md`).
+  Check for active work first; defer until idle rather than interrupting
   jobs or follow-ups without explicit permission. From a managed worker
   (`REFAINERY_FLOOR=1`), use `systemctl --user --no-block restart refainery-native.service`,
   never `stop` or `kill` (see `../AGENTS.md`). Skip the restart for
