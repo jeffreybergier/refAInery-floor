@@ -22,6 +22,7 @@ after(() => new Promise((resolve, reject) => {
   server.closeAllConnections();
 }));
 
+// @relation(RF-SYST-018, scope=line, role=Test)
 test("the home page contains the Pi session list and goal intake", async () => {
   const response = await fetch(origin);
   assert.equal(response.status, 200);
@@ -43,6 +44,7 @@ test("the home page contains the Pi session list and goal intake", async () => {
   }
 });
 
+// @relation(RF-SYST-018, scope=line, role=Test)
 test("serves a standalone detail page for session keys", async () => {
   const url = `${origin}/sessions/${"a".repeat(64)}`;
   const response = await fetch(url);
