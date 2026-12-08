@@ -86,15 +86,23 @@ async function main() {
         if (!requestId(p?.requestId) || !operationId(p?.operationId)) throw new SubmissionError(400, 'Invalid cancellation.');
         return dispatcher.cancelCommand(p.requestId, p.operationId);
       },
+      // @relation(RF-SW-FLOOR-179, scope=range_start, role=Implementation)
+      // Kind "steer" is addressed to exactly one agent instance of the request;
+      // kind "wrap-up" keeps its whole-tree shape and rejects agent addressing.
       'floor.steer': params => {
-        const p = params as { requestId?: unknown; operationId?: unknown; kind?: unknown; message?: unknown } | null;
+        const p = params as { requestId?: unknown; operationId?: unknown; kind?: unknown; message?: unknown;
+          agentInstanceId?: unknown } | null;
         if (!requestId(p?.requestId) || !operationId(p?.operationId) ||
             (p.kind !== 'steer' && p.kind !== 'wrap-up') || (p.kind === 'steer'
-              ? typeof p.message !== 'string' || !p.message.trim() || p.message.length > 4096 : p.message !== undefined)) {
+              ? typeof p.message !== 'string' || !p.message.trim() || p.message.length > 4096 ||
+                typeof p.agentInstanceId !== 'string' || !/^agent-\d{3,6}$/.test(p.agentInstanceId)
+              : p.message !== undefined || p.agentInstanceId !== undefined)) {
           throw new SubmissionError(400, 'Invalid steering instruction.');
         }
-        return dispatcher.steerCommand(p.requestId, p.kind, p.message as string | undefined, p.operationId);
+        return dispatcher.steerCommand(p.requestId, p.kind, p.message as string | undefined, p.operationId,
+          p.agentInstanceId as string | undefined);
       },
+      // @relation(RF-SW-FLOOR-179, scope=range_end)
       'floor.requestState': params => {
         const id = (params as { id?: unknown } | null)?.id;
         if (!requestId(id)) throw new SubmissionError(400, 'Invalid request ID.');

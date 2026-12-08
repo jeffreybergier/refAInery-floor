@@ -31,7 +31,9 @@ export type CommandKey = { id: string; fingerprint: string };
 export type CommandReceipts = {
   submit: { requestId: string; runId: null; status: "queued"; timeBound: TimeBound };
   cancel: { requestId: string; cancellationAccepted: true };
-  steer: { requestId: string; steeringAccepted: true; operationId: string; kind: "steer" | "wrap-up" };
+  // Per-agent steers (RF-SW-FLOOR-179) carry the addressed instance; Wrap up does not.
+  steer: { requestId: string; steeringAccepted: true; operationId: string; kind: "steer" | "wrap-up";
+    agentInstanceId?: string };
 };
 export const activeStatus = (status: QueueStatus) => status === "queued" || status === "starting" || status === "running";
 

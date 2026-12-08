@@ -410,7 +410,7 @@ function* cards(record: SessionRecord, filters: TranscriptFilters, goal: number 
       const text = string(data?.text) ?? string(data?.message);
       if (text?.trim()) yield entry.customType === "refainery-budget"
         ? { kind: "steering", title: "Time budget notice", context: "Harness", body: [plain(text)] }
-        : { kind: "steering", title: kind === "wrap-up" ? "GOAL Desk wrap-up" : "GOAL Desk steering",
+        : { kind: "steering", title: kind === "wrap-up" ? "GOAL Desk wrap-up" : "Operator steering",
             context: "Harness", body: [plain(text)] };
     }
     return;

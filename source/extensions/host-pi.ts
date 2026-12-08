@@ -105,8 +105,11 @@ export default async function hostPi(pi: PiExtension) {
       // stage change; skipped ticks never enqueue extra turns or history.
       if (budgetContext?.sequence !== budgetNotice?.sequence) budgetContext = budgetNotice;
       steeringContext = instructions.map(item => item.operationId);
+      // @relation(RF-SW-FLOOR-179, scope=line, role=Implementation)
+      // Per-agent steers arrive addressed to this worker only; the label names
+      // the operator entry point (the agent's own timeline page), not the Desk.
       const text = instructions.map(item =>
-        `${item.kind === "wrap-up" ? "GOAL Desk wrap-up instruction" : "GOAL Desk steering instruction"}:\n${item.message}`);
+        `${item.kind === "wrap-up" ? "GOAL Desk wrap-up instruction" : "Operator steering instruction"}:\n${item.message}`);
       if (budgetContext) text.push(budgetContext.text);
       try {
         if (!noticesSeeded) {

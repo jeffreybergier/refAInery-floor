@@ -339,8 +339,13 @@ export class RequestDispatcher implements WebDispatch {
   async cancel(requestId: string) { this.recordCancellation(requestId); }
 
   // @relation(RF-SW-FLOOR-179, RF-SW-FLOOR-180, scope=range_start, role=Implementation)
-  steerCommand(requestId: string, kind: SteeringKind, message: string | undefined, id: string) {
-    const key = this.commandKey(id, [requestId, kind, message]);
+  /** Kind "steer" is addressed to one agent instance (agentInstanceId is required):
+   * an unknown agent is 400, an agent that settled or the request not being
+   * steerable is 409. Kind "wrap-up" stays whole-tree and takes no agent. */
+  steerCommand(requestId: string, kind: SteeringKind, message: string | undefined, id: string, agentInstanceId?: string) {
+    // The addressed agent joins the retry identity: the same operation id with a
+    // different target is a conflict, exactly like different message content.
+    const key = this.commandKey(id, [requestId, kind, message ?? null, agentInstanceId ?? null]);
     const original = this.replay("steer", key);
     if (original) return original;
     if (!this.enabled()) throw new SubmissionError(503, "The coordinator is not ready to steer jobs.");
@@ -348,7 +353,15 @@ export class RequestDispatcher implements WebDispatch {
     if (!row) throw new SubmissionError(404, "Unknown request.");
     const control = this.active.get(requestId)?.control;
     if (row.status !== "running" || row.cancelRequested || !control) throw new SubmissionError(409, "Request is not steerable.");
-    const receipt = control.workflow.steer(kind, message, key);
+    if (kind === "steer") {
+      const agent = control.workflow.state.agents.find(candidate => candidate.id === agentInstanceId);
+      if (!agent) throw new SubmissionError(400, "Unknown agent instance.");
+      if (["completed", "skipped", "interrupted"].includes(agent.status)) {
+        throw new SubmissionError(409, "Agent is no longer steerable.");
+      }
+    }
+    const receipt = kind === "wrap-up" ? control.workflow.steer(kind, message, key)
+      : control.workflow.steerAgent(agentInstanceId!, message!, key);
     if (!receipt) throw new SubmissionError(409, "Steering is no longer available for this request.");
     if (kind === "wrap-up") control.skipUnstarted();
     return receipt;

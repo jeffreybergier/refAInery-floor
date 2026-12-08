@@ -1,6 +1,6 @@
 // Regression tests for the harness-notice visibility fix: FLOOR steering
-// instructions (GOAL Desk wrap-up / steering) and time-budget notices reach
-// managed workers as transient context injections, and are mirrored into the
+// instructions (GOAL Desk wrap-up / per-agent operator steering) and
+// time-budget notices reach managed workers as transient context injections, and are mirrored into the
 // Pi session history as plain custom entries (refainery-steering /
 // refainery-budget) so the NOC transcript can render them at tier 2. The
 // mirror must never become a second model-delivery path.
@@ -66,7 +66,8 @@ test('a steer-kind instruction renders with the steering title and unknown custo
     entry('custom', 'steer-2', 'budget-1', { customType: 'refainery-steering', data: { operationId: 'op-2', kind: 'steer', message: 'Prioritize verification.' } }),
     entry('custom', 'other', 'steer-2', { customType: 'some-other-extension', data: { keep: 'verbatim' } }),
   ]);
-  assert.deepEqual(page.entries.map(item => item.title), ['GOAL Desk wrap-up', 'Time budget notice', 'GOAL Desk steering']);
+  // @relation(RF-SW-FLOOR-179, scope=line, role=Test)
+  assert.deepEqual(page.entries.map(item => item.title), ['GOAL Desk wrap-up', 'Time budget notice', 'Operator steering']);
   // Unknown custom entries keep their previous projection (raw activity at tier >= 3, hidden at tier 2).
   const root = await mkdtemp(join(tmpdir(), 'refainery-notices-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -170,6 +171,27 @@ test('a resumed worker does not duplicate mirrors already present on the branch'
   await contextTick(pi, ctx);
   assert.deepEqual(pi.entries, []);
 });
+
+// @relation(RF-SW-FLOOR-179, scope=range_start, role=Test)
+test('a resumed worker does not re-mirror a per-agent steer instruction already in its history', async t => {
+  const steer = { operationId: 'op-9', kind: 'steer', message: 'Prefer the durable store over the UI.' };
+  // The worker restarted after the instruction was already mirrored and delivered.
+  const branch = () => [
+    entry('custom', 'steer-9', null, { customType: 'refainery-steering', data: steer }),
+    entry('custom', 'budget-9', 'steer-9', { customType: 'refainery-budget', data: BUDGET }),
+  ];
+  const { pi, ctx, acks } = await startWorker(t, { steering: [steer], budgetNotice: BUDGET, branch });
+  // Delivery into the model context continues; the mirror is written no second time.
+  const result = await contextTick(pi, ctx);
+  assert.match(injectedText(result), /Operator steering instruction:\nPrefer the durable store over the UI\./);
+  assert.deepEqual(pi.entries, []);
+  // Confirmation is the model-boundary ack, not the mirror: the operation is confirmed once.
+  await pi.hooks.get('before_provider_request')({}, ctx);
+  assert.deepEqual(acks, [['op-9']]);
+  await contextTick(pi, ctx);
+  assert.deepEqual(pi.entries, [], 'later ticks never re-persist an instruction the history already holds');
+});
+// @relation(RF-SW-FLOOR-179, scope=range_end)
 
 test('a new instruction on a resumed worker persists once while old mirrors are skipped', async t => {
   const persisted = [

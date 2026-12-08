@@ -112,16 +112,31 @@ export class AgentWorkflow {
 
   // @relation(RF-SW-FLOOR-178, scope=line, role=Implementation)
   // @relation(RF-SW-FLOOR-179, RF-SW-FLOOR-180, scope=range_start, role=Implementation)
-  steer(kind: SteeringKind, message: string | undefined, key: CommandKey): CommandReceipts["steer"] | undefined {
+  /** Whole-tree Wrap up (RF-SW-FLOOR-180). Kind "steer" no longer exists here:
+   * steering is per-agent and entered through steerAgent(). */
+  steer(kind: "wrap-up", message: string | undefined, key: CommandKey): CommandReceipts["steer"] | undefined {
     return this.applySteering(kind, message, key.id, key);
   }
 
+  /** Per-agent steering. The instruction targets exactly one unfinished agent
+   * instance of this request; nothing else in the tree receives it. */
+  // @relation(RF-SW-FLOOR-179, scope=line, role=Implementation)
+  steerAgent(agentInstanceId: string, message: string, key: CommandKey): CommandReceipts["steer"] | undefined {
+    const agent = this.state.agents.find(candidate => candidate.id === agentInstanceId);
+    if (!agent) throw new Error("Unknown agent instance");
+    if (["completed", "skipped", "interrupted"].includes(agent.status)) throw new Error("Agent is no longer steerable");
+    return this.applySteering("steer", message, key.id, key, undefined, agentInstanceId);
+  }
+
   private applySteering(kind: SteeringKind, message: string | undefined, operationId: string,
-    key?: CommandKey, trigger?: "time-bound"): CommandReceipts["steer"] | undefined {
+    key?: CommandKey, trigger?: "time-bound", agentInstanceId?: string): CommandReceipts["steer"] | undefined {
     const previous = this.state.steering ?? [];
     if (this.state.status !== "running" || this.wrappingUp || (kind === "steer" && previous.length >= steeringLimit)) return;
     const targets: Steering["targets"] = {};
-    for (const agent of this.state.agents) {
+    if (kind === "steer") {
+      // steerAgent() validated the target; a steer entry never fans out to the tree.
+      targets[agentInstanceId!] = "pending";
+    } else for (const agent of this.state.agents) {
       if (agent.status === "completed" || agent.status === "skipped" || agent.status === "interrupted") continue;
       if (kind === "wrap-up" && agent.parentId && !agent.inferenceStarted) {
         agent.status = "skipped";
@@ -133,7 +148,8 @@ export class AgentWorkflow {
     // @relation(RF-SW-FLOOR-178, scope=line, role=Implementation)
     this.state.steering = [...previous, { operationId, kind, message: message ?? wrapUpMessage, targets,
       ...(trigger === undefined ? {} : { trigger }) }];
-    const receipt = { requestId: this.state.requestId, operationId, kind, steeringAccepted: true as const };
+    const receipt = { requestId: this.state.requestId, operationId, kind, steeringAccepted: true as const,
+      ...(kind === "steer" ? { agentInstanceId } : {}) };
     this.db.checkpoint(this.state, false, key && { key, receipt });
     return receipt;
   }
