@@ -601,6 +601,8 @@ test('host process delegates, reacts, saves native sessions, and allows interact
       assert.match(text, /Fixture first reply/);
       assert.match(text, /Configured get_goal result/);
       assert.match(text, /call spawn_agent once per assignment in the same tool round/);
+      assert.match(text, /By default your session resumes once with all child reports/);
+      assert.match(text, /pass resumeOnCompletion: true on every spawn in the round to instead resume as each child completes/);
       return [complete('must not count'), { name: 'bash', args: { command: 'touch unsafe-batch-marker' } }];
     }
     if (n === 2) return { name: 'spawn_agent', args: { kind: 'child', title: 'Fixture delegation', goal: 'Child only objective.' } };
