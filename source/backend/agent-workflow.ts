@@ -22,13 +22,15 @@ import type { AgentConfiguration } from "./agent-config.ts";
 export const coordinatorShutdown = Symbol("coordinator shutdown");
 
 type Outcome = "complete" | "failed" | "blocked";
-export type ChildOutcome = Outcome | "timed_out";
+export type ChildOutcome = Outcome | "timed_out" | "interrupted";
 interface AgentInstance {
   id: string; agent: string; parentId: string | null; title: string; assignment: string;
   status: "staged" | "ready" | "running" | "waiting" | "completed" | "interrupted" | "skipped";
   /** Child reports owed to this parent, in spawn order. Delivery is always
    * incremental: a child leaves this queue as soon as its report is handed over. */
   waitingFor?: string[];
+  /** Report IDs selected for a prompt, until its native history is verified. */
+  delivering?: string[];
   budget?: BranchBudget;
   sessionFile?: string;
   inferenceStarted?: true;
@@ -222,14 +224,14 @@ export class AgentWorkflow {
       this.closeBudgetInterval(budget, at);
     }
   }
-  private closeBudgetInterval(budget: RunBudget, at: number) {
+  private closeBudgetInterval(budget: RunBudget, at: number, save = true) {
     budget.accumulatedMs = budgetElapsedMs(budget, at);
     // A graceful shutdown can close the final seat before the dispatcher
     // handles expiry. Keep the crossing so recovery does not reset grace.
     if (budget.accumulatedMs >= budget.limitMs) budget.crossedAt = at - (budget.accumulatedMs - budget.limitMs);
     budget.activeSince = null;
     delete budget.observedAt;
-    this.save();
+    if (save) this.save();
   }
   advanceBudget(at: number) {
     const budget = this.state.budget;
@@ -312,7 +314,11 @@ export class AgentWorkflow {
     agent.result = { status: "timed_out", report: "Branch wall-clock budget expired before a report was saved. The assignment is unfinished; edits may remain in the working tree and were not verified, committed or rolled back." };
     agent.status = "completed";
     delete this.state.pending[id];
+    delete agent.waitingFor;
+    delete agent.delivering;
+    delete agent.handoff;
     this.endDelivery(id);
+    this.retireDescendants(id);
     this.notifyDelivery(agent.parentId);
     this.save();
     return true;
@@ -380,13 +386,14 @@ export class AgentWorkflow {
     delete this.state.pending[id];
     delete agent.handoff;
     delete agent.waitingFor;
+    delete agent.delivering;
     if (pending.kind === "assign") {
       // @relation(RF-SW-FLOOR-013, scope=line, role=Implementation)
       agent.status = "waiting";
       const spawned = pending.children.map(({ childId }) => childId);
       // A parent may still owe reports from an earlier round; keep them queued
       // instead of dropping them, and keep the whole queue in spawn order.
-      agent.waitingFor = [...(outstanding ?? []), ...spawned];
+      agent.waitingFor = [...new Set([...(outstanding ?? []), ...spawned])];
       for (const childId of spawned) {
         const child = this.instance(childId);
         if (child.status !== "skipped") child.status = "ready";
@@ -399,7 +406,12 @@ export class AgentWorkflow {
     agent.status = "completed";
     this.endDelivery(id);
     this.notifyDelivery(agent.parentId);
-    if (!agent.parentId) this.state.status = pending.status === "complete" ? "completed" : pending.status;
+    if (!agent.parentId) {
+      this.state.status = pending.status === "complete" ? "completed" : pending.status;
+      const budget = this.state.budget;
+      if (budget?.activeSince) this.closeBudgetInterval(budget, Date.now(), false);
+    }
+    this.retireDescendants(id);
     // @relation(RF-SW-FLOOR-018, scope=range_end)
     this.save();
     return [];
@@ -410,8 +422,18 @@ export class AgentWorkflow {
   resumeDelivery(id: string) {
     const parent = this.instance(id);
     if (this.state.status !== "running" || parent.status !== "running" || !parent.waitingFor?.length) return;
+    this.parkForChildren(id);
+  }
+
+  parkForChildren(id: string) {
+    const parent = this.instance(id);
+    if (this.state.status !== "running" || parent.status !== "running" || !parent.waitingFor?.length || this.state.pending[id]) {
+      throw new Error("No outstanding child reports to wait for");
+    }
     parent.status = "waiting";
+    delete parent.delivering;
     this.save();
+    return parent.waitingFor;
   }
 
   /** Hand the parent every child that has already reported in this wake-up,
@@ -419,15 +441,39 @@ export class AgentWorkflow {
    * of the queue, so a coalesced wake-up never repeats a report. Returns null
    * when nothing is ready yet, so the runner waits for the next completion. */
   // @relation(RF-SW-FLOOR-013, scope=line, role=Implementation)
+  hasReadyDelivery(id: string) { return this.readyDeliveries(id).length > 0; }
+
+  private readyDeliveries(id: string) {
+    const parent = this.instance(id);
+    if (this.state.status !== "running" || parent.status !== "waiting") return [];
+    // Wrap-up skips are visible in the roster immediately, but should not wake
+    // a parent before a running branch can return its actual work.
+    const owed = parent.waitingFor ?? [];
+    const done = owed.filter(childId => this.instance(childId).status === "completed");
+    if (!done.length && owed.some(childId => this.instance(childId).status !== "skipped")) return [];
+    return owed.filter(childId => ["completed", "skipped"].includes(this.instance(childId).status));
+  }
+
+  recoverDelivery(id: string, recorded: boolean) {
+    const agent = this.instance(id);
+    if (!agent.delivering?.length) return;
+    if (!recorded) {
+      const owed = new Set([...agent.delivering, ...(agent.waitingFor ?? [])]);
+      agent.waitingFor = this.state.agents.filter(child => owed.has(child.id)).map(child => child.id);
+    }
+    delete agent.delivering;
+    this.save();
+  }
+
   deliverReady(id: string) {
     const parent = this.instance(id);
-    if (this.state.status !== "running" || parent.status !== "waiting" || !parent.waitingFor?.length) return null;
-    const ready = parent.waitingFor.filter(childId => ["completed", "skipped"].includes(this.instance(childId).status));
+    const ready = this.readyDeliveries(id);
     if (!ready.length) return null;
     const results = ready.map(childId => this.childResult(childId));
-    parent.waitingFor = parent.waitingFor.filter(childId => !ready.includes(childId));
+    parent.waitingFor = parent.waitingFor!.filter(childId => !ready.includes(childId));
     if (!parent.waitingFor.length) delete parent.waitingFor;
     parent.status = "running";
+    parent.delivering = ready;
     this.save();
     return results;
   }
@@ -458,6 +504,38 @@ export class AgentWorkflow {
       status: agent.result?.status ?? "active", originalRequest: this.state.objective,
       completionDestination: agent.parentId ? "parent" : "user", childResults: page.map(child => this.childResult(child.id)),
       totalChildResults: children.length, nextChildOffset: offset + page.length < children.length ? offset + page.length : null };
+  }
+
+  /** Pending reports and actions of abandoned descendants must not survive their parent. */
+  private retireDescendants(id: string) {
+    const subtree = new Set([id]);
+    // Instances are appended after their parents.
+    for (const agent of this.state.agents) {
+      if (!agent.parentId || !subtree.has(agent.parentId)) continue;
+      subtree.add(agent.id);
+      if (!["completed", "skipped", "interrupted"].includes(agent.status)) {
+        agent.status = agent.inferenceStarted ? "interrupted" : "skipped";
+      }
+      delete this.state.pending[agent.id];
+      delete agent.waitingFor;
+      delete agent.delivering;
+      delete agent.handoff;
+      this.endDelivery(agent.id);
+    }
+  }
+
+  failBranch(id: string) {
+    const agent = this.instance(id);
+    agent.status = "completed";
+    agent.result = { status: "interrupted", report: "Worker stopped before an acknowledged goal report was saved." };
+    delete this.state.pending[id];
+    delete agent.waitingFor;
+    delete agent.delivering;
+    delete agent.handoff;
+    this.endDelivery(id);
+    this.retireDescendants(id);
+    this.notifyDelivery(agent.parentId);
+    this.save();
   }
 
   interrupt() {
@@ -537,7 +615,7 @@ export class AgentWorkflow {
       // @relation(RF-SW-FLOOR-013, scope=line, role=Implementation)
       // The receipt promises the notification, not the report: the child is only
       // staged here and its result arrives later as an `agent_returned` event.
-      result = { agentID: childId, title, status: "staged", notify: "agent_returned" };
+      result = { agentID: childId, agent: args.kind, title, status: "staged", notify: "agent_returned" };
     } else if (name === "update_goal") {
       // @relation(RF-SW-FLOOR-018, scope=range_start, role=Implementation)
       const status = args.status;

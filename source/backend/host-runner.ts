@@ -189,6 +189,7 @@ export class HostConversation {
     this.first = !binding.resumeFile;
   }
   get settlementMessages() { return this.settled; }
+  get endedWithText() { return this.last?.role === "assistant" && this.last.stopReason === "stop"; }
   stageHandoff(assistantEntryId: string, controlledAbort: boolean) {
     this.assertActive();
     if (this.handoff || !this.binding.yielded()) throw new Error("Unexpected Pi handoff");
@@ -213,12 +214,16 @@ export class HostConversation {
     });
     const text: string[] = [];
     if (phase.data !== undefined) text.push(scope.guidance.childResultPrefix + JSON.stringify(phase.data));
-    const injected: { event: string; name: string; callId: string; result: unknown; isError: boolean }[] = [];
+    const injected: { event: string; name: string; callId: string; result: unknown; isError: boolean;
+      roster?: { event: string; caller: string; children: string[] } }[] = [];
     const groups = [{ event: phase.event, tools: phase.message.tools, text: "" }];
     if (this.first) {
       this.first = false;
       groups.push({ event: "firstReply", ...this.binding.lifecycle.firstReply });
     }
+    const appendRoster = (entries: unknown) => Array.isArray(entries) ? {
+      event: "list_agents", caller: this.binding.instanceId, children: entries.map(child => child.instanceId),
+    } : undefined;
     for (const group of groups) {
       if (group.text.trim()) text.push(`Configured first-reply guidance:\n${group.text}`);
       for (const name of group.tools) {
@@ -228,7 +233,9 @@ export class HostConversation {
           const tool = tools.get(name);
           if (!tool) throw new Error("Unknown lifecycle tool");
           const output = await tool.execute(callId, {}, this.controller.signal);
-          injected.push({ event: group.event, name, callId, result: output.details ?? output.content, isError: output.isError === true });
+          const result = output.details ?? output.content;
+          injected.push({ event: group.event, name, callId, result, isError: output.isError === true,
+            ...(name === "list_agents" && !output.isError ? { roster: appendRoster(result) } : {}) });
           text.push(`Configured ${name} result:\n${JSON.stringify(output.content)}`);
         } catch {
           this.assertActive();
@@ -239,7 +246,8 @@ export class HostConversation {
     }
     return text.length ? { customType: phase.data !== undefined ? "refainery-child-result" : "refainery-lifecycle",
       content: text.join("\n\n"), display: true,
-      details: { source: "harness-event", event: phase.event, ...(phase.data === undefined ? {} : { result: phase.data }), injected } } : null;
+      details: { source: "harness-event", event: phase.event, caller: this.binding.instanceId,
+        ...(phase.data === undefined ? {} : { result: phase.data }), injected } } : null;
   }
   // @relation(RF-SW-FLOOR-074, scope=range_end)
 
@@ -251,7 +259,7 @@ export class HostConversation {
     this.settled = this.handoff ? results : results.filter(result => result.toolName !== "spawn_agent");
   }
   private isControlledYield() { return this.handoff?.controlledAbort === true; }
-  async prompt(input: LifecycleInput, timeout: number) {
+  async prompt(input: LifecycleInput | (() => LifecycleInput), timeout: number) {
     // Hold one provider seat throughout the prompt, tools and compaction.
     // @relation(RF-SW-FLOOR-011, scope=line, role=Implementation)
     await this.slot.acquire(this.controller.signal);
@@ -287,9 +295,10 @@ export class HostConversation {
           if (["error", "length"].includes(this.last.stopReason ?? "")) throw new Error("Host Pi did not settle successfully");
         }
       };
-      await send(input);
+      await send(typeof input === "function" ? input() : input);
       const reminder = this.binding.lifecycle.finalAnswer;
-      while (!this.binding.yielded() && hasMessage(reminder) && this.last?.role === "assistant" && this.last.stopReason === "stop") {
+      while (!this.binding.yielded() && hasMessage(reminder) && this.endedWithText &&
+          !this.flow.instance?.(this.binding.instanceId).waitingFor?.length) {
         await send({ event: "finalAnswer", message: reminder });
       }
       // @relation(RF-SW-FLOOR-075, scope=range_end)

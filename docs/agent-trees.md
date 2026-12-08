@@ -44,25 +44,30 @@ agent-supplied evidence, not independently verified success.
 A child submission returns to its immediate parent, for all three outcomes. A
 blocked child does not block the whole request; its parent can try another
 approach. Only the root's submission closes the request as completed, blocked,
-or failed. An agent selected as root follows the same API regardless of its
+or failed. All three outcomes stop unfinished descendants and free their
+provider seats. Saved reports are preserved; started descendants are marked
+interrupted and work that never began inference is marked skipped. A restart
+does not resume those agents. An agent selected as root follows the same API regardless of its
 configured name. Every agent expected to submit needs an explicit or inherited
 `update_goal` grant. Root position does not itself grant tools.
 
-A plain assistant response never completes an assignment. If the configured
-`finalAnswer` reminder is empty and an agent returns without submission, the
-unfinished run interrupts. Nonempty reminders can request more turns. Their
+A plain assistant response never completes an assignment. A parent with an
+outstanding report can end its turn without submitting; it parks until another
+report is ready. Otherwise, if the configured `finalAnswer` reminder is empty,
+a root that returns without submitting is interrupted. A child that ends
+without a report returns an `interrupted` outcome to its parent. Nonempty reminders can request more turns. Their
 text cannot replace a previously accepted report because accepted submission
 ends the assignment immediately.
 
 ## Delegation and automatic result delivery
 
 `spawn_agent` accepts exactly `kind`, `title` (nonblank, up to 128 Unicode code
-points), `goal` (the complete child objective), and two optional delivery and
-time controls: `resumeOnCompletion` (deliver each child report as it arrives
-instead of joining the whole round; one round must use a single policy) and
-`budgetMs` (a per-branch wall-clock budget, 1_000–86_400_000 ms). The immediate
-result is a receipt containing `agentID`, `title` and `status: "staged"`, not
-the child's report. Model selection belongs to the definition, not the call.
+points), `goal` (the complete child objective), and optional `budgetMs` (a
+per-branch wall-clock budget, 1_000–86_400_000 ms). The immediate result is a
+receipt containing `agentID`, `title`, `status: "staged"` and
+`notify: "agent_returned"`, not the child's report. `list_agents` is an
+argument-free, read-only roster of the caller's direct children, including
+their current status and whether their report was delivered. Model selection belongs to the definition, not the call.
 A branch budget clock starts when the child is admitted to its conversation,
 so queue waits never extend it. Near expiry the worker receives a wrap-up
 notice and delegation is disabled; at expiry only that branch ends with a
@@ -84,8 +89,9 @@ instances start in the same configured directory, so give siblings independent r
 work or disjoint write scopes. Conversation boundaries are not filesystem or
 process isolation.
 
-After all children in the round have saved reports, the parent's existing
-session resumes once. The harness delivers:
+The first ready report queues the parent through the shared provider scheduler.
+On admission, its existing session resumes via `agent_returned` with all reports
+that became ready while it waited. The harness delivers:
 
 1. Configured `spawnFinished.text` guidance.
 2. A native custom message, `refainery-child-result`, containing the exact

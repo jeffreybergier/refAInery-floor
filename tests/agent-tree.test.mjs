@@ -74,8 +74,8 @@ test('backend enforces frozen permissions, active identity, root authority and i
   }
   action.title = ' ' + '😀'.repeat(126) + ' ';
   const result = await flow.action('agent-001', 'session-root', 'spawn', 'spawn_agent', action);
-  // @relation(RF-SW-FLOOR-013, scope=line, role=Test)
-  assert.deepEqual(result, { agentID: 'agent-002', title: action.title, status: 'staged', notify: 'agent_returned' });
+  // @relation(RF-SWT-FLOOR-160, RF-SWT-FLOOR-161, scope=line, role=Test)
+  assert.deepEqual(result, { agentID: 'agent-002', agent: 'implementer', title: action.title, status: 'staged', notify: 'agent_returned' });
   assert.deepEqual(flow.state.receipts['session-root:spawn'].result, result);
   assert.deepEqual(await flow.action('agent-001', 'session-root', 'spawn', 'spawn_agent', action), result);
   assert.equal(flow.state.agents.length, 2);
@@ -239,7 +239,7 @@ test('a branch budget clock starts at admission, warns near expiry and ends only
   assert.equal(flow.state.status, 'running');
 });
 
-// @relation(RF-SW-FLOOR-013, scope=range_start, role=Test)
+// @relation(RF-SWT-FLOOR-162, RF-SWT-FLOOR-164, RF-SWT-FLOOR-165, scope=line, role=Test)
 test('every child report is delivered as it arrives, coalesced in spawn order, with no batch barrier', async t => {
   const { config } = await setup(t);
   const value = await loadAgentConfiguration(config), db = CoordinatorState.memory();
@@ -321,6 +321,7 @@ test('every child report is delivered as it arrives, coalesced in spawn order, w
   assert.equal(flow.state.status, 'completed');
 });
 
+// @relation(RF-SWT-FLOOR-163, scope=line, role=Test)
 test('list_agents is caller-scoped, argument-free, and holds no seat or report of its own', async t => {
   const { config } = await setup(t);
   const value = await loadAgentConfiguration(config), db = CoordinatorState.memory();
@@ -357,6 +358,7 @@ test('list_agents is caller-scoped, argument-free, and holds no seat or report o
     { status: 'complete', report: 'Not yet' }), /authorized/);
 });
 
+// @relation(RF-SWT-FLOOR-167, RF-SWT-FLOOR-170, scope=line, role=Test)
 test('undelivered child reports survive a checkpoint round trip and recover into delivery', async t => {
   const { config } = await setup(t);
   const value = await loadAgentConfiguration(config), db = CoordinatorState.memory();
@@ -389,12 +391,21 @@ test('undelivered child reports survive a checkpoint round trip and recover into
   assert.deepEqual(recovered.instance('agent-001').waitingFor, [second.agentID], 'the undelivered report is still owed');
   // A checkpoint written before per-child delivery carried the retired flag on both the
   // instance and the pending spawn batch; it loads unchanged and is simply ignored.
-  const legacy = structuredClone(recovered.state);
-  legacy.agents.find(agent => agent.id === 'agent-001').earlyDelivery = true;
+  const delivered = structuredClone(recovered.state);
+  recovered.recoverDelivery('agent-001', false);
+  recovered.resumeDelivery('agent-001');
+  assert.deepEqual(recovered.deliverReady('agent-001').map(item => item.agentInstanceId), [first.agentID]);
+  recovered.recoverDelivery('agent-001', true);
+  recovered.resumeDelivery('agent-001');
+  assert.equal(recovered.deliverReady('agent-001'), null, 'a recorded report must not be sent again');
+  const legacy = delivered;
+  const root = legacy.agents.find(agent => agent.id === 'agent-001');
+  root.earlyDelivery = true;
+  delete root.delivering;
   legacy.pending['agent-001'] = { kind: 'assign', resumeOnCompletion: true,
-    children: [{ childId: first.agentID, callId: 'sa' }, { childId: second.agentID, callId: 'sb' }] };
+    children: [{ childId: second.agentID, callId: 'sb' }] };
   const loaded = new AgentWorkflow(db, request, value, undefined, legacy);
-  loaded.resumeDelivery('agent-001');
+  loaded.settle('agent-001', [{ role: 'toolResult', toolCallId: 'sb', toolName: 'spawn_agent', details: second }]);
   loaded.startSession(second.agentID, 'session-second');
   const secondFinished = await loaded.action(second.agentID, 'session-second', 'fin', 'update_goal',
     { status: 'complete', report: 'Second done' });
@@ -402,4 +413,42 @@ test('undelivered child reports survive a checkpoint round trip and recover into
   assert.deepEqual(loaded.deliverReady('agent-001').map(item => item.agentInstanceId), [second.agentID]);
   assert.equal(loaded.instance('agent-001').waitingFor, undefined);
 });
-// @relation(RF-SW-FLOOR-013, scope=range_end)
+
+// @relation(RF-SWT-FLOOR-171, scope=line, role=Test)
+test('every root outcome retires the full tree without replacing existing reports', async t => {
+  const { config } = await setup(t);
+  const configuration = await loadAgentConfiguration(config), db = CoordinatorState.memory();
+  t.after(() => db.close());
+  for (const status of ['complete', 'failed', 'blocked']) {
+    const { request } = db.submit({ prompt: status, rootAgent: 'coordinator', source: 'test' });
+    db.claim(request.id);
+    const flow = new AgentWorkflow(db, request, configuration);
+    const call = async (id, toolCallId, toolName, args) => ({ role: 'toolResult', toolCallId, toolName,
+      details: await flow.action(id, `session-${id}`, toolCallId, toolName, args) });
+    const start = id => { flow.startSession(id, `session-${id}`); flow.recordInference(id); };
+    const root = 'agent-001';
+    start(root);
+    const [done, parent, queued] = flow.settle(root, await Promise.all(['tester', 'implementer', 'tester'].map((kind, n) =>
+      call(root, `spawn-${n}`, 'spawn_agent', spawn('coordinator', kind).arguments))));
+    start(parent);
+    const [grandchild] = flow.settle(parent, [await call(parent, 'spawn', 'spawn_agent', spawn('implementer', 'tester').arguments)]);
+    start(grandchild);
+    // A durable intent does not become a successful report without settlement.
+    await call(grandchild, 'pending', 'update_goal', { status: 'complete', report: 'Not settled' });
+    start(done);
+    flow.settle(done, [await call(done, 'finish', 'update_goal', { status: 'complete', report: 'Saved report' })]);
+    assert.deepEqual(flow.deliverReady(root).map(child => child.agentInstanceId), [done]);
+    flow.settle(root, [await call(root, 'finish', 'update_goal', { status, report: 'Root report' })]);
+    const saved = db.workflow(flow.state.runId);
+    assert.equal(saved.status, status === 'complete' ? 'completed' : status);
+    assert.deepEqual(saved.pending, {});
+    assert.deepEqual(saved.agents.map(agent => [agent.status, agent.result?.report]), [
+      ['completed', 'Root report'], ['completed', 'Saved report'], ['interrupted', undefined],
+      ['skipped', undefined], ['interrupted', undefined],
+    ]);
+    assert.equal(saved.agents.find(agent => agent.id === queued).sessionId, null);
+    assert.equal(saved.agents.some(agent => agent.waitingFor || agent.delivering || agent.handoff), false);
+    assert.equal(flow.deliverReady(root), null);
+    assert.equal(db.active().some(item => item.request.id === request.id), false);
+  }
+});

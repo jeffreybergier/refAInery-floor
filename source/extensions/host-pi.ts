@@ -65,6 +65,7 @@ export default async function hostPi(pi: PiExtension) {
           "Reports that arrive while you are away are coalesced into one wake-up, in spawn order. " +
           "Children start in the same directory; avoid conflicting writes. " +
           "Call list_agents for a read-only roster of your own direct children and their status. " +
+          "To wait for outstanding reports without delegating again, end your turn without submitting. " +
           "Call update_goal on its own.";
         if (notice) notice.content += `\n\n${hint}`;
         else notice = { customType: "refainery-lifecycle", content: hint, display: true };
@@ -165,6 +166,12 @@ export default async function hostPi(pi: PiExtension) {
   pi.on("session_before_compact", () => terminal || failed ? { cancel: true } : undefined);
   pi.on("cache_warming_decision", () => ({ action: "stop" }));
   pi.on("turn_end", async (event, ctx) => {
+    for (const result of event.toolResults) {
+      if (result.toolName === "list_agents" && !result.isError && Array.isArray(result.details)) {
+        pi.appendEntry("refainery-roster", { event: "list_agents", caller: options.provenance.agentId,
+          children: result.details.map(child => child.instanceId) });
+      }
+    }
     if (running && !terminal && !failed && !ctx.signal?.aborted &&
         event.toolResults.some(result => result.toolName === "spawn_agent" && !result.isError)) {
       try {

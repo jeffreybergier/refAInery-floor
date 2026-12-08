@@ -55,9 +55,10 @@
   receipt ends the prompted phase without another inference. Stage spawns until
   the whole parent tool round has finished and its successful `spawn_agent`
   results are durable. Release the parent's seat before making the batch
-  runnable. Resume the parent once via `spawnFinished` with all batch reports;
-  only the root ends the run (`blocked` waits for the user). Plain prose is
-  never a submission. See
+  runnable. Resume the parent through the scheduler via `agent_returned`,
+  using the configured `spawnFinished` guidance. Only the root ends the run;
+  every root outcome retires unfinished descendants (`blocked` waits for the
+  user, not for a worker). Plain prose is never a submission. See
   `source/backend/agent-workflow.ts` and `source/backend/agent-runner.ts`.
 
 ## Deployment

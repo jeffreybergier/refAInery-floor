@@ -138,6 +138,10 @@ export class RequestDispatcher implements WebDispatch {
       await db.waitForWorkers();
       // @relation(RF-SW-FLOOR-031, RF-SW-FLOOR-032, scope=line, role=Implementation)
       db.recoverOnStartup();
+      // Resolve frozen bindings before dispatch so a recovering root can enter
+      // the same scheduler queue as new work without a pre-admission await.
+      await pi.probeThinkingLevels(db.active().flatMap(item => item.runId
+        ? db.workflow(item.runId)?.recovery?.configuration.agents ?? [] : []));
       // @relation(RF-SW-FLOOR-010, scope=line, role=Implementation)
       const scheduler = new ProviderScheduler(pi.capacity);
       this.runtime = { pi, db, scheduler, agents: { ...agents, agents: definitions }, models };
@@ -292,7 +296,6 @@ export class RequestDispatcher implements WebDispatch {
         throw new Error("Invalid saved workflow");
       }
       // @relation(RF-SW-FLOOR-182, scope=line, role=Implementation)
-      if (checkpoint?.recovery) await pi.probeThinkingLevels(checkpoint.recovery.configuration.agents);
       const runModels = checkpoint?.recovery ? pi.resolve(checkpoint.recovery.configuration.agents).models : models;
       const definition = (checkpoint?.recovery?.configuration ?? agents).agents.find(a => a.id === request.rootAgent);
       if (!definition) throw new Error("Root agent does not exist");

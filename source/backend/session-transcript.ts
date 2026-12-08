@@ -13,7 +13,7 @@ export interface TranscriptFilters {
 
 const string = (value: unknown) => typeof value === "string" ? value : undefined;
 const array = (value: unknown) => Array.isArray(value) ? value as unknown[] : [];
-const failedStatus = (value: unknown) => value === "failed" || value === "blocked" || value === "timed_out";
+const failedStatus = (value: unknown) => value === "failed" || value === "blocked" || value === "timed_out" || value === "interrupted";
 const reportStatus = (value: unknown) => value === "complete" || failedStatus(value);
 const imageKind = /^image\/(?:png|jpeg|gif|webp)$/;
 const pageSize = 50;
@@ -269,6 +269,14 @@ export function* returnedAgents(custom: Entry) {
   }
 }
 
+function rosterCard(value: unknown): Card | undefined {
+  const event = object(value), caller = string(event?.caller);
+  if (event?.event !== "list_agents" || !caller || !Array.isArray(event.children) ||
+      !event.children.every(id => typeof id === "string")) return;
+  return { kind: "activity", title: "Agent roster read", context: "Harness", body: [plain(
+    `${caller} checked ${event.children.length ? event.children.join(", ") : "its empty roster"}.`)] };
+}
+
 function* childReports(custom: Entry): Generator<Card> {
   for (const { report, status, title, agent } of returnedAgents(custom)) {
     yield { kind: "report", title: "Agent returned", context: `${title} · ${agent} · ${status}`,
@@ -375,11 +383,22 @@ function* cards(record: SessionRecord, filters: TranscriptFilters, goal: number 
     const custom = message ?? entry, context = string(custom.customType), details = object(custom.details);
     const results = managed ? [...childReports(custom)] : [];
     yield* results;
+    if (managed && tier >= 2) {
+      for (const input of array((object(details?.lifecycle) ?? details)?.injected)) {
+        const card = rosterCard(object(input)?.roster);
+        if (card) yield card;
+      }
+    }
     if (tier >= 3) yield { kind: "activity", title: "Harness message", context, body: visibleContent(custom.content, true) };
     if (tier >= 3 || errors) {
       const body = harnessErrors(details, !results.length);
       if (body.length) yield { kind: "error", title: "Harness failure", context, failed: true, body };
     }
+    return;
+  }
+  if (managed && entry.type === "custom" && entry.customType === "refainery-roster") {
+    const card = rosterCard(entry.data);
+    if (tier >= 2 && card) yield card;
     return;
   }
   // Harness steering and time-budget notices are conversation information,

@@ -13,7 +13,7 @@ export async function readPersistedMessage(path: string, sessionId: string, cwd:
  * The coordinator advances only after the file and directory are synced. */
 // @relation(RF-SW-FLOOR-033, scope=range_start, role=Implementation)
 export async function readPersistedTurn(path: string, sessionId: string, cwd: string, durable: boolean, assistantEntryId?: string,
-  recovery?: ManagedSession, recoverFinish = false) {
+  recovery?: ManagedSession, recoverFinish = false, delivery?: readonly string[]) {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const before = await file.stat({ bigint: true });
@@ -33,6 +33,7 @@ export async function readPersistedTurn(path: string, sessionId: string, cwd: st
         end = start;
       }
     }
+    let deliveryRecorded = false;
     let entries = entriesBackwards();
     if (recovery) {
       // On reconnect verify the whole transcript and follow the active branch,
@@ -50,6 +51,15 @@ export async function readPersistedTurn(path: string, sessionId: string, cwd: st
           Object.entries(recovery).every(([key, value]) => entry.data?.[key] === value))) {
         throw new Error("Missing managed Pi session binding");
       }
+      deliveryRecorded = delivery !== undefined && branch.some(entry => {
+        const custom = entry.type === "custom_message" ? entry : entry.type === "message" ? entry.message : undefined;
+        if (custom?.customType !== "refainery-child-result") return false;
+        const details = custom.details?.lifecycle ?? custom.details;
+        const result = details?.result;
+        const reports = Array.isArray(result?.children) ? result.children : [result];
+        return details?.source === "harness-event" && details.event === "agent_returned" && reports.length === delivery.length &&
+          reports.every((report: { agentInstanceId?: string } | undefined, i: number) => report?.agentInstanceId === delivery[i]);
+      });
       entries = (function* () { yield* branch; })();
     }
     for (const entry of entries) {
@@ -80,7 +90,8 @@ export async function readPersistedTurn(path: string, sessionId: string, cwd: st
         throw new Error("Pi session changed while confirming tool result");
       }
     }
-    return { last, results: assistantEntryId || recoverFinish ? results.reverse() : last ? [last] : [] };
+    return { last, results: assistantEntryId || recoverFinish ? results.reverse() : last ? [last] : [],
+      ...(delivery === undefined ? {} : { deliveryRecorded }) };
   } finally { await file.close(); }
 }
 // @relation(RF-SW-FLOOR-033, scope=range_end)

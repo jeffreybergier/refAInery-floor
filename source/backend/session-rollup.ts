@@ -42,7 +42,7 @@ export function workflowTree(run: WorkflowCheckpoint, transcripts: Iterable<Mana
     }
   }
   const statusOf = (agent: Agent) => agent.result?.status ??
-    (run.status === "interrupted" && agent.status !== "skipped" ? "interrupted" : agent.status);
+    (run.status !== "running" && !["skipped", "completed"].includes(agent.status) ? "interrupted" : agent.status);
   const children = new Map<string, { agent: Agent; callId: string }[]>();
   for (const [key, receipt] of Object.entries(run.receipts)) {
     if (receipt.action !== "spawn_agent") continue;
@@ -131,7 +131,7 @@ export function managedRunViews(sessions: ManagedTranscript[], workflow?: Workfl
         parent = run?.agents.find(candidate => candidate.id === parent)?.parentId;
       }
       const view: ManagedRunView = { parentKey, isRoot, depth: isRoot ? 0 : Math.max(depth, 1),
-        ...(agent && { status: agent.result?.status ?? (run!.status === "interrupted" && agent.status !== "skipped" ? "interrupted" : agent.status),
+        ...(agent && { status: agent.result?.status ?? (run!.status !== "running" && !["skipped", "completed"].includes(agent.status) ? "interrupted" : agent.status),
           kind: agent.agent, ...(agent.title && !isRoot && { title: sessionExcerpt(agent.title, 160) }),
           ...(agent.result && { report: sessionExcerpt(agent.result.report, 320) }) }) };
       if (isRoot && run) {

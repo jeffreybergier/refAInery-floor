@@ -609,7 +609,7 @@ test('host process delegates, reacts, saves native sessions, and allows interact
       assert.match(text, /Fixture first reply/);
       assert.match(text, /Configured get_goal result/);
       assert.match(text, /call spawn_agent once per assignment in the same tool round/);
-      // @relation(RF-SW-FLOOR-013, scope=line, role=Test)
+      // @relation(RF-SWT-FLOOR-160, scope=line, role=Test)
       assert.match(text, /Each spawn returns immediately with a staged receipt; it never blocks your session/);
       assert.match(text, /resumed with an agent_returned event as soon as a child reports/);
       assert.match(text, /coalesced into one wake-up, in spawn order/);
@@ -764,9 +764,10 @@ test('mixed spawn rounds wait for all tools and use shared provider seats', { ti
       } }];
       assert.equal(parentPrompts, 2);
       assert.match(text, /React to the child report/);
-      assert.match(text, /Child report 0.*Child report 1/);
+      assert.match(text, /Child report 1/);
+      assert.doesNotMatch(text, /Child report 0/);
       assert.match(text, /tool-.*fixture-/); // The original parent conversation is resumed.
-      return complete('Joined both audits');
+      return complete('Acted on the available audit');
     }, { capacity: 2 });
     const checkpoint = requestId => {
       const db = new DatabaseSync(f.database, { readOnly: true });
@@ -806,9 +807,6 @@ test('mixed spawn rounds wait for all tools and use shared provider seats', { ti
       await until(() => childStarts.size === 2);
       assert.equal(parentPrompts, 1);
       releaseSecond();
-      await until(() => checkpoint(goal.requestId).agents[2].status === 'completed');
-      assert.equal(parentPrompts, 1, 'one report cannot wake the parent early');
-      releaseFirst();
       const ended = await f.settled(goal.requestId);
       assert.deepEqual(f.fixtureErrors, []);
       assert.equal(ended.status, 'completed', JSON.stringify(ended));
@@ -820,9 +818,9 @@ test('mixed spawn rounds wait for all tools and use shared provider seats', { ti
         const spawns = entries.filter(card => card.title === 'Agent spawned');
         assert.deepEqual(spawns.map(card => card.context), names.map(name => `${name} · child`));
         const returns = entries.filter(card => card.title === 'Agent returned');
-        assert.deepEqual(returns.map(card => card.context), [`${names[0]} · child · complete`, `${names[1]} · child · blocked`]);
-        assert.deepEqual(returns.map(card => card.failed), [false, true]);
-        returns.forEach((card, i) => assert.match(card.body[0].html, new RegExp(`Child report ${i}`)));
+        assert.deepEqual(returns.map(card => card.context), [`${names[1]} · child · blocked`]);
+        assert.equal(returns[0].failed, true);
+        assert.match(returns[0].body[0].html, /Child report 1/);
       }
       if (competing) assert.equal((await f.settled(competing.requestId)).status, 'completed');
     } finally {
@@ -982,7 +980,7 @@ test('a managed tool can trigger fixture shutdown and continue on the next boot'
   assert.deepEqual(f.fixtureErrors, []);
 });
 
-// @relation(RF-SWT-FLOOR-004, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-004, RF-SWT-FLOOR-167, scope=line, role=Test)
 test('restart resumes a waiting parent and unfinished child without rerunning completed siblings', { timeout: 30_000 }, async t => {
   let release;
   const held = new Promise(resolve => { release = resolve; });
@@ -994,9 +992,13 @@ test('restart resumes a waiting parent and unfinished child without rerunning co
     const messages = JSON.stringify(call.body.messages);
     if (n === 2) { assert.match(messages, /Finish child A/); return complete('saved child A report'); }
     if (n === 3) { assert.match(messages, /Hold child B/); await held; }
-    if (n === 4) { assert.match(messages, /Hold child B.*FLOOR restarted/); return complete('saved child B report'); }
-    assert.match(messages, /React to the child report/);
-    assert.match(messages, /saved child A report.*saved child B report/);
+    if (messages.includes('Act as the child fixture')) {
+      assert.match(messages, /Hold child B.*FLOOR restarted/);
+      return complete('saved child B report');
+    }
+    assert.match(messages, /FLOOR restarted.*React to the child report/);
+    assert.equal(messages.split('saved child A report').length - 1, 1);
+    if (!messages.includes('saved child B report')) return { text: 'Wait for the other child report.' };
     return complete('both child reports delivered');
   });
   t.after(release);
@@ -1010,7 +1012,7 @@ test('restart resumes a waiting parent and unfinished child without rerunning co
   assert.equal(result.runId, runId);
   const sessions = (await fetch(`${f.url}/api/pi-sessions`).then(r => r.json())).sessions;
   assert.equal(sessions.filter(s => s.managed?.requestId === requestId).length, 3);
-  assert.equal(f.calls.length, 5);
+  assert.equal(f.calls.length, 6);
   assert.deepEqual(f.fixtureErrors, []);
 });
 
@@ -1285,18 +1287,22 @@ test('the catalog probe reads host Pi tools, schemas and profile skills without 
   assert.deepEqual(f.fixtureErrors, []);
 });
 
-// @relation(RF-SW-FLOOR-013, scope=range_start, role=Test)
+// @relation(RF-SWT-FLOOR-164, scope=range_start, role=Test)
 test('a child report wakes its parent on arrival while its sibling is still running', { timeout: 30_000 }, async t => {
   let releaseSlow;
   const held = new Promise(resolve => { releaseSlow = resolve; });
   let parentTurns = 0;
   const f = await fixture(t, async call => {
     const text = JSON.stringify(call.body.messages);
-    if (text.includes('Fast child objective')) return complete('Fast report done');
-    if (text.includes('Slow child objective')) { await held; return complete('Slow report done'); }
+    if (text.includes('Act as the child fixture')) {
+      if (text.includes('Fast child objective')) {
+        await until(() => f.calls.some(other => contextText(other).includes('Act as the child fixture') && contextText(other).includes('Slow child objective')));
+        return complete('Fast report done');
+      }
+      await held;
+      return complete('Slow report done');
+    }
     if (++parentTurns === 1) {
-      // The spawn receipt promises the notification instead of the report.
-      assert.match(text, /"notify":"agent_returned"/);
       return [
         { name: 'spawn_agent', args: { kind: 'child', title: 'Fast', goal: 'Fast child objective' } },
         { name: 'spawn_agent', args: { kind: 'child', title: 'Slow', goal: 'Slow child objective' } },
@@ -1304,11 +1310,11 @@ test('a child report wakes its parent on arrival while its sibling is still runn
     }
     assert.equal(parentTurns, 2);
     assert.match(text, /React to the child report/);
-    assert.match(text, /"event":"agent_returned"/);
+    assert.match(text, /\\"notify\\":\\"agent_returned\\"/);
+    assert.match(text, /\\"event\\":\\"agent_returned\\"/);
     assert.match(text, /Fast report done/);
     assert.doesNotMatch(text, /Slow report done/, 'no whole-batch barrier: the sibling report is not held back');
     // The parent acts on the first report while the sibling's response is still held.
-    releaseSlow();
     return complete('Acted on the first report');
   }, { capacity: 2 });
   t.after(releaseSlow);
@@ -1318,12 +1324,118 @@ test('a child report wakes its parent on arrival while its sibling is still runn
   assert.equal(ended.status, 'completed', JSON.stringify(ended));
   assert.equal(f.calls.length, 4);
   assert.deepEqual(f.fixtureErrors, []);
-  // The drained sibling still recorded its own report.
-  const sessions = (await fetch(`${f.url}/api/pi-sessions`).then(r => r.json())).sessions;
-  assert.equal(sessions.filter(s => s.managed?.requestId === requestId).length, 3);
+  const slow = f.calls.find(call => contextText(call).includes('Act as the child fixture') && contextText(call).includes('Slow child objective'));
+  await until(() => slow.closed);
 });
-// @relation(RF-SW-FLOOR-013, scope=range_end)
+// @relation(RF-SWT-FLOOR-164, scope=range_end)
 
+// @relation(RF-SWT-FLOOR-171, scope=line, role=Test)
+test('every root outcome stops live workers, releases seats, and never resumes them', { timeout: 60_000 }, async t => {
+  for (const outcome of ['complete', 'failed', 'blocked']) await t.test(outcome, async t => {
+    const hung = Promise.withResolvers(), slowStarted = Promise.withResolvers();
+    const f = await fixture(t, async call => {
+      const text = contextText(call);
+      if (text.includes('Unrelated capacity probe')) return complete('Capacity available');
+      if (text.includes('Act as the child fixture')) {
+        if (text.includes('Assignment: Held worker')) { slowStarted.resolve(call); return hung.promise; }
+        await slowStarted.promise;
+        return complete('Fast child done');
+      }
+      if (!text.includes('Fast child done')) return [delegate('Fast worker'), delegate('Held worker')];
+      return { name: 'update_goal', args: { status: outcome, report: `Root chose ${outcome}` } };
+    }, { capacity: 2 });
+    t.after(() => hung.resolve(complete('Must not be used')));
+    await f.start();
+    const { requestId } = await f.submit('Root ends before its held child.');
+    const slow = await slowStarted.promise;
+    const expected = outcome === 'complete' ? 'completed' : outcome;
+    assert.equal((await f.settled(requestId)).status, expected);
+    await until(() => slow.closed);
+    const { requestId: probe } = await f.submit('Unrelated capacity probe');
+    assert.equal((await f.settled(probe)).status, 'completed');
+    assert.equal(f.calls.length, 5);
+    await f.stop(); await f.start();
+    assert.equal((await f.item(requestId)).status, expected);
+    assert.equal(f.calls.length, 5);
+    assert.deepEqual(f.fixtureErrors, []);
+  });
+});
+
+// @relation(RF-SWT-FLOOR-165, RF-SWT-FLOOR-166, RF-SWT-FLOOR-169, RF-SWT-FLOOR-170, scope=line, role=Test)
+test('a woken parent queues normally, coalesces reports at admission, and records its roster read', { timeout: 30_000 }, async t => {
+  const first = Promise.withResolvers(), second = Promise.withResolvers(), rival = Promise.withResolvers();
+  const f = await fixture(t, async call => {
+    const text = contextText(call);
+    if (text.includes('Higher priority goal')) return complete('Urgent rival done');
+    if (text.includes('Earlier competing goal')) { await rival.promise; return complete('Rival done'); }
+    if (text.includes('Act as the child fixture')) {
+      if (text.includes('Assignment: First delegate')) { await first.promise; return complete('Report from first'); }
+      await second.promise; return complete('Report from second');
+    }
+    if (text.includes('"name":"list_agents"')) return complete('Read the roster');
+    if (text.includes('React to the child report')) {
+      assert.match(text, /Report from first.*Report from second/);
+      return { name: 'list_agents', args: {} };
+    }
+    return [delegate('First delegate'), delegate('Second delegate')];
+  }, { capacity: 1 });
+  t.after(() => { first.resolve(); second.resolve(); rival.resolve(); });
+  const config = join(f.config, 'agents', 'parent.yaml');
+  await writeFile(config, (await readFile(config, 'utf8')).replace('  - update_goal', '  - update_goal\n  - list_agents'));
+  await f.start();
+  const { requestId } = await f.submit('Schedule wake-ups normally.');
+  await until(() => f.calls.length === 2);
+  // The second child and this same-priority request were queued before
+  // the first child settled, so both run before the root's wake-up.
+  const { requestId: competing } = await f.submit('Earlier competing goal');
+  first.resolve();
+  await until(() => f.calls.length === 3);
+  assert.match(contextText(f.calls[2]), /Assignment: Second delegate/);
+  second.resolve();
+  await until(() => f.calls.length === 4);
+  assert.match(contextText(f.calls[3]), /Earlier competing goal/);
+  const { requestId: urgent } = await f.submit('Higher priority goal', 'user-interactive');
+  assert.equal(f.calls.length, 4, 'the urgent goal cannot preempt the running rival');
+  rival.resolve();
+  await until(() => f.calls.length >= 5);
+  assert.match(contextText(f.calls[4]), /Higher priority goal/);
+  assert.equal((await f.settled(competing)).status, 'completed');
+  assert.equal((await f.settled(urgent)).status, 'completed');
+  assert.equal((await f.settled(requestId)).status, 'completed');
+  const { sessions } = await fetch(`${f.url}/api/pi-sessions`).then(r => r.json());
+  const root = sessions.find(row => row.managed?.requestId === requestId && row.managed.agentId === 'agent-001');
+  const { entries } = await fetch(`${f.url}/api/pi-sessions/${root.key}?tier=2&errors=0`).then(r => r.json());
+  assert.deepEqual(entries.filter(card => card.title === 'Agent returned').map(card => card.context),
+    ['First delegate · child · complete', 'Second delegate · child · complete']);
+  const rosters = entries.filter(card => card.title === 'Agent roster read');
+  assert.equal(rosters.length, 1);
+  assert.match(rosters[0].body[0].text, /agent-001 checked agent-002, agent-003/);
+  assert.deepEqual(f.fixtureErrors, []);
+});
+
+// @relation(RF-SWT-FLOOR-168, scope=line, role=Test)
+test('a killed child returns an interrupted report without killing its parent', { timeout: 30_000 }, async t => {
+  const held = Promise.withResolvers();
+  const f = await fixture(t, async (call, n) => {
+    if (n === 1) return delegate('Child that will crash');
+    if (n === 2) return held.promise;
+    assert.match(contextText(call), /Worker stopped before an acknowledged goal report was saved/);
+    assert.match(contextText(call), /interrupted/);
+    return complete('Parent survived');
+  }, { direct: true });
+  t.after(() => held.resolve(complete('Unused')));
+  await f.start(await f.crashEnv());
+  const { requestId } = await f.submit('Contain a crashed child.');
+  await until(() => f.calls.length === 2);
+  const pid = Number(await readFile(join(f.workspace, '.fixture-crash-worker-pid'), 'utf8'));
+  assert(Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid);
+  process.kill(pid, 'SIGKILL');
+  assert.equal((await f.settled(requestId)).status, 'completed');
+  assert.equal(f.calls.length, 3);
+  assert.deepEqual(f.fixtureErrors, []);
+});
+
+// @relation(RF-SWT-FLOOR-168, scope=line, role=Test)
 test('an expired branch budget ends only that branch as timed_out and the parent reports honestly', { timeout: 30_000 }, async t => {
   let releaseChild;
   const held = new Promise(resolve => { releaseChild = resolve; });

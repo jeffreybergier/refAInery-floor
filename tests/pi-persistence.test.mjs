@@ -64,3 +64,23 @@ test('finish recovery only considers a tool result immediately before a trailing
   await writeFile(session, jsonl(header, entry(result), entry({ role: 'user', content: 'Another turn' }), entry(aborted)));
   assert.deepEqual(await recoverFinish(), { last: aborted, results: [] });
 });
+
+// @relation(RF-SWT-FLOOR-167, scope=line, role=Test)
+test('recovery only recognizes selected child results persisted on the active Pi branch', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'refainery-native-delivery-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const session = join(root, 'session.jsonl');
+  const header = { type: 'session', id: 'session-fixture', cwd: root };
+  const binding = { v: 1, sessionId: header.id, runId: 'run-1', requestId: 'request-1', agentId: 'agent-001' };
+  const marker = { type: 'custom', id: 'bound', parentId: null, customType: 'refainery.session', data: binding };
+  const delivery = { type: 'custom_message', id: 'delivery', parentId: 'bound', customType: 'refainery-child-result',
+    details: { source: 'harness-event', event: 'agent_returned', result: { agentInstanceId: 'agent-002' } } };
+  const read = async (ids) => (await readPersistedTurn(session, header.id, root, true, undefined, binding, false, ids)).deliveryRecorded;
+  await writeFile(session, jsonl(header, marker));
+  assert.equal(await read(['agent-002']), false);
+  await writeFile(session, jsonl(header, marker, delivery));
+  assert.equal(await read(['agent-002']), true);
+  assert.equal(await read(['agent-003']), false);
+  await writeFile(session, jsonl(header, marker, delivery, { type: 'custom', id: 'other', parentId: 'bound' }));
+  assert.equal(await read(['agent-002']), false);
+});
