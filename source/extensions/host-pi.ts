@@ -57,14 +57,19 @@ export default async function hostPi(pi: PiExtension) {
     try {
       let notice = await workerRequest<HostNotice | null>(socket, { type: "phase" });
       running = true;
+      // @relation(RF-SW-FLOOR-013, scope=range_start, role=Implementation)
       if (first && agent.availableTools.includes("spawn_agent")) {
         const hint = "To delegate independent assignments concurrently, call spawn_agent once per assignment in the same tool round. " +
-          "Your session waits after the round and resumes with all child reports. Children start in the same directory; avoid conflicting writes. " +
-          "Call update_goal on its own. " +
-          "By default your session resumes once with all child reports; pass resumeOnCompletion: true on every spawn in the round to instead resume as each child completes.";
+          "Each spawn returns immediately with a staged receipt; it never blocks your session. " +
+          "Your session waits after the round and is resumed with an agent_returned event as soon as a child reports. " +
+          "Reports that arrive while you are away are coalesced into one wake-up, in spawn order. " +
+          "Children start in the same directory; avoid conflicting writes. " +
+          "Call list_agents for a read-only roster of your own direct children and their status. " +
+          "Call update_goal on its own.";
         if (notice) notice.content += `\n\n${hint}`;
         else notice = { customType: "refainery-lifecycle", content: hint, display: true };
       }
+      // @relation(RF-SW-FLOOR-013, scope=range_end)
       if (first) {
         const hint = "This is a managed FLOOR worker (REFAINERY_FLOOR=1). If you work on refAInery, read ~/Developer/refAInery/AGENTS.md before restarting services. Never stop or kill FLOOR from this worker.";
         if (notice) notice.content += `\n\n${hint}`;

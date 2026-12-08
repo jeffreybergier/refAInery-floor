@@ -26,9 +26,9 @@ export type ChildOutcome = Outcome | "timed_out";
 interface AgentInstance {
   id: string; agent: string; parentId: string | null; title: string; assignment: string;
   status: "staged" | "ready" | "running" | "waiting" | "completed" | "interrupted" | "skipped";
+  /** Child reports owed to this parent, in spawn order. Delivery is always
+   * incremental: a child leaves this queue as soon as its report is handed over. */
   waitingFor?: string[];
-  /** Set when a spawn round used resumeOnCompletion; delivery stays incremental. */
-  earlyDelivery?: true;
   budget?: BranchBudget;
   sessionFile?: string;
   inferenceStarted?: true;
@@ -37,7 +37,10 @@ interface AgentInstance {
   sessionId: string | null; result: { status: ChildOutcome; report: string } | null;
 }
 interface Receipt { action: "spawn_agent" | "update_goal"; argsHash: string; result: unknown }
-type Pending = { kind: "assign"; children: { childId: string; callId: string }[]; resumeOnCompletion?: boolean } |
+// Checkpoints saved before per-child delivery may still carry `resumeOnCompletion`
+// on an assign batch and `earlyDelivery` on an instance. Both are ignored now;
+// they are never read and are dropped on the next checkpoint write.
+type Pending = { kind: "assign"; children: { childId: string; callId: string }[] } |
   { kind: "finish"; status: Outcome; report: string; callId: string };
 
 /** Optional per-branch wall-clock budget. Admission to the conversation starts
@@ -380,11 +383,10 @@ export class AgentWorkflow {
     if (pending.kind === "assign") {
       // @relation(RF-SW-FLOOR-013, scope=line, role=Implementation)
       agent.status = "waiting";
-      if (pending.resumeOnCompletion) agent.earlyDelivery = true;
       const spawned = pending.children.map(({ childId }) => childId);
-      // An early-delivery parent may still owe reports from an earlier round;
-      // keep them queued instead of dropping them.
-      agent.waitingFor = agent.earlyDelivery ? [...(outstanding ?? []), ...spawned] : spawned;
+      // A parent may still owe reports from an earlier round; keep them queued
+      // instead of dropping them, and keep the whole queue in spawn order.
+      agent.waitingFor = [...(outstanding ?? []), ...spawned];
       for (const childId of spawned) {
         const child = this.instance(childId);
         if (child.status !== "skipped") child.status = "ready";
@@ -403,18 +405,6 @@ export class AgentWorkflow {
     return [];
   }
 
-  resume(id: string) {
-    const parent = this.instance(id);
-    if (this.state.status !== "running" || parent.status !== "waiting" || !parent.waitingFor?.length) {
-      throw new Error("No pending child reports for parent");
-    }
-    const results = parent.waitingFor.map(childId => this.childResult(childId));
-    parent.status = "running";
-    // Keep delivery reconstructible until the parent settles its next action.
-    this.save();
-    return results;
-  }
-
   /** Recovery: a parent that crashed between deliveries is still "running"
    * with an outstanding queue; put it back into "waiting" so delivery resumes. */
   resumeDelivery(id: string) {
@@ -424,9 +414,11 @@ export class AgentWorkflow {
     this.save();
   }
 
-  /** Early-delivery mode: hand the parent every child that has already reported,
-   * keeping the rest in waitingFor for a later delivery. Returns null when no
-   * child is ready yet, so the runner can wait for the next completion. */
+  /** Hand the parent every child that has already reported in this wake-up,
+   * keeping the rest queued for a later one. Reports already delivered stay out
+   * of the queue, so a coalesced wake-up never repeats a report. Returns null
+   * when nothing is ready yet, so the runner waits for the next completion. */
+  // @relation(RF-SW-FLOOR-013, scope=line, role=Implementation)
   deliverReady(id: string) {
     const parent = this.instance(id);
     if (this.state.status !== "running" || parent.status !== "waiting" || !parent.waitingFor?.length) return null;
@@ -438,6 +430,18 @@ export class AgentWorkflow {
     parent.status = "running";
     this.save();
     return results;
+  }
+
+  /** The caller's own direct children, in spawn order. `reported` is true once
+   * that child's report left the delivery queue for this caller. */
+  roster(id: string, at = Date.now()) {
+    const outstanding = new Set(this.instance(id).waitingFor ?? []);
+    return this.state.agents.filter(child => child.parentId === id).map(child => ({
+      instanceId: child.id, agent: child.agent, title: child.title, status: child.status,
+      reported: !outstanding.has(child.id) && ["completed", "skipped"].includes(child.status),
+      budgetRemainingMs: child.budget?.limitAt === undefined ? null : this.branchRemaining(child.id, at),
+      objective: child.assignment,
+    }));
   }
 
   childResult(id: string) {
@@ -483,7 +487,7 @@ export class AgentWorkflow {
     // @relation(RF-SW-FLOOR-015, scope=range_start, role=Implementation)
     const pending = this.state.pending[id];
     if (this.state.status !== "running" || agent.status !== "running" || pending?.kind === "finish" ||
-        (pending && name === "update_goal") || (injected ? !["get_goal", "agent_type_list"].includes(name) : !definition.availableTools.includes(name))) {
+        (pending && name === "update_goal") || (injected ? !["get_goal", "agent_type_list", "list_agents"].includes(name) : !definition.availableTools.includes(name))) {
       throw new Error("Agent tool not authorized");
     }
     // @relation(RF-SW-FLOOR-015, scope=range_end)
@@ -503,32 +507,37 @@ export class AgentWorkflow {
         return { id: allowed.id, name: allowed.name };
       });
     }
+    // @relation(RF-SW-FLOOR-013, scope=line, role=Implementation)
+    // Read-only roster of the caller's own direct children. Ownership comes from
+    // the bound instance, so no argument can select another branch's agents.
+    if (name === "list_agents") {
+      if (Object.keys(args).length) throw new Error(`${name} takes no arguments`);
+      return this.roster(id);
+    }
     let result: unknown;
     if (name === "spawn_agent") {
       this.advanceBranchBudgets();
       if (this.wrappingUp) throw new Error("Wrap up is active; new delegation is disabled.");
       if (agent.budget?.warned) throw new Error("Branch budget is in wrap-up; new delegation is disabled.");
       // @relation(RF-SW-FLOOR-015, scope=range_start, role=Implementation)
-      if (Object.keys(args).some(key => !["kind", "title", "goal", "budgetMs", "resumeOnCompletion"].includes(key)) ||
+      if (Object.keys(args).some(key => !["kind", "title", "goal", "budgetMs"].includes(key)) ||
           typeof args.kind !== "string" || !definition.allowedAgents.includes(args.kind)) throw new Error("Selection outside frozen agent allowlist");
       // @relation(RF-SW-FLOOR-015, scope=range_end)
       if (typeof args.title !== "string" || [...args.title].length > 128) throw new Error("Invalid title");
       if (args.budgetMs !== undefined && (typeof args.budgetMs !== "number" || !Number.isSafeInteger(args.budgetMs) ||
           args.budgetMs < 1_000 || args.budgetMs > 86_400_000)) throw new Error("Invalid budgetMs");
-      if (args.resumeOnCompletion !== undefined && typeof args.resumeOnCompletion !== "boolean") throw new Error("Invalid resumeOnCompletion");
       const title = requireText(args.title), assignment = requireText(args.goal);
       const childId = localIdentity("agent", this.state.agents.length + 1);
       this.state.agents.push({ id: childId, agent: args.kind, parentId: id, title, assignment,
         status: "staged", sessionId: null, result: null,
         ...(args.budgetMs === undefined ? {} : { budget: { limitMs: args.budgetMs } }) });
       const batch = pending ?? { kind: "assign", children: [] };
-      if (batch.resumeOnCompletion !== undefined && batch.resumeOnCompletion !== (args.resumeOnCompletion === true)) {
-        throw new Error("One spawn round must use a single delivery policy");
-      }
-      if (args.resumeOnCompletion !== undefined) batch.resumeOnCompletion = args.resumeOnCompletion === true;
       batch.children.push({ childId, callId });
       this.state.pending[id] = batch;
-      result = { agentID: childId, title, status: "staged" };
+      // @relation(RF-SW-FLOOR-013, scope=line, role=Implementation)
+      // The receipt promises the notification, not the report: the child is only
+      // staged here and its result arrives later as an `agent_returned` event.
+      result = { agentID: childId, title, status: "staged", notify: "agent_returned" };
     } else if (name === "update_goal") {
       // @relation(RF-SW-FLOOR-018, scope=range_start, role=Implementation)
       const status = args.status;

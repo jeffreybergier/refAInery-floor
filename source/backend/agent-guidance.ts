@@ -2,11 +2,20 @@ import { readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { safeRead } from "./storage.ts";
 
-const toolNames = ["get_goal", "agent_type_list", "update_goal", "spawn_agent"] as const;
+const requiredToolNames = ["get_goal", "agent_type_list", "update_goal", "spawn_agent"] as const;
+// @relation(RF-SW-FLOOR-013, scope=line, role=Implementation)
+// The roster tool postdates guidance.json files already on disk, so its
+// description is optional: an existing config loads unchanged instead of
+// failing closed, and the tool simply carries no authored text.
+const optionalToolNames = ["list_agents"] as const;
+export const toolNames = [...requiredToolNames, ...optionalToolNames] as const;
 const messageNames = ["terminalCallRequired", "goalSummaryRequired", "toolOnlyLoopPrompt", "childResultPrefix"] as const;
 
 type Text<K extends string> = Record<K, string>;
-export type ToolDescriptions = Text<(typeof toolNames)[number]>;
+type ToolName = (typeof toolNames)[number];
+type RequiredToolName = (typeof requiredToolNames)[number];
+export type ToolDescriptions =
+  Text<RequiredToolName> & Partial<Text<Exclude<ToolName, RequiredToolName>>>;
 export type AgentGuidance = Text<(typeof messageNames)[number]> & {
   toolDescriptions: ToolDescriptions;
 };

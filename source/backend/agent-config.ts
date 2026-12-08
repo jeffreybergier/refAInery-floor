@@ -23,9 +23,12 @@ export interface AgentDefinition extends AgentFields {
   sources: { reference: string; sha256: string }[];
 }
 // Every name here is a tool the installed host Pi can load; grants never invent executables.
-export const agentTools = ["get_goal", "update_goal", "spawn_agent", "agent_type_list",
+export const agentTools = ["get_goal", "update_goal", "spawn_agent", "agent_type_list", "list_agents",
   "read", "write", "edit", "bash", "grep", "find", "codemode", "tool_search", "web_search", "web_fetch"];
-export const toolCatalogVersion = "refainery-tools-v17";
+// @relation(RF-SW-FLOOR-013, scope=line, role=Implementation)
+// v18 adds the read-only list_agents roster and makes child reports arrive one
+// per completion as `agent_returned` instead of one whole-batch `spawnFinished`.
+export const toolCatalogVersion = "refainery-tools-v18";
 export interface AgentConfiguration {
   schemaVersion: 3; rootAgent: string; rootAgents?: string[]; agents: AgentDefinition[];
   runtime: { schemaVersion: 1; promptTimeoutMs: number };

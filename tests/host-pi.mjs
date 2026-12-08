@@ -346,6 +346,8 @@ test('GOAL Desk Wrap up skips queued children and survives coordinator restart',
     assert.match(context, /Partial branch report.*Skipped by Wrap up before the assignment started/);
     if (n === 4) return delegate('Forbidden new branch');
     assert.equal(n, 5);
+    // The refused spawn must come back to the model as a diagnostic error tool result, not silence.
+    assert.match(context, /"content":"refAInery worker control request failed"/);
     return { name: 'update_goal', args: { status: 'blocked', report: 'Remaining work was not performed.' } };
   });
   const desk = await steeringDesk(t, f);
@@ -367,6 +369,12 @@ test('GOAL Desk Wrap up skips queued children and survives coordinator restart',
   assert.deepEqual(finished.steering[0].targets.map(agent => [agent.state, agent.skipped]), [
     ['delivered', false], ['delivered', false], ['not-delivered', true],
   ]);
+  // The refusal is durable too: the persisted tree still holds only the root and its two original children.
+  const db = new DatabaseSync(f.database, { readOnly: true });
+  t.after(() => db.close());
+  const titles = db.prepare("SELECT json_extract(checkpoint, '$.agents') AS agents FROM runs").all()
+    .flatMap(row => JSON.parse(row.agents).map(agent => agent.title));
+  assert.deepEqual(titles.sort(), ['Never started branch', 'Request', 'Started branch'].sort());
   assert.deepEqual(f.fixtureErrors, []);
 });
 
@@ -601,8 +609,12 @@ test('host process delegates, reacts, saves native sessions, and allows interact
       assert.match(text, /Fixture first reply/);
       assert.match(text, /Configured get_goal result/);
       assert.match(text, /call spawn_agent once per assignment in the same tool round/);
-      assert.match(text, /By default your session resumes once with all child reports/);
-      assert.match(text, /pass resumeOnCompletion: true on every spawn in the round to instead resume as each child completes/);
+      // @relation(RF-SW-FLOOR-013, scope=line, role=Test)
+      assert.match(text, /Each spawn returns immediately with a staged receipt; it never blocks your session/);
+      assert.match(text, /resumed with an agent_returned event as soon as a child reports/);
+      assert.match(text, /coalesced into one wake-up, in spawn order/);
+      assert.match(text, /Call list_agents for a read-only roster of your own direct children/);
+      assert.doesNotMatch(text, /resumeOnCompletion|resumes once with all child reports/);
       return [complete('must not count'), { name: 'bash', args: { command: 'touch unsafe-batch-marker' } }];
     }
     if (n === 2) return { name: 'spawn_agent', args: { kind: 'child', title: 'Fixture delegation', goal: 'Child only objective.' } };
@@ -1273,7 +1285,8 @@ test('the catalog probe reads host Pi tools, schemas and profile skills without 
   assert.deepEqual(f.fixtureErrors, []);
 });
 
-test('resumeOnCompletion delivers the first child report while its sibling is still running', { timeout: 30_000 }, async t => {
+// @relation(RF-SW-FLOOR-013, scope=range_start, role=Test)
+test('a child report wakes its parent on arrival while its sibling is still running', { timeout: 30_000 }, async t => {
   let releaseSlow;
   const held = new Promise(resolve => { releaseSlow = resolve; });
   let parentTurns = 0;
@@ -1281,14 +1294,19 @@ test('resumeOnCompletion delivers the first child report while its sibling is st
     const text = JSON.stringify(call.body.messages);
     if (text.includes('Fast child objective')) return complete('Fast report done');
     if (text.includes('Slow child objective')) { await held; return complete('Slow report done'); }
-    if (++parentTurns === 1) return [
-      { name: 'spawn_agent', args: { kind: 'child', title: 'Fast', goal: 'Fast child objective', resumeOnCompletion: true } },
-      { name: 'spawn_agent', args: { kind: 'child', title: 'Slow', goal: 'Slow child objective', resumeOnCompletion: true } },
-    ];
+    if (++parentTurns === 1) {
+      // The spawn receipt promises the notification instead of the report.
+      assert.match(text, /"notify":"agent_returned"/);
+      return [
+        { name: 'spawn_agent', args: { kind: 'child', title: 'Fast', goal: 'Fast child objective' } },
+        { name: 'spawn_agent', args: { kind: 'child', title: 'Slow', goal: 'Slow child objective' } },
+      ];
+    }
     assert.equal(parentTurns, 2);
     assert.match(text, /React to the child report/);
+    assert.match(text, /"event":"agent_returned"/);
     assert.match(text, /Fast report done/);
-    assert.doesNotMatch(text, /Slow report done/);
+    assert.doesNotMatch(text, /Slow report done/, 'no whole-batch barrier: the sibling report is not held back');
     // The parent acts on the first report while the sibling's response is still held.
     releaseSlow();
     return complete('Acted on the first report');
@@ -1304,6 +1322,7 @@ test('resumeOnCompletion delivers the first child report while its sibling is st
   const sessions = (await fetch(`${f.url}/api/pi-sessions`).then(r => r.json())).sessions;
   assert.equal(sessions.filter(s => s.managed?.requestId === requestId).length, 3);
 });
+// @relation(RF-SW-FLOOR-013, scope=range_end)
 
 test('an expired branch budget ends only that branch as timed_out and the parent reports honestly', { timeout: 30_000 }, async t => {
   let releaseChild;

@@ -9,7 +9,7 @@ import { listenForWorker } from "./pi-worker-protocol.ts";
 import { hostResourceFlags, type HostPi } from "./host-models.ts";
 import { listProfileSkills, skillFlags } from "./pi-skills.ts";
 import { modelBinding } from "./models.ts";
-import { hasMessage, lifecycleTools, type LifecycleInput, type LifecyclePrompts } from "./lifecycle-tools.ts";
+import { childReturnedEvent, hasMessage, lifecycleTools, type LifecycleInput, type LifecyclePrompts } from "./lifecycle-tools.ts";
 import type { ExecutionSlot, Priority, ProviderScheduler } from "./scheduler.ts";
 import type { AgentDefinition } from "./agent-config.ts";
 import type { AgentWorkflow, PersistedMessage } from "./agent-workflow.ts";
@@ -273,7 +273,7 @@ export class HostConversation {
         this.handoff = undefined;
         this.settled = [];
         const message = phase.message.text.trim() ? phase.message.text
-          : phase.event === "spawnFinished" ? "The delegated assignment returned. Continue the current goal."
+          : phase.event === childReturnedEvent ? "A delegated assignment returned. Continue the current goal."
             : "Continue the current goal using the configured lifecycle context.";
         // @relation(RF-SW-FLOOR-075, scope=range_start, role=Implementation)
         const result = await this.rpc.prompt(message);

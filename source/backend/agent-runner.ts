@@ -3,13 +3,15 @@ import { AgentWorkflow, coordinatorShutdown, type WorkflowCheckpoint } from "./a
 import { readPersistedTurn } from "./pi-persistence.ts";
 import { resolveWorkingDirectoryInstructions } from "./agent-prompts.ts";
 import { HostAdapter, UnexpectedPiAbort, type HostConversation, type ScheduledExecution } from "./host-runner.ts";
-import type { LifecycleInput } from "./lifecycle-tools.ts";
+import { childReturnedEvent, type LifecycleInput } from "./lifecycle-tools.ts";
 import type { AgentConfiguration } from "./agent-config.ts";
 import type { FrozenModel } from "./models.ts";
 import type { HostPi } from "./host-models.ts";
 import type { CoordinatorState, RequestRecord } from "./coordinator-state.ts";
 
 const restartAdvice = "An unfinished tool may already have had side effects; inspect the current state before repeating it.";
+/** One delivered child report, as shaped by AgentWorkflow.childResult. */
+type ChildReport = NonNullable<ReturnType<AgentWorkflow["deliverReady"]>>[number];
 
 export interface RunOptions {
   db: CoordinatorState; request: RequestRecord; configuration: AgentConfiguration;
@@ -105,19 +107,17 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
             if ((error as NodeJS.ErrnoException).code !== "ENOENT" || instance.inferenceStarted || pending) throw error;
           }
         }
-        const runChildren = async (ids: string[]) => {
-          await Promise.allSettled(ids.map(runBranch));
-          branchSignal.throwIfAborted();
-        };
-        const childPrompt = (results: ReturnType<AgentWorkflow["resume"]>, restarting = false): LifecycleInput => ({
-          event: "spawnFinished", message: restarting ? { ...definition.prompts.spawnFinished,
+        // @relation(RF-SW-FLOOR-013, scope=range_start, role=Implementation)
+        // The configured `spawnFinished` prompt slot is the guidance text for an
+        // `agent_returned` wake-up; the event name is what the model and the
+        // harness see. One wake-up carries every report that is ready at that
+        // moment, in spawn order, so a batch never wakes the parent repeatedly.
+        const childPrompt = (results: ChildReport[], restarting = false): LifecycleInput => ({
+          event: childReturnedEvent, message: restarting ? { ...definition.prompts.spawnFinished,
             text: `FLOOR restarted. ${definition.prompts.spawnFinished.text || "Continue with the saved child reports."} ${restartAdvice}` }
             : definition.prompts.spawnFinished,
-          data: { event: "spawnFinished", ...(results.length === 1 ? results[0] : { children: results }) },
+          data: { event: childReturnedEvent, ...(results.length === 1 ? results[0] : { children: results }) },
         });
-        // Early-delivery parents launch their batch and resume with each
-        // completion instead of joining the whole batch (opt-in via the spawn
-        // tool's resumeOnCompletion). The batch barrier stays the default.
         const launched = new Set<string>();
         const childTasks = new Map<string, Promise<void>>();
         const launchChildren = (ids: string[]) => {
@@ -126,10 +126,13 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
             childTasks.set(childId, runBranch(childId).catch(() => {})); // failures stop the tree via stop()
           }
         };
-        // An early-delivery parent may submit while siblings are still running;
-        // their branches finish and record their reports before this one returns.
+        // A parent may submit while siblings are still running; their branches
+        // finish and record their reports before this one returns.
         const drainChildren = async () => { await Promise.allSettled([...childTasks.values()]); };
-        const earlyDeliver = async (ids: string[], restarting: boolean): Promise<LifecycleInput> => {
+        /** Launch the owed children, then resume with the first batch of reports
+         * that arrives. There is no whole-batch barrier: a parent that finishes
+         * early simply stops collecting, and drainChildren() still joins it. */
+        const deliverReports = async (ids: string[], restarting: boolean): Promise<LifecycleInput> => {
           launchChildren(ids);
           for (;;) {
             branchSignal.throwIfAborted();
@@ -140,21 +143,18 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
             if (results) { waiting.cancel(); return childPrompt(results, restarting); }
             const outstanding = (workflow.instance(id).waitingFor ?? [])
               .filter(childId => !["completed", "skipped"].includes(workflow.instance(childId).status));
-            if (!outstanding.length) { waiting.cancel(); throw new Error("Early delivery found no outstanding child reports"); }
+            if (!outstanding.length) { waiting.cancel(); throw new Error("Child delivery found no outstanding child reports"); }
             await waiting;
           }
         };
         let prompt: LifecycleInput;
         if (children.length) {
-          prompt = instance.earlyDelivery ? await earlyDeliver(children, true)
-            : (await runChildren(children), childPrompt(workflow.resume(id), true));
+          prompt = await deliverReports(children, true);
         } else if (instance.waitingFor) {
-          if (instance.earlyDelivery) {
-            workflow.resumeDelivery(id);
-            prompt = await earlyDeliver(instance.waitingFor, true);
-          } else {
-            prompt = childPrompt(instance.waitingFor.map(childId => workflow.childResult(childId)), true);
-          }
+          // Recovered between deliveries: the queue is durable, so replay the
+          // undelivered reports instead of dropping them.
+          workflow.resumeDelivery(id);
+          prompt = await deliverReports(instance.waitingFor, true);
         } else if (resumeFile) {
           prompt = { event: "restart", message: { tools: [],
             text: `FLOOR restarted. Continue the current assignment from the saved conversation. ${restartAdvice}` } };
@@ -214,8 +214,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
           const children = workflow.settle(id, messages);
           if (!children.length) { await drainChildren(); return; }
           // Every branch acquires its own seat; the waiting parent already released its lease.
-          prompt = instance.earlyDelivery ? await earlyDeliver(children, false)
-            : (await runChildren(children), childPrompt(workflow.resume(id)));
+          prompt = await deliverReports(children, false);
         }
         // @relation(RF-SW-FLOOR-013, scope=range_end)
       } catch (error) {

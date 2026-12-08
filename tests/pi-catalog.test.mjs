@@ -152,10 +152,13 @@ test('the probe extension reports the loaded loadout once and executes no workfl
   const { socket, server, frames, respond } = await probeReceiver(t);
   const extension = await probeExtensionFixture(t, { ...options, socket });
   assert.deepEqual(extension.registered.map(({ name }) => name),
-    ['get_goal', 'agent_type_list', 'update_goal', 'spawn_agent']);
+    ['get_goal', 'agent_type_list', 'list_agents', 'update_goal', 'spawn_agent']);
   assert.equal(extension.registered[0].description, 'Read the assigned goal.');
-  assert.deepEqual(extension.registered[3].parameters.properties.kind.anyOf.map(({ const: value }) => value),
+  const spawnTool = extension.registered.find(({ name }) => name === 'spawn_agent');
+  assert.deepEqual(spawnTool.parameters.properties.kind.anyOf.map(({ const: value }) => value),
     ['worker', 'orchestrator'], 'the reported spawn_agent schema is widened by the allowed agents');
+  // The roster tool is argument-free, so a lifecycle prompt can inject it.
+  assert.deepEqual(Object.keys(extension.registered.find(({ name }) => name === 'list_agents').parameters.properties), []);
 
   await extension.fireSessionStart();
   assert.deepEqual(await respond, { ok: true, value: null });

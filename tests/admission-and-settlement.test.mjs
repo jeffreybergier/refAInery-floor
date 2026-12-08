@@ -265,15 +265,17 @@ test('settling a child result reactivates its parent without finalizing the requ
   const spawned = await flow.action('agent-001', 'session-root', 'spawn', 'spawn_agent',
     { kind: 'implementer', title: 'Child task', goal: 'Do the child work' });
   flow.settle('agent-001', [{ role: 'toolResult', toolCallId: 'spawn', toolName: 'spawn_agent', details: spawned }]);
-  assert.throws(() => flow.resume('agent-001'), /has not submitted/);
+  // No report exists yet, so delivery stays parked and the parent keeps waiting.
+  assert.equal(flow.deliverReady('agent-001'), null);
   flow.startSession('agent-002', 'session-child');
   const report = ' Child verbatim 雪 ';
   const finished = await flow.action('agent-002', 'session-child', 'child-fin', 'update_goal', { status: 'complete', report });
   assert.deepEqual(flow.settle('agent-002', [{ role: 'toolResult', toolCallId: 'child-fin', toolName: 'update_goal', details: finished }]), []);
   assert.equal(flow.instance('agent-002').status, 'completed');
   assert.equal(flow.instance('agent-001').status, 'waiting');
-  assert.deepEqual(flow.resume('agent-001'), [flow.childResult('agent-002')]);
+  assert.deepEqual(flow.deliverReady('agent-001'), [flow.childResult('agent-002')]);
   assert.equal(flow.instance('agent-001').status, 'running');
+  assert.equal(flow.deliverReady('agent-001'), null, 'a delivered report is never delivered twice');
   assert.equal(flow.childResult('agent-002').report, report, 'the verbatim child report is returned to the parent');
   assert.equal(flow.state.status, 'running', 'a child result never finalizes the request');
   assert.equal(db.get(request.id).status, 'running');

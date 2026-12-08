@@ -44,6 +44,9 @@
         },
         "spawn_agent": {
           "$ref": "#/$defs/text"
+        },
+        "list_agents": {
+          "$ref": "#/$defs/text"
         }
       }
     }

@@ -232,10 +232,14 @@ export function workflowReceipts(branch: SessionRecord[], managed: ManagedSessio
   return receipts;
 }
 
+/** Per-child reports reach the transcript as `agent_returned`. History written
+ * before that rename still carries `spawnFinished`, so both are accepted. */
+const childResultEvents = new Set(["agent_returned", "spawnFinished"]);
 function childResults(customType: string | undefined, details: Entry | null) {
-  if (customType !== "refainery-child-result" || details?.source !== "harness-event" || details.event !== "spawnFinished") return [];
+  if (customType !== "refainery-child-result" || details?.source !== "harness-event" ||
+      typeof details.event !== "string" || !childResultEvents.has(details.event)) return [];
   const result = object(details.result);
-  if (result?.event !== "spawnFinished") return [];
+  if (typeof result?.event !== "string" || !childResultEvents.has(result.event)) return [];
   return Array.isArray(result.children) ? result.children.map(object) : [result];
 }
 

@@ -6,7 +6,11 @@ import type { ToolRegistry } from "../extensions/pi-api.ts";
 export const lifecycleNames = ["firstReply", "finalAnswer", "spawnFinished"] as const;
 export interface LifecycleMessage { text: string; tools: string[] }
 export type LifecyclePrompts = Record<typeof lifecycleNames[number], LifecycleMessage>;
-export interface LifecycleInput { event: "firstPrompt" | "restart" | "continue" | keyof LifecyclePrompts; message: LifecycleMessage; data?: unknown }
+/** `agent_returned` is the per-child wake-up event. Its guidance still comes
+ * from the configured `spawnFinished` slot, which stays the accepted name in
+ * agent YAML so existing configurations and checkpoints keep loading. */
+export const childReturnedEvent = "agent_returned";
+export interface LifecycleInput { event: "firstPrompt" | "restart" | "continue" | "agent_returned" | keyof LifecyclePrompts; message: LifecycleMessage; data?: unknown }
 export const emptyPrompts = (): LifecyclePrompts => ({
   firstReply: { text: "", tools: [] }, finalAnswer: { text: "", tools: [] }, spawnFinished: { text: "", tools: [] },
 });

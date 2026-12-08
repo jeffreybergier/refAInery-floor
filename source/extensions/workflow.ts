@@ -6,7 +6,7 @@ import type { Type as SchemaType, TSchema } from "typebox";
 // permission before changing names or wording, including cleanups.
 
 // ── Tool schemas and implementation ──────────────────────────────
-export const workflowToolNames = ["get_goal", "agent_type_list", "update_goal", "spawn_agent"] as const;
+export const workflowToolNames = ["get_goal", "agent_type_list", "list_agents", "update_goal", "spawn_agent"] as const;
 type Action = typeof workflowToolNames[number];
 type Host = (callId: string, name: Action, args: Record<string, unknown>) => Promise<unknown>;
 
@@ -26,6 +26,10 @@ export function createWorkflowExtension(
       }, { additionalProperties: false }) },
     { name: "agent_type_list", description: descriptions.agent_type_list ?? "",
       parameters: Type.Object({}, { additionalProperties: false }) },
+    // Read-only and argument-free like agent_type_list, so a lifecycle prompt can
+    // inject it without granting anything else.
+    { name: "list_agents", description: descriptions.list_agents ?? "",
+      parameters: Type.Object({}, { additionalProperties: false }) },
     { name: "update_goal", description: descriptions.update_goal ?? "",
       parameters: Type.Object({ status: Type.Union([
         Type.Literal("complete"), Type.Literal("failed"), Type.Literal("blocked"),
@@ -34,7 +38,6 @@ export function createWorkflowExtension(
       parameters: Type.Object({ kind: allowedAgents.length
         ? Type.Union(allowedAgents.map((id) => Type.Literal(id))) : Type.Never(),
         title: Type.String({ minLength: 1, maxLength: 128 }), goal: text(),
-        resumeOnCompletion: Type.Optional(Type.Boolean()),
         budgetMs: Type.Optional(Type.Integer({ minimum: 1_000, maximum: 86_400_000 })),
       }, { additionalProperties: false }) },
   ] as const;

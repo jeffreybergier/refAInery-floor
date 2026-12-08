@@ -7,7 +7,8 @@ import { createWorkflowExtension } from '../source/extensions/workflow.ts';
 import { fixtureGuidance } from './helpers/guidance.mjs';
 
 const descriptions = fixtureGuidance.toolDescriptions;
-const names = ['get_goal', 'update_goal', 'spawn_agent'];
+const names = ['get_goal', 'update_goal', 'spawn_agent', 'list_agents'];
+const contract = ['get_goal', 'agent_type_list', 'list_agents', 'update_goal', 'spawn_agent'];
 function register(allowed = names, host = async () => ({ saved: true }), ids = ['worker']) {
   const tools = [];
   createWorkflowExtension(Type, allowed, host, ids, descriptions)({ registerTool: tool => tools.push(tool) });
@@ -15,9 +16,10 @@ function register(allowed = names, host = async () => ({ saved: true }), ids = [
 }
 
 test('agents expose only configured workflow tools and delegation choices', () => {
-  for (const available of [['get_goal'], names]) {
+  for (const available of [['get_goal'], ['list_agents'], names]) {
     const tools = register(available, undefined, ['implementer', 'tester']);
-    assert.deepEqual(tools.map(t => t.name), available);
+    // Registration follows the fixed contract order, never the caller's list order.
+    assert.deepEqual(tools.map(t => t.name), contract.filter(name => available.includes(name)));
     const spawn = tools.find(t => t.name === 'spawn_agent');
     if (spawn) assert.deepEqual(spawn.parameters.properties.kind.anyOf.map(item => item.const), ['implementer', 'tester']);
     assert.ok(tools.every(t => t.executionMode === 'sequential'));
@@ -60,7 +62,9 @@ test('goal schemas reject old completion arguments and retired tools stay absent
 
 test('getters preserve structured results and cannot select another agent identity', async () => {
   const saved = { get_goal: { objective: 'Assigned work', originalRequest: 'User request', childResults: [] },
-    agent_type_list: [{ id: 'worker', name: 'Worker' }] };
+    agent_type_list: [{ id: 'worker', name: 'Worker' }],
+    list_agents: [{ instanceId: 'agent-002', agent: 'worker', title: 'Child', status: 'running',
+      reported: false, budgetRemainingMs: null, objective: 'Do the work' }] };
   for (const tool of register(Object.keys(saved), async (_id, name) => saved[name])) {
     const validate = new Ajv2020({ strict: true }).compile(tool.parameters);
     assert(validate({})); assert(!validate({ threadId: 'another-thread' }));
@@ -70,19 +74,21 @@ test('getters preserve structured results and cannot select another agent identi
   }
 });
 
-test('catalog spawn accepts only an allowed kind, a 128-character title, a goal and the optional delivery controls', () => {
+test('catalog spawn accepts only an allowed kind, a 128-character title, a goal and the optional budget', () => {
   const tools = [];
   createWorkflowExtension(Type, names, async () => ({}), ['tester'], descriptions)({ registerTool: tool => tools.push(tool) });
   const tool = tools.find(tool => tool.name === 'spawn_agent');
   const validate = new Ajv2020({ strict: true }).compile(tool.parameters);
-  assert.deepEqual(Object.keys(tool.parameters.properties), ['kind', 'title', 'goal', 'resumeOnCompletion', 'budgetMs']);
+  assert.deepEqual(Object.keys(tool.parameters.properties), ['kind', 'title', 'goal', 'budgetMs']);
   const args = { kind: 'tester', title: 'Verify', goal: 'Run tests' };
   assert(validate(args));
   for (const title of ['x'.repeat(128), '😀'.repeat(128)]) assert(validate({ ...args, title }));
-  assert(validate({ ...args, resumeOnCompletion: true, budgetMs: 60_000 }));
+  assert(validate({ ...args, budgetMs: 60_000 }));
   for (const extra of [{ model: 'default' }, { rationale: 'Why' }, { assignment: 'Old' },
     { kind: 'other' }, { agent: 'tester' }, { task: 'Old input' }, { goal: '' }, { title: '' }, { title: 'x'.repeat(129) }, { title: '😀'.repeat(129) },
-    { resumeOnCompletion: 'yes' }, { budgetMs: 0 }, { budgetMs: 999 }, { budgetMs: -1 }, { budgetMs: 86_400_001 }, { budgetMs: 1.5 }, { budget: 60_000 }]) {
+    // Delivery is unconditional now: the retired per-spawn policy flag is not an argument.
+    { resumeOnCompletion: true }, { resumeOnCompletion: false }, { notify: 'agent_returned' },
+    { budgetMs: 0 }, { budgetMs: 999 }, { budgetMs: -1 }, { budgetMs: 86_400_001 }, { budgetMs: 1.5 }, { budget: 60_000 }]) {
     assert(!validate({ ...args, ...extra }));
   }
   assert(!validate({ agent: 'tester', title: 'Verify', task: 'Run tests' }));
