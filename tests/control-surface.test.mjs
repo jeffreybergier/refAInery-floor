@@ -74,7 +74,7 @@ test('the default control path requires a service directory with no group or oth
 
 /** Launch the real default-path listener in a child whose XDG_RUNTIME_DIR is the
  * given directory, so controlDirectory resolves inside the sandbox. */
-async function runControlLauncher(runtimeDir) {
+async function runControlLauncher(runtimeDir, extraEnv = {}) {
   const script = `
 const { RequestDispatcher, listenForControl } = await import(${JSON.stringify(dispatchModule)});
 await listenForControl(new RequestDispatcher()).then(
@@ -84,9 +84,24 @@ process.exit(0);
 `;
   return spawnSync(process.execPath, ['--input-type=module', '-e', script], {
     encoding: 'utf8', timeout: 15_000,
-    env: { ...process.env, XDG_RUNTIME_DIR: runtimeDir },
+    env: { ...process.env, XDG_RUNTIME_DIR: runtimeDir, ...extraEnv },
   });
 }
+
+// @relation(RF-SWT-FLOOR-043, RF-SYST-013, scope=line, role=Test)
+test('REFAINERY_CONTROL_DIR moves the control socket off the XDG runtime directory', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'refainery-control-override-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const runtime = join(root, 'runtime'), control = join(root, 'elsewhere');
+  for (const dir of [runtime, control]) await mkdir(dir, { recursive: true, mode: 0o700 });
+  const result = await runControlLauncher(runtime, { REFAINERY_CONTROL_DIR: control });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /LISTENED/, result.stdout);
+  assert.ok(await lstat(join(control, 'control.sock')),
+    'the socket must appear in the directory named by the override');
+  await assert.rejects(lstat(join(runtime, 'refainery-native', 'control.sock')),
+    { code: 'ENOENT' }, 'the default runtime directory must stay untouched');
+});
 
 // @relation(RF-SWT-FLOOR-041, RF-SYST-012, scope=line, role=Test)
 test('the native entry point rejects every bind except 127.0.0.1 and 0.0.0.0 before listening', async t => {

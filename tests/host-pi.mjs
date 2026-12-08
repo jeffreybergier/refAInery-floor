@@ -95,12 +95,17 @@ async function fixture(t, respond, { direct = false, capacity = 1, recordPid = f
   const port = allocate.address().port; await new Promise(r => allocate.close(r));
   const url = `http://127.0.0.1:${port}`;
   const networkUrl = `http://127.0.0.2:${port}`; // Alternate IPv4 destination, still offline.
-  const socket = join(runtime, 'refainery-native', 'control.sock');
+  // Name the control directory explicitly rather than relying on the
+  // XDG_RUNTIME_DIR fallback, so isolation does not depend on an inherited
+  // runtime directory being honoured.
+  const controlDirectory = join(runtime, 'refainery-native');
+  const socket = join(controlDirectory, 'control.sock');
   const database = join(root, 'state', 'refainery', 'coordinator.sqlite');
   const env = { HOME: root, PATH: '/usr/bin:/bin', PI_CODING_AGENT_DIR: profile, PI_OFFLINE: '1',
     XDG_RUNTIME_DIR: runtime, XDG_CACHE_HOME: join(root, 'cache'), TMPDIR: temp,
     REFAINERY_PORT: String(port),
     REFAINERY_CONFIG_DIR: config, REFAINERY_STORAGE_DIR: storage, XDG_STATE_HOME: join(root, 'state'),
+    REFAINERY_CONTROL_DIR: controlDirectory,
     REFAINERY_PI_BIN: pi };
   const control = message => controlRequest(message, socket);
   let child, diagnostics = '', sequence = 0, unit, orphanGroup;

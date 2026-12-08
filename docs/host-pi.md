@@ -47,7 +47,11 @@ working directory; a parent resumes its original session when a child returns.
   The disposable SQLite session index,
   `pi-sessions-v2.sqlite`, is under XDG cache unless `REFAINERY_CACHE_DIR`
   overrides it; deleting it only forces a rescan. The CLI control socket is
-  private under `$XDG_RUNTIME_DIR/refainery-native/` (XDG state fallback).
+  private under `$XDG_RUNTIME_DIR/refainery-native/` (XDG state fallback),
+  overridden by `REFAINERY_CONTROL_DIR`. Two checkouts running at once need
+  separate control *and* state directories: a second coordinator finding a live
+  `owner.pid` in the state directory fails with "Another coordinator owns the
+  state directory".
 
 ## Start and submit
 
