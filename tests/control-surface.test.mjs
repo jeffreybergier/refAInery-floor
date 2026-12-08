@@ -75,6 +75,10 @@ test('the default control path requires a service directory with no group or oth
 /** Launch the real default-path listener in a child whose XDG_RUNTIME_DIR is the
  * given directory, so controlDirectory resolves inside the sandbox. */
 async function runControlLauncher(runtimeDir, extraEnv = {}) {
+  // These cases drive the default path through XDG_RUNTIME_DIR, so an ambient
+  // REFAINERY_CONTROL_DIR from the surrounding sandbox would win and send the
+  // launcher somewhere else entirely. Drop it unless a case asks for it.
+  const { REFAINERY_CONTROL_DIR: ambientControl, ...rest } = process.env;
   const script = `
 const { RequestDispatcher, listenForControl } = await import(${JSON.stringify(dispatchModule)});
 await listenForControl(new RequestDispatcher()).then(
@@ -84,7 +88,7 @@ process.exit(0);
 `;
   return spawnSync(process.execPath, ['--input-type=module', '-e', script], {
     encoding: 'utf8', timeout: 15_000,
-    env: { ...process.env, XDG_RUNTIME_DIR: runtimeDir, ...extraEnv },
+    env: { ...rest, XDG_RUNTIME_DIR: runtimeDir, ...extraEnv },
   });
 }
 
