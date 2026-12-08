@@ -864,7 +864,10 @@ test('a queued cancellation is committed, stays unclaimable through reopen, and 
   for (let idle = 0; idle < 100 && restarted.db.get(sibling.requestId).status === 'queued'; idle++) {
     await new Promise(resolve => setTimeout(resolve, 5));
   }
-  await new Promise(resolve => setTimeout(resolve, 25));
+  // Wait on the observable launch itself, not on a fixed sleep.
+  for (let idle = 0; idle < 100 && launched.length < 2; idle++) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
   assert.deepEqual(launched, [sibling.requestId, resumed],
     'resume took the queued work only, never the cancelled goal');
   assert.equal(restarted.db.get(cancelled.requestId).status, 'cancelled');
