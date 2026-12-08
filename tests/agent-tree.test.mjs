@@ -139,6 +139,50 @@ test('budgeted siblings cannot time out before their Pi sessions start', async t
   }
 });
 
+test('the dispatcher poll persists branch budget state only when a flag actually changes', async t => {
+  const { config } = await setup(t);
+  const value = await loadAgentConfiguration(config), db = CoordinatorState.memory();
+  t.after(() => db.close());
+  const { request } = db.submit({ prompt: 'Test', rootAgent: 'coordinator', source: 'test' });
+  db.claim(request.id);
+  const flow = new AgentWorkflow(db, request, value);
+  flow.startSession('agent-001', 'session-root');
+  // Count checkpoint writes made through the store, the way the dispatcher poll does.
+  const writes = [];
+  const checkpoint = db.checkpoint.bind(db);
+  db.checkpoint = (state, first, steering) => { writes.push(state); return checkpoint(state, first, steering); };
+  const at = Date.parse('2026-01-01T00:00:00Z');
+  // A run with no branch budgets at all is never written by the poll.
+  flow.advanceBranchBudgets(at);
+  flow.advanceBranchBudgets(at + 5_000);
+  assert.equal(writes.length, 0, 'polling a budgetless run must not write its checkpoint');
+  const result = await flow.action('agent-001', 'session-root', 'spawn', 'spawn_agent',
+    { ...spawn('coordinator', 'implementer').arguments, budgetMs: 600_000 });
+  flow.settle('agent-001', [{ role: 'toolResult', toolCallId: 'spawn', toolName: 'spawn_agent', details: result }]);
+  const admitted = at + 10_000;
+  flow.startSession(result.agentID, 'session-child', undefined, admitted);
+  writes.length = 0;
+  // Polls that cross no warning or expiry threshold change nothing durable.
+  flow.advanceBranchBudgets(admitted);
+  flow.advanceBranchBudgets(admitted + 5_000);
+  assert.equal(writes.length, 0, 'unchanged polls must not write the checkpoint');
+  // Crossing the warning threshold persists exactly once, and further polls are silent.
+  const warnAt = admitted + 600_000 - 60_000;
+  flow.advanceBranchBudgets(warnAt);
+  flow.advanceBranchBudgets(warnAt + 1_000);
+  assert.equal(writes.length, 1, 'the warning transition is stored once');
+  const warned = db.workflow(flow.state.runId);
+  assert.equal(warned.agents.find(agent => agent.id === result.agentID).budget.warned, true,
+    'the warning is durable in the stored checkpoint, not only in memory');
+  // Expiry likewise persists once; repeating polls after it add no writes.
+  const expiryAt = admitted + 600_000;
+  flow.advanceBranchBudgets(expiryAt);
+  flow.advanceBranchBudgets(expiryAt + 5_000);
+  assert.equal(writes.length, 2, 'the expiry transition is stored once');
+  const expired = db.workflow(flow.state.runId);
+  assert.equal(expired.agents.find(agent => agent.id === result.agentID).budget.expired, true);
+});
+
 test('a branch budget clock starts at admission, warns near expiry and ends only that branch as timed_out', async t => {
   const { config } = await setup(t);
   const value = await loadAgentConfiguration(config), db = CoordinatorState.memory();

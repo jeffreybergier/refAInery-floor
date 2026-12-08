@@ -276,14 +276,20 @@ export class AgentWorkflow {
   /** Mark warned and expired branches. Called by the dispatcher poll and at tool actions. */
   advanceBranchBudgets(at = Date.now()) {
     if (this.state.status !== "running") return;
+    let changed = false;
     for (const agent of this.state.agents) {
       const { budget } = agent;
       if (budget?.limitAt === undefined || !["running", "waiting"].includes(agent.status)) continue;
       const remaining = Date.parse(budget.limitAt) - at;
-      if (remaining <= 0) budget.expired = true;
-      else if (!budget.warned && remaining <= Math.min(5 * 60_000, budget.limitMs / 10)) budget.warned = true;
+      if (remaining <= 0) {
+        if (!budget.expired) { budget.expired = true; changed = true; }
+      } else if (!budget.warned && remaining <= Math.min(5 * 60_000, budget.limitMs / 10)) {
+        budget.warned = true; changed = true;
+      }
     }
-    this.save();
+    // The dispatcher polls this every few seconds per active run; only a real
+    // flag transition may write the checkpoint.
+    if (changed) this.save();
   }
   branchNotice(id: string, at = Date.now()): { sequence: string; text: string } | null {
     const { budget } = this.instance(id);
