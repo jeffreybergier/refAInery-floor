@@ -1016,6 +1016,43 @@ test('resume refreshes the granted skills and instructions from the live agent c
   assert.deepEqual(f.fixtureErrors, []);
 });
 
+// @relation(RF-SWT-FLOOR-181, scope=line, role=Test)
+test('a cancelled job resumes end to end as a fresh run of the same goal', { timeout: 30_000 }, async t => {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  t.after(release);
+  const f = await fixture(t, async (call, n) => {
+    if (n === 1) await held; // The first job occupies the only provider seat.
+    return complete(`response ${n}`);
+  });
+  await f.start();
+  await f.submit('Hold the seat.');
+  await until(() => f.calls.length === 1);
+  const { requestId } = await f.submit('Cancel then resume me.', 'background');
+  assert.equal((await f.item(requestId)).status, 'queued');
+  assert.equal((await f.post(`/api/requests/${requestId}/cancel`, {})).status, 200);
+  await until(async () => (await f.item(requestId)).status === 'cancelled');
+
+  const resumed = await f.post(`/api/requests/${requestId}/resume`, { operationId: 'e2e-resume-1' });
+  assert.equal(resumed.status, 202);
+  const receipt = await resumed.json();
+  assert.match(receipt.requestId, /^request-/);
+  assert.notEqual(receipt.requestId, requestId);
+
+  release(); // Free the seat so the resumed job can run.
+  const result = await f.settled(receipt.requestId);
+  assert.equal(result.status, 'completed');
+  assert.equal((await f.item(requestId)).status, 'cancelled', 'the cancelled row stays cancelled');
+  const store = new DatabaseSync(f.database);
+  try {
+    const row = store.prepare('SELECT prompt, source_key, status FROM requests WHERE id = ?').get(receipt.requestId);
+    assert.equal(row.prompt, 'Cancel then resume me.', 'the resumed run carries the saved goal unchanged');
+    assert.equal(row.source_key, `${requestId}:e2e-resume-1`, 'the new row carries the resume provenance');
+    assert.equal(row.status, 'completed');
+  } finally { store.close(); }
+  assert.deepEqual(f.fixtureErrors, []);
+});
+
 // @relation(RF-SWT-FLOOR-004, scope=line, role=Test)
 test('a managed tool can trigger fixture shutdown and continue on the next boot', { timeout: 30_000 }, async t => {
   let release;

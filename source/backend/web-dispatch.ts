@@ -37,6 +37,8 @@ export interface WebDispatch {
   workflow?(runId: string): WorkflowCheckpoint | undefined;
   halted?(): boolean;
   cancel?(requestId: string): Promise<void>;
+  /** Resume restarts a terminal job as fresh intake (RF-SW-FLOOR-197). */
+  resumeCommand?(requestId: string, operationId: string, source?: string): Promise<Acceptance>;
   catalog?(): ReturnType<typeof selectableRootCatalog> | undefined;
   /** Active resolved agent configuration for the settings view. */
   agents?(): AgentConfiguration | undefined;
@@ -337,6 +339,28 @@ export class RequestDispatcher implements WebDispatch {
   // @relation(RF-SW-FLOOR-139, scope=range_end)
   // @relation(RF-SW-FLOOR-139, scope=line, role=Implementation)
   async cancel(requestId: string) { this.recordCancellation(requestId); }
+
+  // @relation(RF-SW-FLOOR-197, scope=range_start, role=Implementation)
+  /** Resume restarts a terminal job as fresh intake: the saved goal, root, priority,
+   * bound and overrides are re-accepted under a new request identity while the
+   * terminal row stays untouched. The operation id joins the source key, so a retry
+   * of the same operation replays the same new request and a second resume of the
+   * same job is separate work. */
+  async resumeCommand(requestId: string, operationId: string, source = "web"): Promise<Acceptance> {
+    if (!this.enabled()) throw new SubmissionError(503, "The coordinator is not ready to accept submissions.");
+    const row = this.runtime!.db.get(requestId);
+    if (!row) throw new SubmissionError(404, "Unknown request.");
+    if (!["interrupted", "cancelled"].includes(row.status)) {
+      throw new SubmissionError(409, "Only interrupted or cancelled jobs can be resumed.");
+    }
+    return this.submit(row.request.prompt, row.request.rootAgent, {
+      priority: row.request.priority, timeBound: row.request.timeBound,
+      ...(row.request.thinkingLevels === undefined ? {} : { thinkingLevels: row.request.thinkingLevels }),
+      // The source key carries the resume provenance: <request>:<operation>.
+      source, sourceRequestId: `${requestId}:${operationId}`,
+    });
+  }
+  // @relation(RF-SW-FLOOR-197, scope=range_end)
 
   // @relation(RF-SW-FLOOR-179, RF-SW-FLOOR-180, scope=range_start, role=Implementation)
   /** Kind "steer" is addressed to one agent instance (agentInstanceId is required):
