@@ -40,7 +40,7 @@ try {
   return { output: stdout.trim(), code };
 };
 
-// @relation(RF-SWT-FLOOR-177, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-177, scope=range_start, role=Test)
 test('a live owner in a separate process refuses a second coordinator claim on the same state directory', async t => {
   const root = await mkdtemp(join(tmpdir(), 'refainery-owner-process-'));
   t.after(() => rm(root, { recursive: true, force: true }));
