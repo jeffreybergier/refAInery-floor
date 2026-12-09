@@ -164,7 +164,7 @@ const assertHeldBack = (f, fault) => {
   assert.equal(f.db.get(f.request.id).status, 'running', `${fault}: the request is not settled`);
 };
 
-// @relation(RF-SWT-FLOOR-179, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-180, scope=line, role=Test)
 test('the sync boundary advances nothing on missing, partial, errored, mismatched or foreign durable evidence', async t => {
   const f = await syncBoundaryFixture(t);
   const valid = { role: 'toolResult', toolCallId: 'spawn', toolName: 'spawn_agent', details: f.receipt };
@@ -210,7 +210,7 @@ test('the sync boundary advances nothing on missing, partial, errored, mismatche
   assertHeldBack(f, 'foreign working directory');
 });
 
-// @relation(RF-SWT-FLOOR-179, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-180, scope=line, role=Test)
 test('the complete matching result at the sync boundary settles the assignment exactly once', async t => {
   const f = await syncBoundaryFixture(t);
   const valid = { role: 'toolResult', toolCallId: 'spawn', toolName: 'spawn_agent', details: f.receipt };
