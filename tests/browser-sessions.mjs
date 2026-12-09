@@ -178,7 +178,9 @@ try {
     node.classList.contains('transcript-scope-messages') ? Array.from(node.children, card => card.dataset.kind) : node.dataset.kind));
   const usageCards = timeline.locator('[data-kind="usage"]');
   await timeline.locator('strong', { hasText: 'Formatted reply' }).waitFor();
-  const longReply = mixedGroup.locator('[data-kind="answer"]');
+  // The reply is addressed on its own: at tier 2 it carries no usage card, so it is
+  // not wrapped in a usage group.
+  const longReply = timeline.locator('article[data-kind="answer"]').filter({ hasText: 'Formatted reply' });
   const preview = longReply.locator('.transcript-preview');
   // @relation(RF-SWT-FLOOR-111, scope=range_start, role=Test)
   const expand = longReply.getByRole('button', { name: 'Show more', exact: true });
@@ -199,22 +201,17 @@ try {
   // @relation(RF-SWT-FLOOR-111, scope=range_end)
   // @relation(RF-SWT-FLOOR-111, scope=range_start, role=Test)
   assert.equal(await alwaysUsage.isChecked(), false);
-  assert.equal(await usageCards.count(), 1);
-  assert.deepEqual(await kinds(mixedGroup), [['answer'], 'usage']);
+  // Model usage is tier 3 information: the conversation tier shows the reply alone,
+  // with no usage card and therefore no usage group around it.
+  assert.equal(await usageCards.count(), 0);
+  assert.equal(await timeline.locator('.transcript-scope').count(), 0);
   const usageHasRoundedOutline = cards => cards.evaluateAll(nodes => nodes.every(node => {
     const style = getComputedStyle(node);
     return ['Top', 'Right', 'Bottom', 'Left'].every(side =>
       style[`border${side}Color`] === 'rgb(64, 89, 111)' && style[`border${side}Style`] === 'solid') &&
       ['TopLeft', 'TopRight', 'BottomLeft', 'BottomRight'].every(corner => parseFloat(style[`border${corner}Radius`]) > 0);
   }));
-  assert.ok(await usageHasRoundedOutline(usageCards));
-  await mixedGroup.getByText('1 linked card', { exact: true }).waitFor();
-  assert.equal(await mixedGroup.locator('article [data-kind="usage"]').count(), 0);
-  await mixedGroup.getByText('Reported cost').waitFor();
-  await mixedGroup.getByText('2.75 s').waitFor();
-  await mixedGroup.getByText('Breakdown', { exact: true }).click();
-  await mixedGroup.getByText('Reasoning (in output)').waitFor();
-  await mixedGroup.getByRole('table').getByRole('columnheader', { name: 'Result' }).waitFor();
+  await longReply.getByRole('table').getByRole('columnheader', { name: 'Result' }).waitFor();
   // @relation(RF-SWT-FLOOR-111, scope=range_end)
   const pastedTable = timeline.locator('table.transcript-box-table');
   await pastedTable.getByRole('columnheader', { name: 'Record' }).waitFor();
@@ -226,7 +223,7 @@ try {
   assert.equal(await timeline.getByRole('link', { name: 'App link' }).count(), 0);
   assert.equal(await timeline.getByText('Activity arguments', { exact: false }).count(), 0);
   // @relation(RF-SWT-FLOOR-114, scope=range_start, role=Test)
-  const existingCard = await mixedGroup.elementHandle();
+  const existingCard = await longReply.elementHandle();
   await appendFile(f.managed, jsonl(message('assistant', 'live-reply', 'page-49', 'Saved live reply')));
   const liveTail = page.getByRole('region', { name: 'Live entries after unloaded history' });
   await liveTail.getByText('Saved live reply', { exact: true }).waitFor();
@@ -237,7 +234,6 @@ try {
   // @relation(RF-SWT-FLOOR-115, scope=line, role=Test)
   assert.equal(await existingCard.evaluate(node => node.isConnected), true);
   assert.equal(await collapse.getAttribute('aria-expanded'), 'true');
-  assert.equal(await mixedGroup.getByText('Reasoning (in output)').isVisible(), true);
   await more.click();
   await timeline.getByText('Page reply 49', { exact: true }).waitFor();
   await timeline.getByText('Saved live reply', { exact: true }).waitFor();
@@ -273,7 +269,16 @@ try {
   assert.ok((await toolOutput.locator('pre').boundingBox()).height > 2 * compactHeight);
   assert.equal(await toolOutput.locator('pre').evaluate(node => node.scrollHeight <= node.clientHeight), true);
   assert.equal(await timeline.locator('[data-kind="thinking"]').count(), 0);
+  // The reply's model usage reaches tier 3, where the reply also shows its tool call.
   assert.equal(await usageCards.count(), 1);
+  assert.deepEqual(await kinds(mixedGroup), [['answer', 'call'], 'usage']);
+  assert.ok(await usageHasRoundedOutline(usageCards));
+  await mixedGroup.getByText('2 linked cards', { exact: true }).waitFor();
+  assert.equal(await mixedGroup.locator('article [data-kind="usage"]').count(), 0);
+  await mixedGroup.getByText('Reported cost').waitFor();
+  await mixedGroup.getByText('2.75 s').waitFor();
+  await mixedGroup.getByText('Breakdown', { exact: true }).click();
+  assert.equal(await mixedGroup.getByText('Reasoning (in output)').isVisible(), true);
   await tier.selectOption('4');
   // @relation(RF-SWT-FLOOR-111, scope=range_start, role=Test)
   await timeline.locator('em', { hasText: 'emphasis' }).waitFor();
@@ -616,7 +621,8 @@ try {
   await moreChild.click();
   await childCard.getByText('Child reply 48', { exact: true }).waitFor();
   assert.equal(await panel.evaluate(node => node.querySelector('.transcript-child-timeline').contains(document.activeElement)), true);
-  await moreChild.click();
+  // Model usage is tier 3 information, so the child timeline carries one card per
+  // reply and this single page reaches the end of the saved replies.
   await childCard.getByText('Child reply 51', { exact: true }).waitFor();
   const nested = childCard.locator('[data-delegation="agent-003"]');
   await nested.getByText('Grandchild reply', { exact: true }).waitFor();

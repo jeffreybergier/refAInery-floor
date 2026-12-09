@@ -84,13 +84,15 @@ export function readUsage(source: Entry): Pick<UsageView, "tokens" | "cost"> | u
 }
 
 // @relation(RF-SW-FLOOR-024, scope=range_start, role=Implementation)
-function responseTier(content: unknown): TranscriptFilters["tier"] {
-  if (typeof content === "string" && content.trim()) return 2;
-  let tier: TranscriptFilters["tier"] | undefined;
+/** Tier at which a response's model usage becomes visible. Model usage is tier 3
+ * information, like tool usage and every other recorded usage; only a response
+ * whose content is exclusively thinking keeps its usage at tier 4, with the
+ * thinking it belongs to. */
+function usageTier(content: unknown): 3 | 4 {
+  let tier: 3 | 4 | undefined;
   for (const value of array(content)) {
     const block = object(value);
-    if (textBlock(block) || imageBlock(block)) return 2;
-    if (block?.type === "toolCall") tier = 3;
+    if (textBlock(block) || imageBlock(block) || block?.type === "toolCall") tier = 3;
     else if (block?.type === "thinking" && (block.redacted || string(block.thinking)?.trim())) tier ??= 4;
   }
   // Empty, failed, or deferred responses can still carry usage; treat them as activity.
@@ -173,7 +175,7 @@ function usageCard({ entry }: SessionRecord, { tier, usage: alwaysShow }: Transc
   const isTool = source.role === "toolResult" && entry.type === "message";
   const background = entry.type === "usage";
   if (!isAssistant && !isTool && !background && entry.type !== "compaction" && entry.type !== "branch_summary") return;
-  if (!alwaysShow && tier < 4 && tier < (isAssistant ? responseTier(source.content) : 3)) return;
+  if (!alwaysShow && tier < (isAssistant ? usageTier(source.content) : 3)) return;
   const usage = readUsage(source);
   if (!usage) return;
   const operation = background ? string(entry.kind) : undefined;

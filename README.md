@@ -44,12 +44,13 @@ and the error and usage overrides are bookmarkable. Tiers are cumulative:
 Long transcript cards start with a compact preview at every tier. Use **Show more** to expand a card inline and **Show less** to collapse it again.
 
 **Always show errors** includes failures recorded in Pi even at tiers 1 and 2.
-Model usage appears once at the highest tier of its response: Tier 2 for replies,
-Tier 3 for tool calls, or Tier 4 for thinking-only responses. Other recorded usage,
-such as compaction and cache warming, is Tier 3. **Always show usage** brings usage
-into lower tiers without including hidden content. A separate usage strip is linked
-by a rail to each visible card from the same Pi record. The counts reflect the whole
-model response, not just those cards. Input, cache reads, and cache writes are shown
+Model usage is Tier 3 information: it appears once per usage-bearing record at
+Tier 3, beside tool usage and other recorded usage such as compaction and cache
+warming. Only a thinking-only response keeps its usage back, at Tier 4 with the
+thinking it belongs to. **Always show usage** brings usage into lower tiers
+without including hidden content. A separate usage strip is linked by a rail to
+each visible card from the same Pi record. The counts reflect the whole model
+response, not just those cards. Input, cache reads, and cache writes are shown
 separately; the reasoning and image counts in the breakdown are already included
 in output.
 

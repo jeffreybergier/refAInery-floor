@@ -286,7 +286,7 @@ test('HTTP projects cumulative tiers without leaking other parts of mixed Pi rec
 });
 
 // @relation(RF-SWT-FLOOR-007, RF-SWT-FLOOR-009, scope=line, role=Test)
-test('usage belongs to the highest tier of its saved record and the override does not reveal other content', async t => {
+test('usage is tier 3 information except for thinking-only responses, and the override does not reveal other content', async t => {
   const f = await fixture(t);
   const [mixed] = transcriptEntries();
   Object.assign(mixed.message, { usage: { ...sampleUsage, unrecognized: 'not displayed' }, durationMs: 2750, stopReason: 'toolUse' });
@@ -314,25 +314,36 @@ test('usage belongs to the highest tier of its saved record and the override doe
   const usage = cards => cards.filter(card => card.kind === 'usage');
   const input = cards => usage(cards).map(card => card.usage.tokens.input);
   assert.deepEqual(input(await view(1)), []);
+  // A reply's usage is not conversation-tier detail: tier 2 carries no usage card at all.
   const tier2 = await view(2);
-  assert.deepEqual(input(tier2), [4220]);
-  const [summary] = usage(tier2);
+  assert.deepEqual(input(tier2), []);
+  const tier3 = await view(3);
+  assert.deepEqual(input(tier3), [4220, 31, 32, 34, undefined, 35, 36]);
+  const [summary] = usage(tier3);
   const { cost, ...tokens } = sampleUsage;
   assert.deepEqual(summary.usage, { tokens, cost, durationMs: 2750, stopReason: 'toolUse' });
-  assert.deepEqual(tier2.filter(card => card.line === summary.line).map(card => card.kind), ['answer', 'usage']);
-  assert.deepEqual(input(await view(3)), [4220, 31, 32, 34, undefined, 35, 36]);
+  assert.deepEqual(tier3.filter(card => card.line === summary.line).map(card => card.kind), ['answer', 'call', 'usage']);
   const tier4 = await view(4, '&order=desc');
   assert.deepEqual(input(tier4), [36, 35, undefined, 34, 33, 32, 31, 4220]);
+  // A response whose only content is thinking keeps its usage at the thinking tier.
+  assert.ok(!input(tier3).includes(33), 'the thinking-only response leaked its usage to tier 3');
+  assert.ok(input(tier4).includes(33), 'the thinking-only response lost its usage at tier 4');
   assert.deepEqual(tier4.filter(card => card.line === summary.line).map(card => card.kind), ['usage', 'thinking', 'answer', 'call', 'thinking']);
   for (const [value, kinds] of [[33, ['usage', 'thinking']], [31, ['usage', 'result']], [35, ['usage', 'activity']]]) {
     const { line } = usage(tier4).find(card => card.usage.tokens.input === value);
     assert.deepEqual(tier4.filter(card => card.line === line).map(card => card.kind), kinds);
   }
   assert.deepEqual(usage(tier4).find(card => card.title === 'Cache warming usage').usage.tokens, { cacheRead: 1000, output: 0 });
-  const forced = await view(1, '&usage=1');
-  assert.deepEqual(input(forced), [4220, 31, 32, 33, 34, undefined, 35, 36]);
+  // The override still reveals every usage card below its tier, and reveals nothing else.
+  const revealed = [4220, 31, 32, 33, 34, undefined, 35, 36];
+  const forced = await view(1, '&usage=1'), overridden = await view(2, '&usage=1');
+  assert.deepEqual(input(forced), revealed);
+  assert.deepEqual(input(overridden), revealed);
   assert.ok(forced.slice(1).every(card => card.kind === 'usage' && card.body.length === 0));
   assert.doesNotMatch(JSON.stringify(forced), /Formatted reply|Private |Provider failed|not displayed|99999/);
+  // Tier 2 shows replies anyway; the override must still reveal nothing else the
+  // tier hides — thinking, tool input, saved failures or unrecognized usage fields.
+  assert.doesNotMatch(JSON.stringify(overridden), /Private |Provider failed|not displayed|99999/);
 });
 
 test('projects cache miss notices on the usage card that paid for them', async t => {
@@ -361,7 +372,7 @@ test('projects cache miss notices on the usage card that paid for them', async t
     reply('cm-never-a', 'ask', { input: 15_000, cacheRead: 0, cacheWrite: 0, totalTokens: 15_000, cost }, 0),
     reply('cm-never-b', 'cm-never-a', { input: 30_000, cacheRead: 0, cacheWrite: 0, totalTokens: 30_000, cost }, 1000),
   ));
-  const filters = { tier: 2, errors: false, usage: false, order: 'asc' };
+  const filters = { tier: 3, errors: false, usage: false, order: 'asc' };
   const page = await index.detail(byId(await index.list(), 'managed').key, null, 0, filters);
   const notices = page.entries.filter(card => card.cacheMiss).map(card => card.cacheMiss);
   assert.equal(notices.length, 2);
@@ -392,7 +403,9 @@ test('pagination keeps usage with its record in both directions', async t => {
   await appendFile(f.managed, jsonl(...before, metered, ...after));
   const key = byId(await index.list(), 'managed').key;
   for (const order of ['asc', 'desc']) {
-    const filters = { tier: 2, order, errors: false, usage: false };
+    // Model usage is tier 3 information, so the conversation tier reaches these
+    // usage cards through the usage override instead of by default.
+    const filters = { tier: 2, order, errors: false, usage: true };
     const first = await index.detail(key, null, 0, filters);
     assert.equal(first.entries.length, 49);
     assert.equal(first.nextOffset, 49);
