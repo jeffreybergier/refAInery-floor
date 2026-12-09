@@ -48,6 +48,21 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
     if (!saved) for (const definition of config.agents) {
       definition.instructions = resolveWorkingDirectoryInstructions(definition.instructions, cwd);
     }
+    // @relation(RF-SW-FLOOR-196, scope=range_start, role=Implementation)
+    // A resumed run adopts the live configuration's spawn-time Pi resources —
+    // the granted skill set and the instructions — for every agent that still
+    // exists in it, so a resumed worker runs with the current skill grant and
+    // guidance. The saved configuration keeps the structural fields (tool
+    // grants, model binding, lifecycle prompts) that the verified session and
+    // its bindings were established with. An agent the live configuration no
+    // longer carries resumes with its saved definition.
+    else for (const definition of config.agents) {
+      const current = options.configuration.agents.find(agent => agent.id === definition.id);
+      if (!current) continue;
+      definition.skills = current.skills === undefined ? undefined : [...current.skills];
+      definition.instructions = resolveWorkingDirectoryInstructions(current.instructions, cwd);
+    }
+    // @relation(RF-SW-FLOOR-196, scope=range_end)
     // @relation(RF-SW-FLOOR-183, scope=range_start, role=Implementation)
     // An intake override replaces the configured level for this run only; the
     // shared configuration and other requests keep their own levels.

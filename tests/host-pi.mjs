@@ -10,7 +10,7 @@ import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
-import { stringify } from 'yaml';
+import { parse, stringify } from 'yaml';
 import { fixtureGuidance, writeGuidance } from './helpers/guidance.mjs';
 import { siblingGate } from './helpers/sibling.mjs';
 import { readPiCatalog } from '../source/backend/pi-catalog.ts';
@@ -974,6 +974,45 @@ test('native restart continues the same session without replaying a tool, and ad
   assert.deepEqual(sessions.filter(s => s.managed?.requestId === running).map(s => s.key), [before.key]);
   assert.equal(await readFile(join(f.workspace, 'restarted.txt'), 'utf8'), '1\n');
   assert.equal(f.calls.length, 4);
+  assert.deepEqual(f.fixtureErrors, []);
+});
+
+// @relation(RF-SWT-FLOOR-179, scope=line, role=Test)
+test('resume refreshes the granted skills and instructions from the live agent config', { timeout: 30_000 }, async t => {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  t.after(release);
+  const f = await fixture(t, async (call, n) => {
+    if (n === 1) return { name: 'bash', args: { command: 'echo held > held.txt' } };
+    if (n === 2) await held;
+    return complete(`response-${n}`);
+  });
+  const parentFile = join(f.config, 'agents', 'parent.yaml');
+  const definition = parse(await readFile(parentFile, 'utf8'));
+  // Close the skill set before dispatch so the saved checkpoint carries no skills.
+  definition.skills = [];
+  await writeFile(parentFile, stringify(definition));
+  await f.start();
+  const { requestId } = await f.submit('Resume with refreshed resources.');
+  await until(() => f.calls.length === 2);
+  const before = f.calls.slice(0, 2).map(contextText).join('\n');
+  assert.doesNotMatch(before, /profile-fixture|refreshed parent/);
+  await f.stop();
+  // The live configuration moves on while the run is stopped: new spawn
+  // resources plus a tool grant the resumed session must not adopt.
+  definition.instructions = 'Act as the refreshed parent fixture.';
+  definition.skills = ['profile-fixture'];
+  definition.availableTools = [...definition.availableTools, 'write'];
+  await writeFile(parentFile, stringify(definition));
+  await f.start();
+  const result = await f.settled(requestId);
+  assert.equal(result.status, 'completed');
+  const after = f.calls.slice(2).map(contextText).join('\n');
+  assert.match(after, /refreshed parent fixture/);
+  assert.match(after, /profile-fixture/);
+  const declared = f.calls.slice(2).flatMap(call => (call.body.tools ?? []).map(tool => tool.function?.name ?? tool.name));
+  assert.ok(declared.includes('bash'), `the saved tool grant must stay active: ${declared}`);
+  assert.ok(!declared.includes('write'), `the saved tool grant must not gain the new tool: ${declared}`);
   assert.deepEqual(f.fixtureErrors, []);
 });
 
