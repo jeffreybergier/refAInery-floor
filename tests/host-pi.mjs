@@ -1430,7 +1430,7 @@ test('a child report wakes its parent on arrival while its sibling is still runn
 });
 // @relation(RF-SWT-FLOOR-164, scope=range_end)
 
-// @relation(RF-SWT-FLOOR-171, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-171, RF-SYST-044, scope=line, role=Test)
 test('every root outcome stops live workers, releases seats, and never resumes them', { timeout: 60_000 }, async t => {
   for (const outcome of ['complete', 'failed', 'blocked']) await t.test(outcome, async t => {
     const hung = Promise.withResolvers(), slowStarted = Promise.withResolvers();

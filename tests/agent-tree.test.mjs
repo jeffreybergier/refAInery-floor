@@ -414,7 +414,7 @@ test('undelivered child reports survive a checkpoint round trip and recover into
   assert.equal(loaded.instance('agent-001').waitingFor, undefined);
 });
 
-// @relation(RF-SWT-FLOOR-171, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-171, RF-SYST-044, scope=line, role=Test)
 test('every root outcome retires the full tree without replacing existing reports', async t => {
   const { config } = await setup(t);
   const configuration = await loadAgentConfiguration(config), db = CoordinatorState.memory();
