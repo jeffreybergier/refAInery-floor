@@ -1039,6 +1039,11 @@ test('a cancelled job resumes end to end as a fresh run of the same goal', { tim
   assert.match(receipt.requestId, /^request-/);
   assert.notEqual(receipt.requestId, requestId);
 
+  // While the successor is still alive, another resume points at it instead
+  // of starting a second copy of the live job.
+  const again = await (await f.post(`/api/requests/${requestId}/resume`, { operationId: 'e2e-resume-2' })).json();
+  assert.equal(again.requestId, receipt.requestId);
+
   release(); // Free the seat so the resumed job can run.
   const result = await f.settled(receipt.requestId);
   assert.equal(result.status, 'completed');

@@ -294,6 +294,15 @@ export class CoordinatorState {
   // @relation(RF-SW-FLOOR-031, RF-SW-FLOOR-032, scope=range_end)
 
   get(id: string) { return item(this.db.prepare("SELECT * FROM requests WHERE id = ?").get(id) as unknown as RequestRow | undefined); }
+
+  // @relation(RF-SW-FLOOR-197, scope=range_start, role=Implementation)
+  /** Resume successors of a request, oldest first. Request ids contain only
+   * [A-Za-z0-9-], so the source-key prefix is LIKE-safe. */
+  successors(id: string): QueueItem[] {
+    return (this.db.prepare("SELECT * FROM requests WHERE source_key LIKE ? ORDER BY received_at, rowid")
+      .all(`${id}:%`) as unknown as RequestRow[]).map(row => item(row)!);
+  }
+  // @relation(RF-SW-FLOOR-197, scope=range_end)
   active(): QueueItem[] {
     // @relation(RF-SW-FLOOR-007, scope=line, role=Implementation)
     return (this.db.prepare("SELECT * FROM requests WHERE status IN ('queued', 'starting', 'running') ORDER BY received_at, rowid").all() as unknown as RequestRow[])

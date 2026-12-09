@@ -353,6 +353,12 @@ export class RequestDispatcher implements WebDispatch {
     if (!["interrupted", "cancelled"].includes(row.status)) {
       throw new SubmissionError(409, "Only interrupted or cancelled jobs can be resumed.");
     }
+    // A resume is idempotent while it is alive: if this job already has a
+    // successor that has not settled, the button points at that successor
+    // instead of starting another copy of the same goal.
+    const active = this.runtime!.db.successors(requestId)
+      .find(candidate => ["queued", "starting", "running"].includes(candidate.status));
+    if (active) return { requestId: active.request.id, runId: active.runId, status: active.status, timeBound: active.request.timeBound };
     return this.submit(row.request.prompt, row.request.rootAgent, {
       priority: row.request.priority, timeBound: row.request.timeBound,
       ...(row.request.thinkingLevels === undefined ? {} : { thinkingLevels: row.request.thinkingLevels }),

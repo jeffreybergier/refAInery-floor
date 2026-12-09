@@ -482,6 +482,13 @@ test('resume restarts a terminal job as a fresh intake linked to its source', as
   assert.equal(retry.requestId, receipt.requestId);
   assert.equal(db.active().length, 1, 'the retry inserts nothing beside the resumed request');
 
+  // While the successor has not settled, resume is idempotent: a fresh click
+  // under a new operation identifier points at the same successor instead of
+  // starting another copy of the live job.
+  const again = await (await resume(requestId, 'resume-op-4')).json();
+  assert.equal(again.requestId, receipt.requestId);
+  assert.equal(db.active().length, 1, 'a second resume click duplicates nothing beside the live successor');
+
   // A job that is not terminal refuses the resume; an unknown one is 404.
   const active = await (await post({ prompt: 'Still active.' })).json();
   assert.equal((await resume(active.requestId, 'resume-op-2')).status, 409);
