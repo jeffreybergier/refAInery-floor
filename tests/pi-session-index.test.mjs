@@ -56,9 +56,10 @@ test('indexes native sessions, pins branch snapshots, and projects unknown recor
   assert.equal((await index.detail(managed.key, null, 0, activity)).unreadable, 1);
   assert.deepEqual((await index.detail(managed.key, latest.tip, 0, activity)).entries, latest.entries);
   await index.close();
-  assert.equal((await stat(join(f.cache, 'pi-sessions-v3.sqlite'))).mode & 0o777, 0o600);
+  // @relation(RF-SWT-FLOOR-182, scope=line, role=Test)
+  assert.equal((await stat(join(f.cache, 'pi-sessions-v4.sqlite'))).mode & 0o777, 0o600);
   assert.match(byId(sessions, 'managed').revision, /:/);
-  await rm(join(f.cache, 'pi-sessions-v3.sqlite'));
+  await rm(join(f.cache, 'pi-sessions-v4.sqlite'));
   assert.equal(byId(await index.list(), 'managed').title, 'Renamed session');
 });
 
@@ -81,6 +82,64 @@ test('indexes bounded Pi previews from the current branch without including inco
 });
 
 // @relation(RF-SWT-FLOOR-058, scope=line, role=Test)
+// @relation(RF-SWT-FLOOR-182, scope=range_start, role=Test)
+test('managed rows carry their latest own answer and a bounded lifetime digest', async t => {
+  const f = await fixture(t), index = new PiSessionIndex(f.sessions, f.cache);
+  t.after(() => index.close());
+  // The fixture's managed transcript holds two branch answers ('old' and the
+  // file-order latest 'new'). Append a tool round and a final answer, each at
+  // its own timestamp so the lifetime sparkline has something to bucket.
+  const at = (iso, fields) => ({ timestamp: iso, ...fields });
+  const stamped = message('assistant', 'tool-round', 'new', '');
+  stamped.timestamp = '2026-11-29T16:05:00Z';
+  stamped.message.content = [{ type: 'toolCall', name: 'bash', id: 'call-1', arguments: {} }];
+  const failed = entry('message', 'tool-fail', 'tool-round', at('2026-11-29T16:06:00Z',
+    { message: { role: 'toolResult', toolName: 'bash', toolCallId: 'call-1', content: [{ type: 'text', text: 'boom' }], isError: true } }));
+  const final = message('assistant', 'final', 'tool-fail', 'All checks pass; the index is rebuilt.');
+  final.timestamp = '2026-11-29T16:20:00Z';
+  await appendFile(f.managed, jsonl(stamped, failed, final));
+  const [managed, desktop] = await Promise.all([
+    byId(await index.list(), 'managed'), byId(await index.list(), 'desktop'),
+  ]);
+  // The latest saved answer is the agent's own final statement on the current
+  // branch — not the file-order answer and never a subagent's.
+  assert.equal(managed.lastAnswer, 'All checks pass; the index is rebuilt.');
+  assert.equal(managed.digest.responses, 4, 'both fixture answers plus the two appended assistant messages');
+  assert.equal(managed.digest.toolCalls, 1);
+  assert.equal(managed.digest.toolErrors, 1);
+  assert.equal(managed.digest.firstActivity, '2026-11-29T16:03:00.000Z');
+  assert.equal(managed.digest.lastActivity, '2026-11-29T16:20:00.000Z');
+  // The sparkline uses the detail chart's own bucket math across the lifetime.
+  const { firstActivity, lastActivity, spark } = managed.digest;
+  const span = Date.parse(lastActivity) - Date.parse(firstActivity);
+  assert.equal(spark.widthMs, Math.max(1000, Math.ceil((span + 1) / 20)));
+  assert.equal(spark.responses.length, Math.floor(span / spark.widthMs) + 1);
+  assert.equal(spark.toolCalls.length, spark.responses.length);
+  assert.equal(spark.responses.reduce((total, count) => total + count, 0), 4);
+  assert.equal(spark.toolCalls.reduce((total, count) => total + count, 0), 1);
+  // The digest is a managed-row projection: an ordinary session carries neither.
+  assert.equal('digest' in desktop, false);
+  assert.equal('lastAnswer' in desktop, false);
+  // The detail summary stays byte-identical to the list row.
+  const detail = await index.detail(managed.key, null, 0, activity);
+  assert.deepEqual(detail.summary, managed);
+  // A legacy linear managed file falls back to the file-order answer, and its
+  // single-timestamp lifetime still buckets.
+  const linear = { type: 'custom', id: 'mark2', parentId: null, timestamp: '2026-11-29T16:03:00Z',
+    customType: 'refainery.session', data: { v: 1, sessionId: 'linear-managed', runId: 'run-test', agentId: 'agent-001' } };
+  await writeFile(join(f.directory, 'linear.jsonl'), jsonl({ ...header('linear-managed') }, linear,
+    { type: 'message', message: { role: 'user', content: 'Legacy question' } },
+    { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'Legacy answer' }] } }));
+  const legacy = byId(await index.list(), 'linear-managed');
+  assert.equal(legacy.lastAnswer, 'Legacy answer');
+  // The counters project the saved session; the sparkline keeps the detail
+  // chart's honesty about undated records, so an untimed answer counts but is
+  // not plotted into a lifetime bucket.
+  assert.equal(legacy.digest.responses, 1);
+  assert.deepEqual(legacy.digest.spark.responses, [0]);
+});
+// @relation(RF-SWT-FLOOR-182, scope=range_end)
+
 test('refresh notices replacements and deletions and skips symlinks and non-sessions', async t => {
   const f = await fixture(t), index = new PiSessionIndex(f.sessions, f.cache);
   t.after(() => index.close());

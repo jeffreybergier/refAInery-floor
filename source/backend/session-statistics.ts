@@ -71,7 +71,7 @@ function addUsage(totals: UsageTotals, usage: RecordedUsage | undefined) {
 // @relation(RF-SW-FLOOR-092, scope=line, role=Implementation)
 const attribution = (value: unknown) => typeof value === "string" && value.trim() ? value : null;
 // @relation(RF-SW-FLOOR-088, scope=range_start, role=Implementation)
-function time(value: unknown) {
+export function time(value: unknown) {
   const ms = typeof value === "string" ? Date.parse(value) : typeof value === "number" ? new Date(value).getTime() : NaN;
   return Number.isFinite(ms) ? ms : undefined;
 }
@@ -87,7 +87,7 @@ interface ResponseUsage {
 
 // @relation(RF-SW-FLOOR-089, scope=range_start, role=Implementation)
 const activityCounts = () => ({ responses: 0, toolCalls: 0, toolErrors: 0, compactions: 0, subagentSpawns: 0, subagentReturns: 0 });
-type Activity = [timestamp: number | undefined, kind: keyof ReturnType<typeof activityCounts>, count: number];
+export type Activity = [timestamp: number | undefined, kind: keyof ReturnType<typeof activityCounts>, count: number];
 // @relation(RF-SW-FLOOR-089, scope=range_end)
 // @relation(RF-SW-FLOOR-090, scope=range_start, role=Implementation)
 interface DelegationSpan { title: string; startMs: number | null; endMs: number | null }
@@ -102,7 +102,7 @@ function saveEndpoint(spans: Map<string, DelegationSpan>, agentId: string, title
 // @relation(RF-SW-FLOOR-090, scope=range_end)
 
 // @relation(RF-SW-FLOOR-089, scope=range_start, role=Implementation)
-function activityBuckets(first: number | undefined, last: number | undefined, events: Activity[]) {
+export function activityBuckets(first: number | undefined, last: number | undefined, events: Activity[]) {
   const widthMs = first === undefined || last === undefined ? null : Math.max(1000, Math.ceil((last - first + 1) / 20));
   const buckets = widthMs === null || first === undefined || last === undefined ? []
     : Array.from({ length: Math.floor((last - first) / widthMs) + 1 }, activityCounts);
