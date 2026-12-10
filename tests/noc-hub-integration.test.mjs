@@ -32,6 +32,17 @@ const poll = async (describe, check, attempts = 200) => {
   throw new Error(`timed out waiting for ${describe}`);
 };
 
+/** A Unix domain address carries 107 path bytes (Linux `sun_path`). FLOOR binds its worker
+ * and catalog probe sockets inside a `mkdtemp` directory of the TMPDIR it is handed, and
+ * this suite binds its own NOC control socket inside the sandbox, so a layout that outgrows
+ * that budget surfaces as an opaque EINVAL from listen() and a job that is silently recorded
+ * as interrupted. The harness runs every suite against a `.test-env` directory inside the
+ * checkout, which is what makes the budget tight here, so the fixture checks it up front and
+ * names the cause. `xxxxxx` stands for mkdtemp's six random bytes. */
+const maxSocketPath = 107;
+const socketBudget = root => [join(tmpdir(), 'refainery-pi-xxxxxx', 'worker.sock'),
+  join(tmpdir(), 'refainery-probe-xxxxxx', 'probe.sock'), join(root, 'noc', 'control.sock')];
+
 /** A Pi that answers discovery only, so no run and no provider request is possible. */
 async function fakePi(t) {
   const dir = await mkdtemp(join(tmpdir(), 'refainery-noc-pi-'));
@@ -70,9 +81,13 @@ createInterface({ input: process.stdin }).on('line', line => {
 async function floorSandbox(t) {
   const root = await mkdtemp(join(tmpdir(), 'refainery-noc-floor-'));
   t.after(() => rm(root, { recursive: true, force: true }));
+  for (const path of socketBudget(root)) {
+    assert.ok(path.length <= maxSocketPath,
+      `${path} is ${path.length} bytes and a Unix socket address holds ${maxSocketPath};
+       the FLOOR sandbox would bind no worker or catalog probe socket`);
+  }
   const config = join(root, 'config');
   await mkdir(config, { recursive: true });
-  await mkdir(join(root, 'tmp'));
   await writeCatalog(config);
   await writeFile(join(config, 'agents.json'), JSON.stringify({ schemaVersion: 3,
     agents: ['orchestrator', 'worker'], rootAgent: 'orchestrator', rootAgents: ['orchestrator'] }));
@@ -86,7 +101,9 @@ async function floorSandbox(t) {
 function startFloor(t, sandbox, keyFile, port) {
   const child = spawn(process.execPath, [join(repoRoot, 'source/floor-main.ts')], {
     cwd: repoRoot,
-    env: { ...process.env, HOME: sandbox.root, PATH: '/usr/bin:/bin', TMPDIR: join(sandbox.root, 'tmp'),
+    // The entry point's own temp roots stay at the harness TMPDIR: nesting them under the
+    // sandbox would push every worker and probe socket past the 107-byte address limit.
+    env: { ...process.env, HOME: sandbox.root, PATH: '/usr/bin:/bin', TMPDIR: tmpdir(),
       REFAINERY_CONFIG_DIR: sandbox.config, REFAINERY_STATE_DIR: join(sandbox.root, 'state'),
       REFAINERY_CACHE_DIR: join(sandbox.root, 'cache'), PI_CODING_AGENT_DIR: join(sandbox.root, 'pi'),
       PI_CODING_AGENT_SESSION_DIR: join(sandbox.root, 'sessions'),
