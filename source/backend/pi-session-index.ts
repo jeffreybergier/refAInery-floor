@@ -5,7 +5,8 @@ import { mkdir, open, readdir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { managedEntryType, type ManagedSession } from "../pi-session-marker.ts";
-import { delegationReports, object, transcriptPage, workflowReceipts, type Entry, type SessionRecord, type TranscriptFilters } from "./session-transcript.ts";
+import { delegationReports, object, terminalResponseStop, transcriptPage, workflowReceipts,
+  type Entry, type SessionRecord, type TranscriptFilters } from "./session-transcript.ts";
 import { combineStatistics, sessionStatistics, time } from "./session-statistics.ts";
 import { sessionExcerpt } from "./session-preview.ts";
 import type { OpenRouterPricing } from "./openrouter-baseline.ts";
@@ -509,7 +510,8 @@ export class PiSessionIndex {
   }
 // @relation(RF-SW-FLOOR-129, scope=range_end, role=Implementation)
 
-  async detail(key: string, tip: number | null, offset: number, filters: TranscriptFilters, after?: string) {
+  async detail(key: string, tip: number | null, offset: number, filters: TranscriptFilters, after?: string,
+    { includeResponseStop = false } = {}) {
     const { snapshot } = await this.loadTranscript(key);
     const { summary, name, goal, entries, byId, latest, tips, unreadable } = snapshot;
     // @relation(RF-SW-FLOOR-022, scope=range_start, role=Implementation)
@@ -543,7 +545,7 @@ export class PiSessionIndex {
     const delegations = groups.filter(([child]) => linked.has(child.id)).map(([child, ...descendants]) => {
       const { id, status, transcript, sessionId } = child;
       return { id, status, preview: previews?.get(id), transcript: transcript && {
-        key: transcript.key, sessionId, revision: cursorHash(`${transcript.revision}:${rollupRevision(descendants)}`),
+        key: transcript.key, sessionId, revision: cursorHash(`${transcript.revision}:${rollupRevision(descendants, status)}`),
       } };
     });
 // @relation(RF-SW-FLOOR-128, scope=range_end, role=Implementation)
@@ -579,6 +581,7 @@ export class PiSessionIndex {
     // @relation(RF-SW-FLOOR-042, scope=line, role=Implementation)
     return { summary: filters.tier === 1 ? { ...withoutPreviews, title: name || "Untitled session" }
       : tip === null ? summary : withoutPreviews,
+      ...(includeResponseStop ? { responseStop: terminalResponseStop(branch) } : {}),
 // @relation(RF-SW-FLOOR-127, RF-SW-FLOOR-128, scope=range_start, role=Implementation)
       statisticsRevision: this.statisticsRevision(fingerprint, tree),
       ...(delegations.length ? { delegations } : {}),

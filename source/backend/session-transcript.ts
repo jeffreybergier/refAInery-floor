@@ -286,6 +286,35 @@ function* childReports(custom: Entry): Generator<Card> {
   }
 }
 
+function savedResponseStop(message: Entry) {
+  const reason = string(message.stopReason), detail = string(message.errorMessage)?.trim();
+  if (!detail && reason !== "error" && reason !== "aborted" && reason !== "length") return;
+  const title = reason === "aborted" ? "Response aborted" : reason === "length" ? "Response limit reached" : "Response failed";
+  return { title, detail };
+}
+
+// @relation(RF-SW-NOC-028, scope=range_start, role=Implementation)
+/** A failed response is the selected branch's stopping point only if no later
+ * conversation supersedes it. A provider diagnostic alone isn't a stop. */
+export function terminalResponseStop(branch: readonly SessionRecord[]) {
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const { entry } = branch[i]!;
+    if (entry.type !== "message") continue;
+    const message = object(entry.message);
+    if (message?.role === "user") return;
+    if (message?.role !== "assistant") continue;
+    const stop = savedResponseStop(message);
+    if (!stop || stop.detail) return stop;
+    for (const diagnostic of array(message.diagnostics).slice().reverse()) {
+      const detail = string(object(object(diagnostic)?.error)?.message)?.trim();
+      if (detail) return { ...stop, detail };
+    }
+    return stop;
+  }
+}
+
+// @relation(RF-SW-NOC-028, scope=range_end)
+
 // @relation(RF-SW-FLOOR-023, scope=range_start, role=Implementation)
 function* assistant(message: Entry, { tier, errors }: TranscriptFilters): Generator<Card> {
   const model = modelLabel(message.provider, message.model);
@@ -313,11 +342,9 @@ function* assistant(message: Entry, { tier, errors }: TranscriptFilters): Genera
     if (pending) yield pending;
   }
   if (!errors && tier < 3) return;
-  const reason = string(message.stopReason);
-  if (message.errorMessage || reason === "error" || reason === "aborted" || reason === "length") {
-    const title = reason === "aborted" ? "Response aborted" : reason === "length" ? "Response limit reached" : "Response failed";
-    yield { kind: "error", title, context: model, failed: true, body: [plain(string(message.errorMessage) || title + ".")] };
-  }
+  const stop = savedResponseStop(message);
+  if (stop) yield { kind: "error", title: stop.title, context: model, failed: true,
+    body: [plain(stop.detail || stop.title + ".")] };
   for (const value of array(message.diagnostics)) {
     const diagnostic = object(value), error = object(diagnostic?.error);
     if (error) yield { kind: "error", title: "Provider error", context: string(diagnostic?.type), failed: true,

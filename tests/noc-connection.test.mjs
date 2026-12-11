@@ -803,6 +803,58 @@ test('detail, statistics and usage operations answer from the native transcript'
 });
 // @relation(RF-SWT-FLOOR-083, scope=range_end)
 
+// @relation(RF-SWT-NOC-034, scope=range_start, role=Test)
+test('detail keeps a terminal outcome outside transcript tiers without promoting recoverable failures', async t => {
+  const { sessions, files, surface } = await sessionTree(t);
+  const snapshot = await sessions.snapshot();
+  const root = rowFor(snapshot, 'run-root').session.key;
+  const child = rowFor(snapshot, 'child').session.key;
+  const desktop = rowFor(snapshot, 'desktop').session.key;
+  const detail = (key, query = 'tier=1&errors=0') => sessions.operate({ op: 'detail', key, query });
+  const fail = (id, parent) => entry('message', id, parent, { message: { role: 'assistant', stopReason: 'error',
+    errorMessage: 'Response invalid', content: [{ type: 'thinking', thinking: 'Hidden failure reasoning' }] } });
+  const tool = entry('message', 'bad-tool', 'answer', { message: { role: 'toolResult', toolName: 'fixture', isError: true,
+    content: [{ type: 'text', text: 'Recoverable tool failure' }] } });
+  await appendFile(join(files.directory, 'run-root.jsonl'), jsonl(tool, fail('bad-response', 'bad-tool')));
+  const active = await detail(root);
+  assert.equal(active.outcome, undefined, 'a response error while the run is active is not a terminal outcome');
+  assert.doesNotMatch(JSON.stringify(active.entries), /Recoverable tool failure|Response invalid|Hidden failure reasoning/);
+  assert.match(JSON.stringify((await detail(root, 'tier=3&errors=0')).entries), /Recoverable tool failure/);
+  surface.state.requests[0].status = 'failed';
+  const failed = await detail(root, `tier=1&errors=0&after=${active.cursor}`);
+  assert.deepEqual(failed.entries, [], 'a status-only delta needs no new transcript cards');
+  assert.deepEqual(failed.outcome, { title: 'Session failed', reason: 'Response invalid', status: 'failed' });
+  assert.deepEqual((await detail(root, 'tier=2&errors=0')).outcome, failed.outcome);
+  assert.equal((await detail(child)).outcome, undefined, 'a sibling does not inherit the parent failure');
+  surface.state.requests[0].status = 'cancelled';
+  assert.deepEqual((await detail(root)).outcome, { title: 'Session cancelled', status: 'cancelled' });
+  await appendFile(join(files.directory, 'run-root.jsonl'), jsonl(message('user', 'unfinished-retry', 'bad-response', 'Try again')));
+  surface.state.requests[0].status = 'failed';
+  assert.deepEqual((await detail(root)).outcome, { title: 'Session failed', status: 'failed' },
+    'a failure without a saved explanation does not reuse the superseded response error or invent a reason');
+  surface.state.requests[0].error = 'Pi exited before saving a reply';
+  assert.deepEqual((await detail(root)).outcome,
+    { title: 'Session failed', reason: 'Pi exited before saving a reply', status: 'failed' });
+
+  await appendFile(files.desktop, jsonl(fail('old-failure', 'ask'), message('assistant', 'recover', 'old-failure', 'Recovered')));
+  const recovered = await detail(desktop);
+  assert.equal(recovered.outcome, undefined);
+  assert.match(JSON.stringify((await detail(desktop, 'tier=3&errors=0')).entries), /Response invalid/);
+  const failedTip = recovered.tip - 1;
+  assert.deepEqual((await detail(desktop, `tier=1&errors=0&tip=${failedTip}`)).outcome,
+    { title: 'Response failed', reason: 'Response invalid' });
+  await appendFile(files.desktop, jsonl(fail('last-failure', 'recover')));
+  assert.deepEqual((await detail(desktop)).outcome, { title: 'Response failed', reason: 'Response invalid' });
+  await appendFile(files.desktop, jsonl(message('user', 'new-try', 'last-failure', 'Retry'),
+    entry('message', 'limit', 'new-try', { message: { role: 'assistant', stopReason: 'length' } })));
+  assert.deepEqual((await detail(desktop)).outcome, { title: 'Response limit reached' });
+  await appendFile(files.desktop, jsonl(message('user', 'try-again', 'limit', 'Continue'),
+    entry('message', 'abort', 'try-again', { message: { role: 'assistant', stopReason: 'aborted' } })));
+  assert.deepEqual((await detail(desktop)).outcome, { title: 'Response aborted' });
+});
+
+// @relation(RF-SWT-NOC-034, scope=range_end)
+
 // @relation(RF-SWT-FLOOR-084, scope=range_start, role=Test)
 test('the active configuration is shaped for the settings view', async t => {
   const { sessions } = await sessionTree(t);

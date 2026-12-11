@@ -9,6 +9,7 @@ import { listProfileSkills } from './pi-skills.ts';
 import { cursorPattern, PiSessionError, PiSessionIndex, type SessionSummary } from './pi-session-index.ts';
 import { SessionFollowups } from './session-followup.ts';
 import type { SessionRead } from './session-read-state.ts';
+import type { terminalResponseStop } from './session-transcript.ts';
 import { requireText } from './storage.ts';
 import type { RequestDispatcher } from './web-dispatch.ts';
 import { managedRunViews, type ManagedRunView } from './session-rollup.ts';
@@ -32,6 +33,25 @@ function view({ revision, ...session }: SessionSummary, receipt?: SessionRead, r
     ...(job && { job })};
 }
 // @relation(RF-SW-FLOOR-103, scope=range_end)
+
+// @relation(RF-SW-NOC-028, scope=range_start, role=Implementation)
+function terminalOutcome(stop: ReturnType<typeof terminalResponseStop>, status?: string, reason?: string | null,
+    followup?: ReturnType<SessionFollowups['status']> | null) {
+  const notice = (title: string, detail?: string | null) => ({ title,
+    ...(detail?.trim() && { reason: detail.trim().slice(0, 512) }) });
+  if (status === 'cancelled') return { title: 'Session cancelled', status };
+  if (status === 'failed' || status === 'interrupted' || status === 'timed_out') {
+    const title = status === 'failed' ? 'Session failed' : status === 'interrupted' ? 'Session interrupted' : 'Session timed out';
+    return { ...notice(title, stop?.detail || reason || stop?.title), status };
+  }
+  // A live or successfully settled agent can have a failed attempt on disk.
+  // Without a coordinator outcome (e.g. unmanaged or a pinned older branch),
+  // only describe the saved response stop, not a failure of the entire run.
+  if (status || followup === 'running') return;
+  if (stop) return notice(stop.title, stop.detail);
+  if (followup === 'failed') return notice('Follow-up failed');
+}
+// @relation(RF-SW-NOC-028, scope=range_end)
 
 // @relation(RF-SW-FLOOR-103, RF-SW-FLOOR-106, scope=range_start, role=Implementation)
 const keyPattern = /^[a-f0-9]{64}$/;
@@ -182,16 +202,23 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     if (!/^\d{1,9}$/.test(offset) || (after !== null && (p.has('offset') || !cursorPattern.test(after))) ||
         (tip !== null && !/^[1-9]\d{0,8}$/.test(tip)) || !/^[1-4]$/.test(tier) ||
         (order !== 'asc' && order !== 'desc') || !/^[01]$/.test(errors) || !/^[01]$/.test(usage)) throw invalid();
-    const detail = await index.detail(key, tip === null ? null : Number(tip), Number(offset), {
+    const { responseStop, ...detail } = await index.detail(key, tip === null ? null : Number(tip), Number(offset), {
       tier: Number(tier) as 1 | 2 | 3 | 4, order, errors: errors === '1', usage: usage === '1',
-    }, after ?? undefined);
+    }, after ?? undefined, { includeResponseStop: true });
     const id = detail.summary.managed?.requestId;
     const item = id ? dispatch.requestStatus(id) : undefined;
     // Detail summaries stay byte-identical to their list rows, including run grouping hints.
     const runView = index.runView(detail.summary);
+    const followup = !detail.summary.managed && dispatch.followupPi() ? followups.status(key) : null;
+    // The request outcome belongs to the root, not to its subagents or to a
+    // historical branch. Use the child checkpoint for a child's own outcome.
+    const currentBranch = tip === null || (detail.tip !== null && detail.tip === detail.latest);
+    const status = runView?.isRoot ? item?.status ?? runView.status : runView?.status;
+    const reason = (runView?.isRoot ? item?.error : undefined) || runView?.report;
+    const outcome = currentBranch ? terminalOutcome(responseStop, status, reason, followup) : terminalOutcome(responseStop);
     return { ...detail, summary: view(detail.summary, await reads.get(key), runView, goalContext(item)),
       job: item ? { status: item.status, cancelRequested: item.cancelRequested } : null,
-      followup: tip === null && !detail.summary.managed && dispatch.followupPi() ? followups.status(key) : null };
+      followup: tip === null ? followup : null, ...(outcome && { outcome }) };
   }
     // @relation(RF-SW-FLOOR-106, scope=range_end)
   // @relation(RF-SW-FLOOR-107, scope=range_start, role=Implementation)
