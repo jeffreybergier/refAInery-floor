@@ -40,6 +40,31 @@ test('acknowledged intake and cancelled queued work survive reopen with scoped i
   } finally { db.close(); }
 });
 
+// @relation(RF-SWT-FLOOR-082, scope=line, role=Test)
+test('session context batches request and workflow reads regardless of session count', async t => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = await CoordinatorState.open(await directory(t));
+  t.after(() => db.close());
+  const linked = db.submit(input).request.id;
+  db.claim(linked);
+  db.checkpoint({ runId: 'linked-run', requestId: linked, status: 'running', agents: [] }, true);
+  db.checkpoint({ runId: 'linked-run', requestId: linked, status: 'completed', agents: [] }, false);
+  const active = db.submit({ ...input, sourceRequestId: 'active' }).request.id;
+  const unrelated = db.submit({ ...input, sourceRequestId: 'unrelated' }).request.id;
+  db.cancel(unrelated);
+
+  const prepare = DatabaseSync.prototype.prepare;
+  const sql = t.mock.method(DatabaseSync.prototype, 'prepare', function (query) { return prepare.call(this, query); });
+  const context = db.sessionContext(new Set([linked, ...Array.from({ length: 500 }, (_, i) => `absent-${i}`)]),
+    new Set(['linked-run', 'absent-run']));
+  assert.equal(sql.mock.callCount(), 2, 'one request query and one workflow query, not SELECTs per ID');
+  assert.ok(sql.mock.calls.every(call => /^SELECT\b/.test(call.arguments[0])));
+  assert.deepEqual(context.requests.map(row => row.request.id).sort(), [linked, active].sort(),
+    'include linked history and active requests without transcripts, but not unrelated history');
+  assert.deepEqual([...context.workflows.keys()], ['linked-run']);
+  assert.equal(context.workflows.get('linked-run').status, 'completed');
+});
+
 test('upgrading a v2 coordinator preserves requests and reserves legacy operation IDs', async t => {
   const { DatabaseSync } = await import('node:sqlite');
   const root = await directory(t);

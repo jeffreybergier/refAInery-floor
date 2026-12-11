@@ -100,16 +100,9 @@ export class SessionReadState {
   // @relation(RF-SW-FLOOR-080, scope=range_start, role=Implementation)
   async prune(keys: Set<string>) {
     const db = await this.initialize();
-    const remove = db.prepare("DELETE FROM session_reads WHERE key = ?");
-    let removed = 0;
-    db.exec("BEGIN");
-    try {
-      for (const row of db.prepare("SELECT key FROM session_reads").all() as unknown as { key: string }[]) {
-        if (!keys.has(row.key)) { remove.run(row.key); removed++; }
-      }
-      db.exec("COMMIT");
-    } catch (error) { db.exec("ROLLBACK"); throw error; }
-    return removed;
+    const result = db.prepare("DELETE FROM session_reads WHERE key NOT IN (SELECT value FROM json_each(?))")
+      .run(JSON.stringify([...keys]));
+    return Number(result.changes);
   }
 
   // @relation(RF-SW-FLOOR-080, scope=range_end)

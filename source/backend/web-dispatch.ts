@@ -99,7 +99,18 @@ export class RequestDispatcher implements WebDispatch {
   // @relation(RF-SW-FLOOR-137, scope=range_start, role=Implementation)
   workflow(runId: string) {
     const checkpoint = this.runtime?.db.workflow(runId);
-    if (!checkpoint) return;
+    return checkpoint && this.readerWorkflow(checkpoint);
+  }
+
+  // @relation(RF-SW-FLOOR-103, scope=range_start, role=Implementation)
+  sessionContext(requestIds: ReadonlySet<string>, runIds: ReadonlySet<string>) {
+    const context = this.runtime?.db.sessionContext(requestIds, runIds);
+    if (context) for (const checkpoint of context.workflows.values()) this.readerWorkflow(checkpoint);
+    return context;
+  }
+  // @relation(RF-SW-FLOOR-103, scope=range_end)
+
+  private readerWorkflow(checkpoint: WorkflowCheckpoint) {
     // Execution-only state is not part of the reader projection.
     delete checkpoint.recovery;
     delete checkpoint.steering;

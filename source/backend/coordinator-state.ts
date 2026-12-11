@@ -66,6 +66,10 @@ function item(row?: RequestRow): QueueItem | undefined {
     runId: row.run_id, updatedAt: row.updated_at, error: row.error, cancelRequested: row.cancel_requested === 1 };
 }
 
+type WorkflowRow = { status: WorkflowCheckpoint["status"]; checkpoint: string };
+const savedWorkflow = (row: WorkflowRow): WorkflowCheckpoint =>
+  ({ ...JSON.parse(row.checkpoint) as WorkflowCheckpoint, status: row.status });
+
 const sessionReadsTable = `CREATE TABLE IF NOT EXISTS session_reads (
   key TEXT PRIMARY KEY, revision TEXT NOT NULL, read_at INTEGER NOT NULL
 ) STRICT;`;
@@ -309,6 +313,21 @@ export class CoordinatorState {
       .map(row => item(row)!);
   }
 
+  // @relation(RF-SW-FLOOR-103, scope=range_start, role=Implementation)
+  /** Bulk reads for the session snapshot, including queued jobs with no transcript yet. */
+  sessionContext(requestIds: ReadonlySet<string>, runIds: ReadonlySet<string>) {
+    // One bound array per lookup keeps the statement count independent of the
+    // history size and avoids SQLite's per-statement parameter limit.
+    const requests = (this.db.prepare(`SELECT * FROM requests
+      WHERE id IN (SELECT value FROM json_each(?)) OR status IN ('queued', 'starting', 'running')
+      ORDER BY received_at, rowid`).all(JSON.stringify([...requestIds])) as unknown as RequestRow[])
+      .map(row => item(row)!);
+    const runs = runIds.size ? this.db.prepare(`SELECT id, status, checkpoint FROM runs
+      WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify([...runIds])) as (WorkflowRow & { id: string })[] : [];
+    return { requests, workflows: new Map(runs.map(row => [row.id, savedWorkflow(row)])) };
+  }
+  // @relation(RF-SW-FLOOR-103, scope=range_end)
+
   /** Single writer, synchronous lookup through commit: no other command can claim the key in between. */
   replayCommand<K extends keyof CommandReceipts>(method: K, key: CommandKey): CommandReceipts[K] | undefined {
     const saved = this.db.prepare("SELECT method, fingerprint, receipt FROM command_receipts WHERE operation_id = ?")
@@ -409,10 +428,9 @@ export class CoordinatorState {
   }
 
   workflow(runId: string) {
-    const row = this.db.prepare("SELECT status, checkpoint FROM runs WHERE id = ?").get(runId) as
-      { status: WorkflowCheckpoint["status"]; checkpoint: string } | undefined;
+    const row = this.db.prepare("SELECT status, checkpoint FROM runs WHERE id = ?").get(runId) as WorkflowRow | undefined;
     // Recovery can mark the run interrupted without rewriting its last checkpoint.
-    return row && { ...JSON.parse(row.checkpoint) as WorkflowCheckpoint, status: row.status };
+    return row && savedWorkflow(row);
   }
 
   /** Intent/receipt and agent status are committed together. First and terminal

@@ -554,7 +554,7 @@ model:
   const agents = await loadAgentConfiguration(join(sandbox, 'config'));
   const pi = await fakeProbePi(t);
   const reads = new SessionReadState();
-  const state = { requests, available, workflow, followup, hosts };
+  const state = { requests, available, workflow, followup, hosts, contextReads: 0 };
   const dispatch = {
     state,
     enabled: () => state.available,
@@ -565,7 +565,14 @@ model:
     followupPi: () => (state.available && state.followup ? pi : undefined),
     sessionReads: () => (state.available ? reads : undefined),
     workflow: id => state.workflow?.(id),
-    activeRequests: () => state.requests,
+    sessionContext: (requestIds, runIds) => {
+      state.contextReads++;
+      return { requests: state.requests.filter(row => requestIds.has(row.request.id) || ['queued', 'starting', 'running'].includes(row.status)),
+        workflows: new Map([...runIds].flatMap(id => {
+          const checkpoint = state.workflow?.(id);
+          return checkpoint ? [[id, checkpoint]] : [];
+        })) };
+    },
     requestStatus: id => state.requests.find(item => item.request.id === id),
   };
   return { dispatch, reads, agents, pi, state };
@@ -620,6 +627,7 @@ const rowFor = (snapshot, sessionId) => snapshot.rows.find(row => row.session.se
 test('the session snapshot projects native rows, run grouping and active goals for NOC', async t => {
   const { files, sessions, surface } = await sessionTree(t);
   const snapshot = await sessions.snapshot();
+  assert.equal(surface.state.contextReads, 1, 'one batched context read for the whole snapshot');
   assert.deepEqual(snapshot.rows.map(row => row.session.sessionId).sort(),
     ['child', 'desktop', 'managed', 'resumable', 'run-root']);
 

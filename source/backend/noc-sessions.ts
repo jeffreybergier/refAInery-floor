@@ -3,6 +3,7 @@ import { watch, type FSWatcher } from 'node:fs';
 import { configRoot, cacheRoot, piSessionsRoot } from '../environment.ts';
 import { loadOpenRouterProxies, OpenRouterPricing } from './openrouter-baseline.ts';
 import { selectableRootCatalog } from './agent-config.ts';
+import { activeStatus } from './coordinator-state.ts';
 import { PiCatalogCache, readPiCatalog } from './pi-catalog.ts';
 import { listProfileSkills } from './pi-skills.ts';
 import { cursorPattern, PiSessionError, PiSessionIndex, type SessionSummary } from './pi-session-index.ts';
@@ -89,21 +90,26 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     // Child changes also invalidate the parent's workflow rollup. The internal
     // index revision itself is not exposed to clients.
     const runs = new Map<string, string[][]>();
+    const requestIds = new Set<string>();
     for (const { managed, key, revision } of sessions) if (managed) {
+      if (managed.requestId) requestIds.add(managed.requestId);
       if (!runs.has(managed.runId)) runs.set(managed.runId, []);
       runs.get(managed.runId)!.push([key, revision]);
     }
+    const source = dispatch.sessionContext(requestIds, new Set(runs.keys()));
+    if (!source) throw unavailable();
+    const { requests, workflows } = source;
+    const goals = new Map(requests.map(row => [row.request.id, goalContext(row)]));
     const runRevisions = new Map([...runs].map(([id, rows]) => [id, createHash('sha256')
-      .update(JSON.stringify([rows, dispatch.workflow(id)])).digest('hex')]));
-    const runViews = managedRunViews(sessions, id => dispatch.workflow(id));
+      .update(JSON.stringify([rows, workflows.get(id)])).digest('hex')]));
+    const runViews = managedRunViews(sessions, id => workflows.get(id));
     return { rows: sessions.map(session => {
       const receipt = receipts.get(session.key), managed = session.managed;
-      const job = managed?.requestId ? dispatch.requestStatus(managed.requestId) : undefined;
-      const context = goalContext(job);
+      const context = managed?.requestId ? goals.get(managed.requestId) : undefined;
       return { session: view(session, receipt, runViews.get(session.key), context), revision: createHash('sha256').update(JSON.stringify([
         session.revision, receipt, followups.revision(session.key), managed && runRevisions.get(managed.runId), context,
       ])).digest('hex') };
-    }), requests: dispatch.activeRequests().map(item => {
+    }), requests: requests.filter(item => activeStatus(item.status)).map(item => {
       const { id, prompt, rootAgent, priority } = item.request;
       const { status, runId, cancelRequested } = item;
       return { id, title: prompt.trim().replace(/\s+/g, ' ').slice(0, 180), rootAgent, priority, status, runId, cancelRequested };

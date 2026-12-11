@@ -98,8 +98,9 @@ state for transcript content or errors that Pi did not save.
 **Managed** marks sessions created by refAInery, not their current job status.
 When a session is linked to a coordinator request, its detail page shows that
 request's current status separately. Old sessions are not rewritten or backfilled. Only list metadata is cached on disk in
-`pi-sessions-v2.sqlite` under the refAInery cache directory; it can be deleted
-while the service is stopped. Read receipts are your data, not cache: they are a
+`pi-sessions-v5.sqlite` under the refAInery cache directory; it can be deleted
+while the service is stopped. Upgrades create a fresh cache from Pi history;
+older cache versions are not read by the current service. Read receipts are your data, not cache: they are a
 table in `coordinator.sqlite` under `${XDG_STATE_HOME:-$HOME/.local/state}/refainery`
 (override: `REFAINERY_STATE_DIR`), holding only a timestamp and an opaque transcript
 revision per session. Deleting that table marks every session unread again. Receipts

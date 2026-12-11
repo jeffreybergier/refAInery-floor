@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { managedEntryType, type ManagedSession } from "../pi-session-marker.ts";
 import { delegationReports, object, transcriptPage, workflowReceipts, type Entry, type SessionRecord, type TranscriptFilters } from "./session-transcript.ts";
-import { activityBuckets, combineStatistics, sessionStatistics, time, type Activity } from "./session-statistics.ts";
+import { combineStatistics, sessionStatistics, time } from "./session-statistics.ts";
 import { sessionExcerpt } from "./session-preview.ts";
 import type { OpenRouterPricing } from "./openrouter-baseline.ts";
 import { rollupRevision, workflowTree, type WorkflowLookup } from "./session-rollup.ts";
@@ -26,22 +26,16 @@ export interface SessionSummary {
   // @relation(RF-SW-FLOOR-198, scope=range_start, role=Implementation)
   /** The latest saved answer this agent itself wrote, for a managed row only. */
   lastAnswer?: string;
-  /** Counters and lifetime sparkline for a managed row, from the same parse. */
+  /** Recorded timing for a managed row, from the same parse. */
   digest?: SessionDigest;
   // @relation(RF-SW-FLOOR-198, scope=range_end)
 }
 
 // @relation(RF-SW-FLOOR-198, scope=range_start, role=Implementation)
-/** A bounded per-row projection of one managed transcript, computed inside the
- * single pass describe() already pays for. The sparkline uses the detail
- * chart's own bucket math across the session's whole lifetime. */
+/** List timing only; detailed activity is computed on demand from the transcript. */
 export interface SessionDigest {
-  responses: number;
-  toolCalls: number;
-  toolErrors: number;
   firstActivity: string | null;
   lastActivity: string | null;
-  spark: { widthMs: number | null; responses: number[]; toolCalls: number[] };
 }
 // @relation(RF-SW-FLOOR-198, scope=range_end)
 
@@ -96,12 +90,8 @@ function describe(header: NonNullable<ReturnType<typeof headerEntry>>, lines: It
   let name = "", preview = "", promptPreview = "", managed: ManagedSession | null = null, firstPrompt: number | undefined;
   let latest: Entry | undefined, linearAnswer = "";
   // @relation(RF-SW-FLOOR-198, scope=range_start, role=Implementation)
-  // Digest bookkeeping rides the parse this function already pays for: the
-  // row counters, the lifetime timestamps and the sparkline events. Nothing
-  // here reads a file or queries storage.
-  let responses = 0, toolCalls = 0, toolErrors = 0;
+  // Keep only timestamp bounds in the list projection, not per-event data.
   let firstSeen: number | undefined, lastSeen: number | undefined, managedAnswer = "";
-  const sparkEvents: Activity[] = [];
   // @relation(RF-SW-FLOOR-198, scope=range_end)
   const byId = new Map<string, Entry>();
   for (const { line, entry } of lines) {
@@ -122,16 +112,6 @@ function describe(header: NonNullable<ReturnType<typeof headerEntry>>, lines: It
       firstSeen = firstSeen === undefined ? stamped : Math.min(firstSeen, stamped);
       lastSeen = lastSeen === undefined ? stamped : Math.max(lastSeen, stamped);
     }
-    if (message?.role === "assistant") {
-      responses++;
-      sparkEvents.push([stamped, "responses", 1]);
-      let calls = 0;
-      if (Array.isArray(message.content)) {
-        for (const item of message.content) if (object(item)?.type === "toolCall") calls++;
-      }
-      if (calls) { toolCalls += calls; sparkEvents.push([stamped, "toolCalls", calls]); }
-    }
-    if (message?.role === "toolResult" && message.isError === true) toolErrors++;
     if (managed && isAnswer(message)) managedAnswer = messageText(message);
     // @relation(RF-SW-FLOOR-198, scope=range_end)
     if (entry?.type === "session_info") name = typeof entry.name === "string" ? entry.name.trim() : "";
@@ -178,8 +158,8 @@ function describe(header: NonNullable<ReturnType<typeof headerEntry>>, lines: It
     if (answer) summary.answerPreview = answer;
   }
   // @relation(RF-SW-FLOOR-198, scope=range_start, role=Implementation)
-  // A managed row's own latest statement and bounded digest. The answer walk
-  // matches detail's default branch; the counters project the saved session.
+  // A managed row's own latest statement and recorded timing. The answer
+  // walk matches the detail page's default branch.
   if (managed) {
     let answer = "";
     if (byId.size) {
@@ -196,11 +176,10 @@ function describe(header: NonNullable<ReturnType<typeof headerEntry>>, lines: It
       }
     } else answer = managedAnswer ? sessionExcerpt(managedAnswer, 240) : "";
     if (answer) summary.lastAnswer = answer;
-    const { widthMs, buckets } = activityBuckets(firstSeen, lastSeen, sparkEvents);
-    summary.digest = { responses, toolCalls, toolErrors,
+    summary.digest = {
       firstActivity: firstSeen === undefined ? null : new Date(firstSeen).toISOString(),
       lastActivity: lastSeen === undefined ? null : new Date(lastSeen).toISOString(),
-      spark: { widthMs, responses: buckets.map(bucket => bucket.responses), toolCalls: buckets.map(bucket => bucket.toolCalls) } };
+    };
   }
   // @relation(RF-SW-FLOOR-198, scope=range_end)
   return { summary, name, goal: managed ? firstPrompt : undefined };
@@ -266,9 +245,9 @@ export class PiSessionIndex {
     if (cache) {
       await mkdir(cache, { recursive: true, mode: 0o700 });
       // @relation(RF-SW-FLOOR-198, scope=line, role=Implementation)
-      // v4 carries the row digest and latest answer in every cached summary,
-      // so the pre-digest cache is retired rather than partially filled.
-      file = join(cache, "pi-sessions-v4.sqlite");
+      // Rebuild the disposable cache from Pi history rather than serving
+      // stale v4 summaries that still contain the unused chart fields.
+      file = join(cache, "pi-sessions-v5.sqlite");
       // @relation(RF-SW-FLOOR-198, scope=end, role=Implementation)
       await (await open(file, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600)).close();
     }
@@ -362,14 +341,23 @@ export class PiSessionIndex {
     }
     // @relation(RF-SW-FLOOR-021, scope=range_end)
     // @relation(RF-SW-FLOOR-048, scope=range_start, role=Implementation)
-    const remove = db.prepare("DELETE FROM sessions WHERE key = ?");
-    const save = db.prepare("INSERT OR REPLACE INTO sessions VALUES (?, ?, ?, ?)");
-    db.exec("BEGIN");
-    try {
-      for (const key of previous.keys()) if (!current.has(key)) remove.run(key);
-      for (const [key, row] of current) if (row !== previous.get(key)) save.run(key, row.path, row.fingerprint, row.summary);
-      db.exec("COMMIT");
-    } catch (error) { db.exec("ROLLBACK"); throw error; }
+    const removed: string[] = [], changed: [string, Row][] = [];
+    for (const key of previous.keys()) if (!current.has(key)) removed.push(key);
+    for (const [key, row] of current) if (row !== previous.get(key)) changed.push([key, row]);
+    // The ordinary unchanged scan needs only its bulk SELECT. A changed or new
+    // transcript costs one cache write, and removed rows share one DELETE.
+    if (removed.length || changed.length) {
+      db.exec("BEGIN");
+      try {
+        if (removed.length) db.prepare("DELETE FROM sessions WHERE key IN (SELECT value FROM json_each(?))")
+          .run(JSON.stringify(removed));
+        if (changed.length) {
+          const save = db.prepare("INSERT OR REPLACE INTO sessions VALUES (?, ?, ?, ?)");
+          for (const [key, row] of changed) save.run(key, row.path, row.fingerprint, row.summary);
+        }
+        db.exec("COMMIT");
+      } catch (error) { db.exec("ROLLBACK"); throw error; }
+    }
     return [...current.values()].map(row => JSON.parse(row.summary) as SessionSummary)
       .sort((a, b) => b.modified - a.modified || a.key.localeCompare(b.key));
     // @relation(RF-SW-FLOOR-048, scope=range_end)
