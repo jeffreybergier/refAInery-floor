@@ -188,8 +188,8 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     const id = detail.summary.managed?.requestId;
     const item = id ? dispatch.requestStatus(id) : undefined;
     // Detail summaries stay byte-identical to their list rows, including run grouping hints.
-    const runViews = managedRunViews(await index.list(), runId => dispatch.workflow(runId));
-    return { ...detail, summary: view(detail.summary, await reads.get(key), runViews.get(key), goalContext(item)),
+    const runView = index.runView(detail.summary);
+    return { ...detail, summary: view(detail.summary, await reads.get(key), runView, goalContext(item)),
       job: item ? { status: item.status, cancelRequested: item.cancelRequested } : null,
       followup: tip === null && !detail.summary.managed && dispatch.followupPi() ? followups.status(key) : null };
   }

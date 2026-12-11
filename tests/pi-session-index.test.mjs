@@ -639,6 +639,19 @@ test('accepts a managed marker only when it names this session and links it to i
     [['agent-002', 'running', childKey, 'child-session']]);
   assert.match(bound[0].transcript.revision, /^[A-Za-z0-9_-]{43}$/);
 
+  const { DatabaseSync } = await import('node:sqlite');
+  const { prepare } = DatabaseSync.prototype;
+  const queries = t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) { return prepare.call(this, sql); });
+  try {
+    const { summary } = await linked.detail(linkedKey, null, 0, activity);
+    assert.equal(linked.runView(summary).run.agent, 'root');
+    assert.equal((await linked.statistics(linkedKey)).rollup.agents.find(agent => agent.id === 'agent-002').key, childKey);
+    const sql = queries.mock.calls.map(call => call.arguments[0]);
+    assert.ok(sql.every(query => !query.includes('SELECT key, path, fingerprint, summary')), 'detail does not scan the full index');
+    assert.equal(sql.filter(query => query === 'SELECT path FROM sessions WHERE key = ?').length, 2,
+      'one root lookup per request; child paths come from the run query');
+  } finally { queries.mock.restore(); }
+
   const copy = join(directory, 'child-copy.jsonl');
   await writeFile(copy, await readFile(childFile, 'utf8'));
   const stale = await linked.statistics(linkedKey);

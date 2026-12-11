@@ -9,7 +9,7 @@ import { delegationReports, object, transcriptPage, workflowReceipts, type Entry
 import { combineStatistics, sessionStatistics, time } from "./session-statistics.ts";
 import { sessionExcerpt } from "./session-preview.ts";
 import type { OpenRouterPricing } from "./openrouter-baseline.ts";
-import { rollupRevision, workflowTree, type WorkflowLookup } from "./session-rollup.ts";
+import { managedRunViews, rollupRevision, workflowTree, type WorkflowLookup } from "./session-rollup.ts";
 
 export interface SessionSummary {
   key: string;
@@ -253,7 +253,8 @@ export class PiSessionIndex {
     }
     const db = new DatabaseSync(file);
     try {
-      db.exec("CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, path TEXT NOT NULL, fingerprint TEXT NOT NULL, summary TEXT NOT NULL)");
+      db.exec(`CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, path TEXT NOT NULL, fingerprint TEXT NOT NULL, summary TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS sessions_run ON sessions (json_extract(summary, '$.managed.runId'))`);
       return this.db = db;
     } catch (error) { db.close(); throw error; }
   }
@@ -364,11 +365,13 @@ export class PiSessionIndex {
   }
 
 // @relation(RF-SW-FLOOR-126, scope=range_start, role=Implementation)
-  private async loadTranscript(key: string, cache = true) {
-    if (!this.db) await this.list();
-    let row = this.lookup(key);
-    if (!row) { await this.list(); row = this.lookup(key); }
-    const path = row?.path;
+  private async loadTranscript(key: string, cache = true, path?: string) {
+    if (path === undefined) {
+      if (!this.db) await this.list();
+      let row = this.lookup(key);
+      if (!row) { await this.list(); row = this.lookup(key); }
+      path = row?.path;
+    }
     if (!path || !/^(?:[^/]+\/)?[^/]+\.jsonl$/.test(path) || path.split("/").includes("..")) throw new PiSessionError(404, "Session not found.");
     const cached = this.snapshot?.summary.key === key ? this.snapshot : undefined;
     const root = await realpath(this.root).catch(error => { if (!missing(error)) throw error; return null; });
@@ -399,26 +402,50 @@ export class PiSessionIndex {
   // @relation(RF-SW-FLOOR-019, scope=range_end)
 
 // @relation(RF-SW-FLOOR-127, scope=range_start, role=Implementation)
+  private runRows(runId: string) {
+    const rows = this.db!.prepare("SELECT path, summary FROM sessions WHERE json_extract(summary, '$.managed.runId') = ?")
+      .all(runId) as Pick<Row, "path" | "summary">[];
+    return rows.map(row => ({ path: row.path, summary: JSON.parse(row.summary) as SessionSummary }));
+  }
+
+  /** Only the selected run is needed to decorate a detail summary. */
+  runView(summary: SessionSummary) {
+    const marker = summary.managed;
+    if (!marker) return;
+    const rows = this.runRows(marker.runId).map(row => row.summary).filter(row => row.key !== summary.key);
+    rows.push(summary);
+    rows.sort((a, b) => b.modified - a.modified || a.key.localeCompare(b.key));
+    return managedRunViews(rows, this.workflow).get(summary.key);
+  }
+
   private async rollup(managed: ManagedSession | null) {
     const run = managed && this.workflow?.(managed.runId);
     if (!run || run.requestId !== managed?.requestId ||
         !run.agents.some(agent => agent.parentId === managed.agentId)) return;
-    const indexed = () => (this.db!.prepare("SELECT summary FROM sessions WHERE json_extract(summary, '$.managed.runId') = ?")
-      .all(run.runId) as { summary: string }[]).map(row => JSON.parse(row.summary) as SessionSummary);
-    let tree = workflowTree(run, indexed())(managed);
+    let rows = this.runRows(run.runId);
+    let tree = workflowTree(run, rows.map(row => row.summary))(managed);
     // Discover new files before live reconciliation, but don't rescan continually
     // when a historical worker's file has been deleted.
     if (performance.now() - this.rollupScanAt > 1000 && tree?.delegations.some(child => child.sessionId && !child.transcript)) {
       await this.list();
       this.rollupScanAt = performance.now();
-      tree = workflowTree(run, indexed())(managed);
+      rows = this.runRows(run.runId);
+      tree = workflowTree(run, rows.map(row => row.summary))(managed);
     }
-    for (const child of tree?.delegations ?? []) {
+    if (!tree) return;
+    const paths = new Map(rows.map(row => [row.summary.key, row.path]));
+    const root = await realpath(this.root).catch(error => { if (!missing(error)) throw error; return null; });
+    for (const child of tree.delegations) {
       if (!child.transcript) continue;
-      const revision = await this.revision(child.transcript.key);
-      child.transcript = revision === null ? null : { ...child.transcript, revision };
+      const { key } = child.transcript;
+      const path = paths.get(key);
+      // Reuse paths from the bulk run read; stat directly to catch a write or
+      // removal even before the index sees its next filesystem notification.
+      const current = root && path && keyFor(root, path) === key
+        ? await this.read(root, path, null).catch(error => { if (!missing(error)) throw error; return null; }) : null;
+      child.transcript = current ? { key, revision: current.current } : null;
     }
-    return tree;
+    return { ...tree, paths };
   }
 // @relation(RF-SW-FLOOR-127, scope=range_end, role=Implementation)
 
@@ -452,7 +479,7 @@ export class PiSessionIndex {
       let stats;
       if (childKey && !keys.has(childKey)) {
         try {
-          const { snapshot } = await this.loadTranscript(childKey, false);
+          const { snapshot } = await this.loadTranscript(childKey, false, tree.paths.get(childKey));
           const marker = snapshot.summary.managed;
           if (marker && marker.runId === managed?.runId && marker.requestId === managed?.requestId &&
               marker.agentId === child.id && marker.sessionId === child.sessionId) {
