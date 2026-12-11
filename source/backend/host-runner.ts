@@ -46,7 +46,8 @@ export class HostAdapter {
     // @relation(RF-SW-FLOOR-073, scope=range_start, role=Implementation)
     const chosen = modelBinding(agent.model, this.pi.defaultModel);
     const model = this.models.find(m => m.provider === chosen.provider && m.modelId === chosen.model)!;
-    const slot = binding.instanceId === "agent-001"
+    const rootId = this.workflow.rootId ?? 'agent-001';
+    const slot = binding.instanceId === rootId
       ? this.execution.initialSlot : this.execution.scheduler.session({ requestId: this.workflow.state.requestId,
         agentId: binding.instanceId, provider: model.provider, model: model.modelId, priority: this.execution.priority });
     let tmp: string | undefined;
@@ -60,7 +61,7 @@ export class HostAdapter {
     signal?.addEventListener("abort", abortStartup, { once: true });
     try {
       // Queue children before starting their processes; queued siblings need no Pi worker.
-      if (binding.instanceId !== "agent-001") await slot.acquire(signal);
+      if (binding.instanceId !== rootId) await slot.acquire(signal);
       signal?.throwIfAborted();
       // @relation(RF-SW-FLOOR-082, scope=range_start, role=Implementation)
       tmp = await mkdtemp(join(tmpdir(), "refainery-pi-"));
@@ -213,6 +214,7 @@ export class HostConversation {
       return this.binding.injectedAction(this.sessionId, id, name, args);
     });
     const text: string[] = [];
+    if (phase.event === 'reply') text.push('The operator has sent a new message in this managed conversation. Address it as the current assignment.');
     if (phase.data !== undefined) text.push(scope.guidance.childResultPrefix + JSON.stringify(phase.data));
     const injected: { event: string; name: string; callId: string; result: unknown; isError: boolean;
       roster?: { event: string; caller: string; children: string[] } }[] = [];
@@ -247,6 +249,7 @@ export class HostConversation {
     return text.length ? { customType: phase.data !== undefined ? "refainery-child-result" : "refainery-lifecycle",
       content: text.join("\n\n"), display: true,
       details: { source: "harness-event", event: phase.event, caller: this.binding.instanceId,
+        ...(phase.replyOperationId === undefined ? {} : { replyOperationId: phase.replyOperationId }),
         ...(phase.data === undefined ? {} : { result: phase.data }), injected } } : null;
   }
   // @relation(RF-SW-FLOOR-074, scope=range_end)

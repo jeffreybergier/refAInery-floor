@@ -47,9 +47,18 @@ export function workflowTree(run: WorkflowCheckpoint, transcripts: Iterable<Mana
   for (const [key, receipt] of Object.entries(run.receipts)) {
     if (receipt.action !== "spawn_agent") continue;
     const child = agents.get((receipt.result as { agentID?: string } | null)?.agentID ?? "");
-    const parent = child?.parentId && agents.get(child.parentId);
-    if (!child || !parent || !parent.sessionId || !key.startsWith(`${parent.sessionId}:`)) continue;
-    const callId = key.slice(parent.sessionId.length + 1);
+    const parent = child?.parentId ? agents.get(child.parentId) : undefined;
+    if (!child || !parent?.sessionId) continue;
+    const prefix = `${parent.sessionId}:`;
+    let callId: unknown;
+    if (key.startsWith(prefix)) callId = key.slice(prefix.length);
+    else if (key.startsWith('[')) {
+      try {
+        const [, sessionId, call] = JSON.parse(key);
+        if (sessionId === parent.sessionId) callId = call;
+      } catch { /* Unrecognized receipt cannot bind a child. */ }
+    }
+    if (typeof callId !== 'string') continue;
     const siblings = children.get(parent.id) ?? [];
     siblings.push({ agent: child, callId });
     children.set(parent.id, siblings);

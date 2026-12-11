@@ -13,7 +13,7 @@ export async function readPersistedMessage(path: string, sessionId: string, cwd:
  * The coordinator advances only after the file and directory are synced. */
 // @relation(RF-SW-FLOOR-033, scope=range_start, role=Implementation)
 export async function readPersistedTurn(path: string, sessionId: string, cwd: string, durable: boolean, assistantEntryId?: string,
-  recovery?: ManagedSession, recoverFinish = false, delivery?: readonly string[]) {
+  recovery?: ManagedSession, recoverFinish = false, delivery?: readonly string[], replyOperationId?: string) {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const before = await file.stat({ bigint: true });
@@ -33,7 +33,7 @@ export async function readPersistedTurn(path: string, sessionId: string, cwd: st
         end = start;
       }
     }
-    let deliveryRecorded = false;
+    let deliveryRecorded = false, replyRecorded = false;
     let entries = entriesBackwards();
     if (recovery) {
       // On reconnect verify the whole transcript and follow the active branch,
@@ -59,6 +59,12 @@ export async function readPersistedTurn(path: string, sessionId: string, cwd: st
         const reports = Array.isArray(result?.children) ? result.children : [result];
         return details?.source === "harness-event" && details.event === "agent_returned" && reports.length === delivery.length &&
           reports.every((report: { agentInstanceId?: string } | undefined, i: number) => report?.agentInstanceId === delivery[i]);
+      });
+      replyRecorded = replyOperationId !== undefined && branch.some(entry => {
+        const custom = entry.type === 'custom_message' ? entry : entry.type === 'message' ? entry.message : undefined;
+        const details = custom?.details?.lifecycle ?? custom?.details;
+        return custom?.customType === 'refainery-lifecycle' && details?.source === 'harness-event' &&
+          details.event === 'reply' && details.replyOperationId === replyOperationId;
       });
       entries = (function* () { yield* branch; })();
     }
@@ -91,7 +97,7 @@ export async function readPersistedTurn(path: string, sessionId: string, cwd: st
       }
     }
     return { last, results: assistantEntryId || recoverFinish ? results.reverse() : last ? [last] : [],
-      ...(delivery === undefined ? {} : { deliveryRecorded }) };
+      ...(delivery === undefined ? {} : { deliveryRecorded }), ...(replyOperationId === undefined ? {} : { replyRecorded }) };
   } finally { await file.close(); }
 }
 // @relation(RF-SW-FLOOR-033, scope=range_end)

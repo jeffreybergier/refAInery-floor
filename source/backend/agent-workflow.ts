@@ -64,6 +64,36 @@ export interface WorkflowCheckpoint {
   /** Absent for unbound goals and for checkpoints saved before RF-SW-FLOOR-178. */
   budget?: RunBudget;
   recovery?: { version: 1; cwd: string; configuration: AgentConfiguration };
+  reply?: { operationId: string; agentId: string; message: string };
+  priorOutcomes?: { status: string; agentId: string; result: AgentInstance['result'] }[];
+}
+
+export function replyCheckpoint(previous: WorkflowCheckpoint, request: RequestRecord, configuration: AgentConfiguration,
+  agentId: string, operationId: string, message: string, previousStatus: string): WorkflowCheckpoint {
+  const next = structuredClone(previous);
+  const target = next.agents.find(agent => agent.id === agentId)!;
+  const priorAgentId = previous.reply?.agentId ?? 'agent-001';
+  next.priorOutcomes = [...(next.priorOutcomes ?? []), { status: previousStatus,
+    agentId: priorAgentId, result: next.agents.find(a => a.id === priorAgentId)?.result ?? null }];
+  next.reply = { operationId, agentId, message };
+  next.status = 'running';
+  next.pending = {};
+  delete next.steering;
+  const limitMs = timeBoundMs(request.timeBound);
+  next.budget = limitMs === null ? undefined : { limitMs, accumulatedMs: 0, activeSince: null };
+  next.recovery = { version: 1, cwd: previous.recovery!.cwd, configuration: structuredClone(configuration) };
+  for (const agent of next.agents) {
+    if (!['completed', 'interrupted', 'skipped'].includes(agent.status)) agent.status = 'interrupted';
+    delete agent.handoff;
+    delete agent.waitingFor;
+    delete agent.delivering;
+  }
+  target.status = 'running';
+  target.result = null;
+  delete target.inferenceStarted;
+  delete target.abortRecovery;
+  delete target.budget; // The addressed agent now owns this turn's request budget.
+  return next;
 }
 export interface PersistedMessage {
   role?: string; toolName?: string; toolCallId?: string; isError?: boolean; details?: unknown; stopReason?: string;
@@ -103,6 +133,11 @@ export class AgentWorkflow {
     db.checkpoint(this.state, true);
   }
 
+  get rootId() { return this.state.reply?.agentId ?? 'agent-001'; }
+  private receiptKey(sessionId: string, callId: string) {
+    return this.state.reply ? JSON.stringify([this.state.reply.operationId, sessionId, callId]) : `${sessionId}:${callId}`;
+  }
+
   get requiresRecovery() { return this.db.degraded; }
   get workerLock() { return this.db.workerLock; }
   private save() { this.db.checkpoint(this.state, false); }
@@ -138,7 +173,7 @@ export class AgentWorkflow {
       targets[agentInstanceId!] = "pending";
     } else for (const agent of this.state.agents) {
       if (agent.status === "completed" || agent.status === "skipped" || agent.status === "interrupted") continue;
-      if (kind === "wrap-up" && agent.parentId && !agent.inferenceStarted) {
+      if (kind === "wrap-up" && agent.id !== this.rootId && agent.parentId && !agent.inferenceStarted) {
         agent.status = "skipped";
         this.endDelivery(agent.id);
         this.notifyDelivery(agent.parentId);
@@ -389,7 +424,7 @@ export class AgentWorkflow {
     // @relation(RF-SW-FLOOR-034, scope=range_start, role=Implementation)
     const callIds = pending.kind === "assign" ? pending.children.map(child => child.callId) : [pending.callId];
     for (const callId of callIds) {
-      const receipt = this.state.receipts[`${agent.sessionId}:${callId}`];
+      const receipt = this.state.receipts[this.receiptKey(agent.sessionId!, callId)];
       const matches = messages.filter(message => message.role === "toolResult" && message.toolCallId === callId);
       if (matches.length !== 1 || matches[0].isError || !receipt || matches[0].toolName !== receipt.action ||
           JSON.stringify(matches[0].details) !== JSON.stringify(receipt.result)) {
@@ -422,7 +457,7 @@ export class AgentWorkflow {
     agent.status = "completed";
     this.endDelivery(id);
     this.notifyDelivery(agent.parentId);
-    if (!agent.parentId) {
+    if (id === this.rootId) {
       this.state.status = pending.status === "complete" ? "completed" : pending.status;
       const budget = this.state.budget;
       if (budget?.activeSince) this.closeBudgetInterval(budget, Date.now(), false);
@@ -516,9 +551,10 @@ export class AgentWorkflow {
     const agent = this.instance(id);
     const children = this.state.agents.filter(child => child.parentId === id && (child.result || child.status === "skipped")).reverse();
     const page = children.slice(offset, offset + limit);
-    return { instanceId: id, parentId: agent.parentId, objective: agent.assignment,
+    const reply = this.state.reply?.agentId === id ? this.state.reply.message : undefined;
+    return { instanceId: id, parentId: id === this.rootId ? null : agent.parentId, objective: reply ?? agent.assignment,
       status: agent.result?.status ?? "active", originalRequest: this.state.objective,
-      completionDestination: agent.parentId ? "parent" : "user", childResults: page.map(child => this.childResult(child.id)),
+      completionDestination: id === this.rootId ? "user" : "parent", childResults: page.map(child => this.childResult(child.id)),
       totalChildResults: children.length, nextChildOffset: offset + page.length < children.length ? offset + page.length : null };
   }
 
@@ -571,7 +607,7 @@ export class AgentWorkflow {
     // @relation(RF-SW-FLOOR-015, scope=line, role=Implementation)
     if (agent.sessionId !== sessionId) throw new Error("Agent session not authorized");
     const definition = this.configuration.agents.find(definition => definition.id === agent.agent)!;
-    const key = `${sessionId}:${callId}`;
+    const key = this.receiptKey(sessionId, callId);
     const argsHash = createHash("sha256").update(JSON.stringify(args)).digest("hex");
     const previous = this.state.receipts[key];
     if (previous) {
@@ -641,7 +677,7 @@ export class AgentWorkflow {
       const report = requireText(args.report, Number.MAX_SAFE_INTEGER);
       this.state.pending[id] = { kind: "finish", status, report, callId };
       // @relation(RF-SW-FLOOR-018, scope=range_end)
-      result = { saved: true, instanceId: id, status, report, completionDestination: agent.parentId ? "parent" : "user" };
+      result = { saved: true, instanceId: id, status, report, completionDestination: id === this.rootId ? "user" : "parent" };
     } else throw new Error("Unknown workflow tool");
     // @relation(RF-SW-FLOOR-034, scope=range_start, role=Implementation)
     this.state.receipts[key] = { action: name, argsHash, result };

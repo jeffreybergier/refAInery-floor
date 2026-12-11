@@ -72,6 +72,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
     }
     // @relation(RF-SW-FLOOR-183, scope=range_end)
     const workflow = flow = new AgentWorkflow(db, request, config, cwd, options.checkpoint);
+    const rootId = workflow.rootId;
     // @relation(RF-SW-FLOOR-041, scope=line, role=Implementation)
     const host = new HostAdapter(options.pi, workflow, cwd, options.execution, options.models, options.checkBudget);
     const branches = new Map<string, AbortController>();
@@ -89,8 +90,8 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
     controller.signal.throwIfAborted();
     // Reserve a recovered running root's place before launching the rest of
     // the queue, but only after checking its saved grace deadline.
-    if (workflow.instance("agent-001").status !== "waiting" && !workflow.state.pending["agent-001"] &&
-        !workflow.instance("agent-001").waitingFor?.length) {
+    if (workflow.instance(rootId).status !== "waiting" && !workflow.state.pending[rootId] &&
+        !workflow.instance(rootId).waitingFor?.length) {
       await options.execution.initialSlot.acquire(controller.signal);
     }
     const runBranch = async (id: string): Promise<void> => {
@@ -104,6 +105,8 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
         const definition = config.agents.find(agent => agent.id === instance.agent)!;
         if (["completed", "skipped", "interrupted"].includes(instance.status)) return;
         if (!definition) throw new Error("Missing saved agent definition");
+        const reply = id === rootId ? workflow.state.reply : undefined;
+        const sendReply = !instance.inferenceStarted ? reply : undefined;
         let resumeFile: string | undefined;
         let children = instance.status === "waiting" ? instance.waitingFor! : [];
         const verifySession = async () => {
@@ -112,7 +115,11 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
           if (pending?.kind === "assign" && !instance.handoff) throw new Error("Unverified Pi handoff");
           const persisted = await readPersistedTurn(instance.sessionFile, instance.sessionId, cwd, true,
             instance.handoff, { v: 1, sessionId: instance.sessionId, runId: workflow.state.runId,
-              requestId: request.id, agentId: id }, pending?.kind === "finish", instance.delivering);
+              requestId: request.id, agentId: id }, pending?.kind === "finish", instance.delivering,
+              reply && instance.inferenceStarted ? reply.operationId : undefined);
+          if (reply && instance.inferenceStarted && !persisted.replyRecorded) {
+            throw new Error('Could not verify the managed reply; it will not be replayed.');
+          }
           options.checkBudget?.();
           branchSignal.throwIfAborted();
           resumeFile = instance.sessionFile;
@@ -129,7 +136,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
             }
           } catch (error) {
             // Pi lazily creates its file. A worker that never started inference can be recreated.
-            if ((error as NodeJS.ErrnoException).code !== "ENOENT" || instance.inferenceStarted || pending) throw error;
+            if (reply || (error as NodeJS.ErrnoException).code !== "ENOENT" || instance.inferenceStarted || pending) throw error;
           }
         }
         // @relation(RF-SW-FLOOR-013, scope=range_start, role=Implementation)
@@ -170,7 +177,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
         // @relation(RF-SW-FLOOR-189, scope=range_end)
         // @relation(RF-SW-FLOOR-013, scope=range_start, role=Implementation)
         const openConversation = async () => {
-          if (id === "agent-001") await options.execution.initialSlot.acquire(branchSignal);
+          if (id === rootId) await options.execution.initialSlot.acquire(branchSignal);
           const worker = await host.create(definition, `${id}-001`, {
             instanceId: id, lifecycle: definition.prompts, resumeFile,
             action: (sessionId, callId, name, args) => workflow.action(id, sessionId, callId, name, args),
@@ -187,7 +194,8 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
         // Abort a retired branch whether it's holding a provider seat or still queued.
         branch.signal.addEventListener("abort", () => { void conversation?.abort().catch(() => {}); }, { once: true });
         let delivery: (() => Promise<void>) | undefined;
-        let prompt: LifecycleInput = resumeFile ? { event: "restart", message: { tools: [],
+        let prompt: LifecycleInput = sendReply ? { event: 'reply', replyOperationId: sendReply.operationId,
+          message: { text: sendReply.message, tools: [] } } : resumeFile ? { event: "restart", message: { tools: [],
           text: `FLOOR restarted. Continue the current assignment from the saved conversation. ${restartAdvice}` } }
           : { event: "firstPrompt", message: { text: instance.assignment, tools: [] } };
         if (children.length || instance.waitingFor?.length) {
@@ -203,7 +211,12 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
               if (workflow.state.budget?.expiredAt !== undefined) throw new Error("Goal time bound expired during Pi abort recovery");
             }
             if (delivery) await delivery();
-            else await (conversation ?? await openConversation()).prompt(prompt, config.runtime.promptTimeoutMs);
+            else await (conversation ?? await openConversation()).prompt(() => {
+              // Mark intent before handing the text to Pi. If a crash leaves no
+              // verified reply in the transcript, fail closed rather than resend.
+              if (prompt.event === 'reply') workflow.recordInference(id);
+              return prompt;
+            }, config.runtime.promptTimeoutMs);
             messages = conversation!.settlementMessages;
           } catch (error) {
             options.checkBudget?.();
@@ -215,7 +228,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
             // Stop the old writer before verifying its history. The dispatcher
             // still owns the root slot, so only release its seat for a replacement.
             if (conversation) {
-              await conversation.close(id === "agent-001");
+              await conversation.close(id === rootId);
               conversations.delete(conversation);
               conversation = undefined;
             }
@@ -242,7 +255,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
       } catch (error) {
         const settled = workflow.instance(id);
         if (["skipped", "interrupted"].includes(settled.status) || settled.result?.status === "timed_out") return;
-        if (settled.parentId && !branchSignal.aborted && !workflow.requiresRecovery && workflow.state.status === "running") {
+        if (id !== rootId && settled.parentId && !branchSignal.aborted && !workflow.requiresRecovery && workflow.state.status === "running") {
           workflow.failBranch(id);
           abortRetired();
           return;
@@ -258,7 +271,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
         }
       }
     };
-    try { await runBranch("agent-001"); }
+    try { await runBranch(rootId); }
     finally { await Promise.allSettled(tasks.values()); }
   // @relation(RF-SW-FLOOR-037, scope=range_start, role=Implementation)
   } catch (error) {

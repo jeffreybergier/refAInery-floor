@@ -546,6 +546,97 @@ function toolNames(call) { return call.body.tools.map(tool => tool.function.name
 test('web follow-up resumes one ordinary Pi transcript and guards concurrent sends', { timeout: 30_000 }, t => followupScenario(t, false));
 test('NOC follow-up resumes the same transcript through headless FLOOR', { skip: nocSkip, timeout: 30_000 }, t => followupScenario(t, true));
 
+// @relation(RF-SWT-FLOOR-181, scope=line, role=Test)
+test('NOC replies in place through a managed worker', { skip: nocSkip, timeout: 30_000 }, async t => {
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  t.after(release);
+  const message = '@literal managed reply\nSecond line.';
+  const f = await fixture(t, async (call, n) => {
+    if (n === 1) return complete('previous managed result');
+    assert.deepEqual(toolNames(call), toolNames(f.calls[0]));
+    assert.match(contextText(call), /previous managed result/);
+    assert.equal(call.body.messages.filter(m => m.role === 'user' && JSON.stringify(m.content).includes(JSON.stringify(message).slice(1, -1))).length, 1);
+    if (n === 2) await hold;
+    else assert.match(contextText(call), /FLOOR restarted/);
+    return complete('managed reply result');
+  });
+  const { listenForFloor } = await import(nocHubPath);
+  const key = 'a'.repeat(64), keyFile = join(f.root, 'module.key');
+  await writeFile(keyFile, `${key}\n`, { mode: 0o600 });
+  const hub = await listenForFloor({ port: 0, key });
+  t.after(() => hub.close());
+  const web = await nocWeb(t, hub);
+  const moduleEnv = { REFAINERY_NOC_MODULE_PORT: String(hub.port), REFAINERY_FLOOR_MODULE_KEY_FILE: keyFile };
+  await f.start(moduleEnv, hub);
+  const { requestId } = await (await web.post('/api/requests', { goal: 'Original managed goal', operationId: 'original' })).json();
+  const state = () => web.get(`/api/request-state/${requestId}`).then(r => r.json());
+  const original = await until(async () => { const row = await state(); return row.status === 'completed' && row; });
+  const list = async () => (await web.get('/api/pi-sessions').then(r => r.json())).sessions;
+  const [session] = await list();
+  const path = `/api/pi-sessions/${session.key}`;
+  const detail = () => web.get(path).then(r => r.json());
+  const send = (operationId, text = message) => web.post(path + '/reply', { operationId, message: text }, web.url, 'reply');
+  const saved = await detail();
+  assert.equal(saved.canReply, true);
+  assert.equal((await web.get(`${path}?tip=${saved.latest}`).then(r => r.json())).canReply, false);
+  assert.equal((await web.post(path + '/prompt', { prompt: message })).status, 409);
+  const response = await send('reply-1');
+  assert.equal(response.status, 202);
+  assert.deepEqual(await response.json(), { requestId, runId: original.runId, replyAccepted: true });
+  await until(() => f.calls.length === 2);
+  assert.equal((await send('reply-2')).status, 409);
+  assert.equal((await send('reply-1', 'different')).status, 409);
+  assert.equal((await send('reply-1')).status, 202);
+  await f.stop();
+  release();
+  await f.start(moduleEnv, hub);
+  await until(async () => (await state()).status === 'completed');
+  assert.equal((await state()).runId, original.runId);
+  assert.deepEqual((await list()).map(row => row.key), [session.key]);
+  assert.match(JSON.stringify((await detail()).entries), /managed reply result/);
+  assert.equal((await send('reply-1')).status, 202);
+  assert.equal(f.calls.length, 3);
+  assert.deepEqual(f.fixtureErrors, []);
+});
+
+// @relation(RF-SWT-FLOOR-181, scope=line, role=Test)
+test('a managed reply to a child uses its own transcript and tool grant without waking the old parent', { timeout: 30_000 }, async t => {
+  const f = await fixture(t, (call, n) => {
+    if (n === 1) return delegate('First child');
+    if (n === 2) return complete('saved child result');
+    if (n === 3) return complete('saved parent result');
+    assert.equal(n, 4);
+    assert.deepEqual(toolNames(call), toolNames(f.calls[1]));
+    assert.ok(!toolNames(call).includes('bash'));
+    assert.match(contextText(call), /saved child result/);
+    assert.doesNotMatch(contextText(call), /saved parent result/);
+    assert.match(contextText(call), /Reply just to the child/);
+    return complete('new child result');
+  });
+  await f.start();
+  const { requestId } = await f.submit('Run the parent and child');
+  const original = await f.settled(requestId);
+  const list = async () => (await fetch(f.url + '/api/pi-sessions').then(r => r.json())).sessions;
+  const originalKeys = (await list()).map(row => row.key).sort();
+  const child = (await list()).find(row => row.managed?.agentId === 'agent-002');
+  assert.ok(child);
+  const post = (path, body, action) => fetch(f.url + path, { method: 'POST', headers: {
+    origin: f.url, 'Content-Type': 'application/json', 'X-Refainery-Request': action }, body: JSON.stringify(body) });
+  assert.equal((await post(`/api/requests/${requestId}/resume`, { operationId: 'retired' }, 'submit')).status, 405);
+  const path = `/api/pi-sessions/${child.key}`;
+  const response = await post(path + '/reply', { operationId: 'child-reply', message: 'Reply just to the child' }, 'reply');
+  assert.equal(response.status, 202);
+  const settled = await f.settled(requestId);
+  assert.equal(settled.status, 'completed');
+  assert.equal(settled.runId, original.runId);
+  assert.deepEqual((await list()).map(row => row.key).sort(), originalKeys);
+  const childDetail = await fetch(f.url + path).then(r => r.json());
+  assert.match(JSON.stringify(childDetail.entries), /new child result/);
+  assert.equal(f.calls.length, 4);
+  assert.deepEqual(f.fixtureErrors, []);
+});
+
 async function followupScenario(t, useNoc) {
   let release;
   const replying = new Promise(resolve => { release = resolve; });
@@ -592,6 +683,7 @@ async function followupScenario(t, useNoc) {
   const detail = () => web.get(path).then(r => r.json());
   const post = data => web.post(path + '/prompt', data);
   assert.equal((await detail()).followup, 'idle');
+  if (useNoc) assert.equal((await web.post(path + '/reply', { operationId: 'wrong-kind', message: prompt }, web.url, 'reply')).status, 409);
   assert.equal((await web.post(path + '/prompt', { prompt }, 'http://other.example')).status, 403);
   assert.equal((await post({ prompt: '  ' })).status, 400);
   assert.equal((await post({ prompt, cwd: '/tmp' })).status, 400);
@@ -1013,48 +1105,6 @@ test('resume refreshes the granted skills and instructions from the live agent c
   const declared = f.calls.slice(2).flatMap(call => (call.body.tools ?? []).map(tool => tool.function?.name ?? tool.name));
   assert.ok(declared.includes('bash'), `the saved tool grant must stay active: ${declared}`);
   assert.ok(!declared.includes('write'), `the saved tool grant must not gain the new tool: ${declared}`);
-  assert.deepEqual(f.fixtureErrors, []);
-});
-
-// @relation(RF-SWT-FLOOR-181, scope=line, role=Test)
-test('a cancelled job resumes end to end as a fresh run of the same goal', { timeout: 30_000 }, async t => {
-  let release;
-  const held = new Promise(resolve => { release = resolve; });
-  t.after(release);
-  const f = await fixture(t, async (call, n) => {
-    if (n === 1) await held; // The first job occupies the only provider seat.
-    return complete(`response ${n}`);
-  });
-  await f.start();
-  await f.submit('Hold the seat.');
-  await until(() => f.calls.length === 1);
-  const { requestId } = await f.submit('Cancel then resume me.', 'background');
-  assert.equal((await f.item(requestId)).status, 'queued');
-  assert.equal((await f.post(`/api/requests/${requestId}/cancel`, {})).status, 200);
-  await until(async () => (await f.item(requestId)).status === 'cancelled');
-
-  const resumed = await f.post(`/api/requests/${requestId}/resume`, { operationId: 'e2e-resume-1' });
-  assert.equal(resumed.status, 202);
-  const receipt = await resumed.json();
-  assert.match(receipt.requestId, /^request-/);
-  assert.notEqual(receipt.requestId, requestId);
-
-  // While the successor is still alive, another resume points at it instead
-  // of starting a second copy of the live job.
-  const again = await (await f.post(`/api/requests/${requestId}/resume`, { operationId: 'e2e-resume-2' })).json();
-  assert.equal(again.requestId, receipt.requestId);
-
-  release(); // Free the seat so the resumed job can run.
-  const result = await f.settled(receipt.requestId);
-  assert.equal(result.status, 'completed');
-  assert.equal((await f.item(requestId)).status, 'cancelled', 'the cancelled row stays cancelled');
-  const store = new DatabaseSync(f.database);
-  try {
-    const row = store.prepare('SELECT prompt, source_key, status FROM requests WHERE id = ?').get(receipt.requestId);
-    assert.equal(row.prompt, 'Cancel then resume me.', 'the resumed run carries the saved goal unchanged');
-    assert.equal(row.source_key, `${requestId}:e2e-resume-1`, 'the new row carries the resume provenance');
-    assert.equal(row.status, 'completed');
-  } finally { store.close(); }
   assert.deepEqual(f.fixtureErrors, []);
 });
 

@@ -11,6 +11,7 @@ import { SessionFollowups } from './session-followup.ts';
 import type { SessionRead } from './session-read-state.ts';
 import type { terminalResponseStop } from './session-transcript.ts';
 import { requireText } from './storage.ts';
+import { acceptManagedReply } from './managed-reply.ts';
 import type { RequestDispatcher } from './web-dispatch.ts';
 import { managedRunViews, type ManagedRunView } from './session-rollup.ts';
 
@@ -184,6 +185,11 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
       return { marked: 1, readAt };
     }
     if (!key) throw invalid();
+    if (op === 'reply' && !p.size) {
+      const { operationId, message } = params as { operationId?: unknown; message?: unknown };
+      if (Object.keys(params as object).some(name => !['op', 'key', 'query', 'operationId', 'message'].includes(name))) throw invalid();
+      return acceptManagedReply(dispatch, index, key, { operationId, message });
+    }
     if (op === 'prompt' && !p.size) {
       const pi = dispatch.followupPi();
       if (!pi) throw unavailable();
@@ -218,7 +224,9 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     const outcome = currentBranch ? terminalOutcome(responseStop, status, reason, followup) : terminalOutcome(responseStop);
     return { ...detail, summary: view(detail.summary, await reads.get(key), runView, goalContext(item)),
       job: item ? { status: item.status, cancelRequested: item.cancelRequested } : null,
-      followup: tip === null ? followup : null, ...(outcome && { outcome }) };
+      followup: tip === null ? followup : null,
+      ...(detail.summary.managed && { canReply: tip === null && !!dispatch.canReply?.(detail.summary.managed) }),
+      ...(outcome && { outcome }) };
   }
     // @relation(RF-SW-FLOOR-106, scope=range_end)
   // @relation(RF-SW-FLOOR-107, scope=range_start, role=Implementation)

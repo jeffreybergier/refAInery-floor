@@ -31,6 +31,7 @@ export type CommandKey = { id: string; fingerprint: string };
 export type CommandReceipts = {
   submit: { requestId: string; runId: null; status: "queued"; timeBound: TimeBound };
   cancel: { requestId: string; cancellationAccepted: true };
+  reply: { requestId: string; runId: string; replyAccepted: true };
   // Per-agent steers (RF-SW-FLOOR-179) carry the addressed instance; Wrap up does not.
   steer: { requestId: string; steeringAccepted: true; operationId: string; kind: "steer" | "wrap-up";
     agentInstanceId?: string };
@@ -299,14 +300,6 @@ export class CoordinatorState {
 
   get(id: string) { return item(this.db.prepare("SELECT * FROM requests WHERE id = ?").get(id) as unknown as RequestRow | undefined); }
 
-  // @relation(RF-SW-FLOOR-197, scope=range_start, role=Implementation)
-  /** Resume successors of a request, oldest first. Request ids contain only
-   * [A-Za-z0-9-], so the source-key prefix is LIKE-safe. */
-  successors(id: string): QueueItem[] {
-    return (this.db.prepare("SELECT * FROM requests WHERE source_key LIKE ? ORDER BY received_at, rowid")
-      .all(`${id}:%`) as unknown as RequestRow[]).map(row => item(row)!);
-  }
-  // @relation(RF-SW-FLOOR-197, scope=range_end)
   active(): QueueItem[] {
     // @relation(RF-SW-FLOOR-007, scope=line, role=Implementation)
     return (this.db.prepare("SELECT * FROM requests WHERE status IN ('queued', 'starting', 'running') ORDER BY received_at, rowid").all() as unknown as RequestRow[])
@@ -401,6 +394,22 @@ export class CoordinatorState {
     // @relation(RF-SW-FLOOR-030, scope=line, role=Implementation)
     return this.get(id)!;
   }
+
+  // @relation(RF-SW-FLOOR-197, scope=range_start, role=Implementation)
+  reopenForReply(run: WorkflowCheckpoint, key: CommandKey): CommandReceipts['reply'] {
+    const receipt = { requestId: run.requestId, runId: run.runId, replyAccepted: true as const };
+    return this.transaction(() => {
+      if (this.db.prepare(`UPDATE requests SET status = 'running', cancel_requested = 0, error = NULL, updated_at = ?
+        WHERE id = ? AND run_id = ? AND status NOT IN ('queued', 'starting', 'running')`)
+        .run(now(), run.requestId, run.runId).changes !== 1 || this.db.prepare(`UPDATE runs
+        SET status = 'running', checkpoint = ? WHERE id = ? AND request_id = ? AND status != 'running'`)
+        .run(JSON.stringify(run), run.runId, run.requestId).changes !== 1) throw new Error('Cannot reopen an active workflow');
+      this.saveCommand('reply', key, receipt);
+      return receipt;
+    });
+  }
+
+  // @relation(RF-SW-FLOOR-197, scope=range_end)
 
   claim(id: string) {
     return this.transaction(() => this.db.prepare("UPDATE requests SET status = 'starting', updated_at = ? WHERE id = ? AND status = 'queued'")

@@ -86,16 +86,6 @@ async function main() {
         if (!requestId(p?.requestId) || !operationId(p?.operationId)) throw new SubmissionError(400, 'Invalid cancellation.');
         return dispatcher.cancelCommand(p.requestId, p.operationId);
       },
-      // @relation(RF-SW-FLOOR-197, scope=range_start, role=Implementation)
-      'floor.resume': params => {
-        const p = params as { requestId?: string; operationId?: string; source?: string } | null;
-        if (!requestId(p?.requestId) || !operationId(p?.operationId) ||
-            (p.source !== undefined && p.source !== 'web' && p.source !== 'cli')) {
-          throw new SubmissionError(400, 'Invalid resume.');
-        }
-        return dispatcher.resumeCommand(p.requestId, p.operationId, p.source ?? 'web');
-      },
-      // @relation(RF-SW-FLOOR-197, scope=range_end)
       // @relation(RF-SW-FLOOR-179, scope=range_start, role=Implementation)
       // Kind "steer" is addressed to exactly one agent instance of the request;
       // kind "wrap-up" keeps its whole-tree shape and rejects agent addressing.

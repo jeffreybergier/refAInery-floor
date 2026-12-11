@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { isIPv4 } from "node:net";
 import { hostname } from "node:os";
 import { requireText } from "./backend/storage.ts";
+import { acceptManagedReply } from './backend/managed-reply.ts';
 import { SubmissionError, type WebDispatch } from "./backend/web-dispatch.ts";
 import type { QueueItem } from "./backend/coordinator-state.ts";
 import { loadAgentConfiguration, selectableRootCatalog } from "./backend/agent-config.ts";
@@ -185,15 +186,15 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
     // @relation(RF-SW-FLOOR-039, RF-SW-FLOOR-029, RF-SW-FLOOR-079, scope=line, role=Implementation)
     const cancellation = /^\/api\/requests\/(request-[A-Za-z0-9-]+)\/cancel$/.exec(pathname);
     // @relation(RF-SW-FLOOR-197, scope=line, role=Implementation)
-    const resume = /^\/api\/requests\/(request-[A-Za-z0-9-]+)\/resume$/.exec(pathname);
+    const reply = /^\/api\/pi-sessions\/([a-f0-9]{64})\/reply$/.exec(pathname);
     // @relation(RF-SW-FLOOR-079, scope=line, role=Implementation)
     const requestAPI = pathname === "/api/requests" || detail;
     // @relation(RF-SW-FLOOR-039, RF-SW-FLOOR-029, RF-SW-FLOOR-079, scope=line, role=Implementation)
     const promptRoute = /^\/api\/pi-sessions\/([a-f0-9]{64})\/prompt$/.exec(pathname);
     // @relation(RF-SW-FLOOR-079, scope=line, role=Implementation)
-    if ((pathname === "/api/requests" || cancellation || resume || promptRoute) && request.method === "POST") {
+    if ((pathname === "/api/requests" || cancellation || reply || promptRoute) && request.method === "POST") {
       // @relation(RF-SW-FLOOR-039, scope=range_start, role=Implementation)
-      if (!(network ? acceptedHost : name === "127.0.0.1" || name === "localhost") || origin !== `http://${host}` || request.headers["x-refainery-request"] !== "submit" ||
+      if (!(network ? acceptedHost : name === "127.0.0.1" || name === "localhost") || origin !== `http://${host}` || request.headers["x-refainery-request"] !== (reply ? 'reply' : 'submit') ||
           (fetchSite && fetchSite !== "same-origin")) {
         sendJSON(403, { error: "Same-origin submission required." }); return;
       }
@@ -211,30 +212,20 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           await dispatch.cancel(cancellation[1]); sendJSON(200, { cancelled: true }); return;
         // @relation(RF-SW-FLOOR-144, scope=range_start, role=Implementation)
         }
-        // @relation(RF-SW-FLOOR-197, scope=range_start, role=Implementation)
-        if (resume) {
-          if (!dispatch.resumeCommand) throw new SubmissionError(503, "Resume is unavailable.");
-          const chunks: Buffer[] = [];
-          for await (const chunk of request.iterator({ destroyOnReturn: false })) chunks.push(Buffer.from(chunk));
-          let operationId: string;
-          try {
-            const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-            if (!body || Object.keys(body).length !== 1 ||
-                typeof body.operationId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(body.operationId)) {
-              throw new Error("Invalid body");
-            }
-            operationId = body.operationId;
-          } catch { sendJSON(400, { error: "A resume requires an operation identifier." }); return; }
-          sendJSON(202, await dispatch.resumeCommand(resume[1], operationId));
-          return;
-        }
-        // @relation(RF-SW-FLOOR-197, scope=range_end)
         const chunks: Buffer[] = [];
         let size = 0;
         for await (const chunk of request.iterator({ destroyOnReturn: false })) {
           size += chunk.length;
           if (size > 512 * 1024) { request.resume(); sendJSON(413, { error: "Request is too large (maximum 65,536 characters)." }); return; }
           chunks.push(Buffer.from(chunk));
+        }
+        if (reply) {
+          if (!piSessions) throw new SubmissionError(503, 'Managed replies are unavailable.');
+          let body: unknown;
+          try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+          catch { throw new SubmissionError(400, 'Invalid managed reply.'); }
+          sendJSON(202, await acceptManagedReply(dispatch, piSessions, reply[1], body));
+          return;
         }
         if (promptRoute) {
           const pi = dispatch.followupPi?.();

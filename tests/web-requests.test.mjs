@@ -443,61 +443,6 @@ test('the real coordinator acknowledges queued intake, replays its retry key and
   await seat.close();
 });
 
-// @relation(RF-SWT-FLOOR-181, scope=line, role=Test)
-test('resume restarts a terminal job as a fresh intake linked to its source', async t => {
-  const { db, scheduler, dispatcher } = await liveCoordinator(t);
-  // Occupy the only seat so the resumed job stays durably queued.
-  const seat = scheduler.session({ requestId: 'request-holder', agentId: 'agent-001',
-    provider: 'acme', model: 'opus', priority: 'user-interactive' });
-  await seat.acquire();
-  const { origin, headers, post } = await setup(t, dispatcher);
-
-  const accepted = await (await post({ prompt: 'Resume me eventually.', priority: 'background', timeBound: '4h' })).json();
-  const { requestId } = accepted;
-  assert.equal(accepted.status, 'queued');
-  const cancelled = await fetch(`${origin}/api/requests/${requestId}/cancel`, { method: 'POST', headers });
-  assert.equal(cancelled.status, 200);
-  assert.equal(db.get(requestId).status, 'cancelled');
-
-  const resume = (id, operationId) => fetch(`${origin}/api/requests/${id}/resume`, {
-    method: 'POST', headers, body: JSON.stringify({ operationId }),
-  });
-  const resumed = await resume(requestId, 'resume-op-1');
-  assert.equal(resumed.status, 202);
-  const receipt = await resumed.json();
-  assert.match(receipt.requestId, /^request-[A-Za-z0-9-]+$/);
-  assert.notEqual(receipt.requestId, requestId);
-  assert.equal(receipt.status, 'queued');
-  const fresh = db.get(receipt.requestId);
-  assert.equal(fresh.request.prompt, 'Resume me eventually.');
-  assert.equal(fresh.request.rootAgent, 'orchestrator');
-  assert.equal(fresh.request.priority, 'background');
-  assert.equal(fresh.request.timeBound, '4h');
-  assert.equal(fresh.request.sourceRequestId, `${requestId}:resume-op-1`,
-    'the new request carries the resume provenance in its source key');
-  assert.equal(db.get(requestId).status, 'cancelled', 'the terminal row stays cancelled');
-
-  // A retry of the same operation identifier replays the same new request.
-  const retry = await (await resume(requestId, 'resume-op-1')).json();
-  assert.equal(retry.requestId, receipt.requestId);
-  assert.equal(db.active().length, 1, 'the retry inserts nothing beside the resumed request');
-
-  // While the successor has not settled, resume is idempotent: a fresh click
-  // under a new operation identifier points at the same successor instead of
-  // starting another copy of the live job.
-  const again = await (await resume(requestId, 'resume-op-4')).json();
-  assert.equal(again.requestId, receipt.requestId);
-  assert.equal(db.active().length, 1, 'a second resume click duplicates nothing beside the live successor');
-
-  // A job that is not terminal refuses the resume; an unknown one is 404.
-  const active = await (await post({ prompt: 'Still active.' })).json();
-  assert.equal((await resume(active.requestId, 'resume-op-2')).status, 409);
-  assert.equal((await resume('request-missing0000', 'resume-op-3')).status, 404);
-  // An unguarded POST never reaches the command.
-  assert.equal((await fetch(`${origin}/api/requests/${requestId}/resume`, { method: 'POST' })).status, 403);
-  await seat.close();
-});
-
 // @relation(RF-SWT-FLOOR-103, scope=line, role=Test)
 test('a degraded coordinator store rejects intake and cancellation instead of acknowledging them', async t => {
   const { db, dispatcher } = await liveCoordinator(t);

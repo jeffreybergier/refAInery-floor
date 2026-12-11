@@ -388,6 +388,15 @@ export class PiSessionIndex {
 // @relation(RF-SW-FLOOR-126, scope=range_end, role=Implementation)
 
   // @relation(RF-SW-FLOOR-019, scope=range_start, role=Implementation)
+  async managedReplyTarget(key: string) {
+    const { snapshot, file } = await this.loadTranscript(key);
+    const { managed, cwd } = snapshot.summary;
+    if (!managed || !managed.requestId || snapshot.unreadable || !isAbsolute(cwd) || cwd.includes('\0')) {
+      throw new PiSessionError(409, 'This session cannot take a managed reply.');
+    }
+    return { marker: managed, file, cwd };
+  }
+
   async followupTarget(key: string) {
     const { snapshot, file } = await this.loadTranscript(key);
     if (snapshot.summary.managed) {

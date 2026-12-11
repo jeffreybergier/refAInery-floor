@@ -14,7 +14,8 @@ import { configRoot, stateRoot, controlDirectory } from "../environment.ts";
 import { discoverHostPi, type HostPi } from "./host-models.ts";
 import { listProfileSkills, skillFlags } from "./pi-skills.ts";
 import { SessionReadState } from "./session-read-state.ts";
-import { coordinatorShutdown, steeringLimit, type SteeringKind, type WorkflowCheckpoint } from "./agent-workflow.ts";
+import { coordinatorShutdown, replyCheckpoint, steeringLimit, type SteeringKind, type WorkflowCheckpoint } from "./agent-workflow.ts";
+import type { ManagedSession } from '../pi-session-marker.ts';
 // @relation(RF-SW-FLOOR-177, RF-SW-FLOOR-178, scope=range_start, role=Implementation)
 import { budgetCheckIntervalMs, budgetElapsedMs, budgetWarningMs, defaultTimeBound, timeBounds, type TimeBound } from "./time-bound.ts";
 // @relation(RF-SW-FLOOR-177, RF-SW-FLOOR-178, scope=range_end)
@@ -37,8 +38,10 @@ export interface WebDispatch {
   workflow?(runId: string): WorkflowCheckpoint | undefined;
   halted?(): boolean;
   cancel?(requestId: string): Promise<void>;
-  /** Resume restarts a terminal job as fresh intake (RF-SW-FLOOR-197). */
-  resumeCommand?(requestId: string, operationId: string, source?: string): Promise<Acceptance>;
+  canReply?(marker: ManagedSession): boolean;
+  replayReply?(sessionKey: string, operationId: string, message: string): CommandReceipts['reply'] | undefined;
+  replyCommand?(sessionKey: string, operationId: string, message: string,
+    target: { marker: ManagedSession; file: string; cwd: string }): Promise<CommandReceipts['reply']>;
   catalog?(): ReturnType<typeof selectableRootCatalog> | undefined;
   /** Active resolved agent configuration for the settings view. */
   agents?(): AgentConfiguration | undefined;
@@ -310,10 +313,12 @@ export class RequestDispatcher implements WebDispatch {
       }
       // @relation(RF-SW-FLOOR-182, scope=line, role=Implementation)
       const runModels = checkpoint?.recovery ? pi.resolve(checkpoint.recovery.configuration.agents).models : models;
-      const definition = (checkpoint?.recovery?.configuration ?? agents).agents.find(a => a.id === request.rootAgent);
+      const rootId = checkpoint?.reply?.agentId ?? 'agent-001';
+      const rootKind = checkpoint?.reply ? checkpoint.agents.find(agent => agent.id === rootId)?.agent : request.rootAgent;
+      const definition = (checkpoint?.recovery?.configuration ?? agents).agents.find(a => a.id === rootKind);
       if (!definition) throw new Error("Root agent does not exist");
       const binding = modelBinding(definition.model, pi.defaultModel);
-      slot = scheduler.session({ requestId: request.id, agentId: "agent-001", provider: binding.provider,
+      slot = scheduler.session({ requestId: request.id, agentId: rootId, provider: binding.provider,
         model: binding.model, priority: request.priority! });
       // Recovered work must reconcile its saved budget before waiting for a
       // seat: the grace deadline may already have passed during downtime.
@@ -352,31 +357,52 @@ export class RequestDispatcher implements WebDispatch {
   async cancel(requestId: string) { this.recordCancellation(requestId); }
 
   // @relation(RF-SW-FLOOR-197, scope=range_start, role=Implementation)
-  /** Resume restarts a terminal job as fresh intake: the saved goal, root, priority,
-   * bound and overrides are re-accepted under a new request identity while the
-   * terminal row stays untouched. The operation id joins the source key, so a retry
-   * of the same operation replays the same new request and a second resume of the
-   * same job is separate work. */
-  async resumeCommand(requestId: string, operationId: string, source = "web"): Promise<Acceptance> {
-    if (!this.enabled()) throw new SubmissionError(503, "The coordinator is not ready to accept submissions.");
-    const row = this.runtime!.db.get(requestId);
-    if (!row) throw new SubmissionError(404, "Unknown request.");
-    if (!["interrupted", "cancelled"].includes(row.status)) {
-      throw new SubmissionError(409, "Only interrupted or cancelled jobs can be resumed.");
-    }
-    // A resume is idempotent while it is alive: if this job already has a
-    // successor that has not settled, the button points at that successor
-    // instead of starting another copy of the same goal.
-    const active = this.runtime!.db.successors(requestId)
-      .find(candidate => ["queued", "starting", "running"].includes(candidate.status));
-    if (active) return { requestId: active.request.id, runId: active.runId, status: active.status, timeBound: active.request.timeBound };
-    return this.submit(row.request.prompt, row.request.rootAgent, {
-      priority: row.request.priority, timeBound: row.request.timeBound,
-      ...(row.request.thinkingLevels === undefined ? {} : { thinkingLevels: row.request.thinkingLevels }),
-      // The source key carries the resume provenance: <request>:<operation>.
-      source, sourceRequestId: `${requestId}:${operationId}`,
-    });
+  private replyContext(marker: ManagedSession) {
+    if (!this.enabled() || !marker.requestId) return;
+    const { db, agents } = this.runtime!;
+    const row = db.get(marker.requestId);
+    if (!row || activeStatus(row.status) || row.runId !== marker.runId) return;
+    const previous = db.workflow(marker.runId);
+    const target = previous?.agents.find(agent => agent.id === marker.agentId && agent.sessionId === marker.sessionId);
+    if (!previous?.recovery || previous.status === 'running' || previous.requestId !== row.request.id ||
+        !target?.sessionFile || !agents.agents.some(agent => agent.id === target.agent)) return;
+    return { row, previous, target };
   }
+
+  canReply(marker: ManagedSession) { return !!this.replyContext(marker); }
+
+  replayReply(sessionKey: string, operationId: string, message: string) {
+    return this.replay('reply', this.commandKey(operationId, [sessionKey, message]));
+  }
+
+  async replyCommand(sessionKey: string, operationId: string, message: string,
+    target: { marker: ManagedSession; file: string; cwd: string }) {
+    const key = this.commandKey(operationId, [sessionKey, message]);
+    const original = this.replay('reply', key);
+    if (original) return original;
+    if (!this.enabled()) throw new SubmissionError(503, 'FLOOR is not ready to accept replies.');
+    const { marker, file, cwd } = target;
+    const context = this.replyContext(marker);
+    if (!context || context.target.sessionFile !== file || context.previous.recovery!.cwd !== cwd) {
+      throw new SubmissionError(409, 'This managed session is not available for a reply.');
+    }
+    // The terminal checkpoint can land just before the old Pi writer closes.
+    await this.active.get(context.row.request.id)?.done;
+    const duplicate = this.replay('reply', key);
+    if (duplicate) return duplicate;
+    const current = this.replyContext(marker);
+    if (!current || current.previous.reply?.operationId !== context.previous.reply?.operationId ||
+        current.target.sessionFile !== file || current.previous.recovery!.cwd !== cwd) {
+      throw new SubmissionError(409, 'This managed session is no longer available for a reply.');
+    }
+    const { db, agents } = this.runtime!;
+    const { row, previous } = current;
+    const checkpoint = replyCheckpoint(previous, row.request, agents, marker.agentId, operationId, message, row.status);
+    const receipt = db.reopenForReply(checkpoint, key);
+    this.launch(db.get(row.request.id)!);
+    return receipt;
+  }
+
   // @relation(RF-SW-FLOOR-197, scope=range_end)
 
   // @relation(RF-SW-FLOOR-179, RF-SW-FLOOR-180, scope=range_start, role=Implementation)

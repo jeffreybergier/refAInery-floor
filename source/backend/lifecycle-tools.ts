@@ -10,7 +10,7 @@ export type LifecyclePrompts = Record<typeof lifecycleNames[number], LifecycleMe
  * from the configured `spawnFinished` slot, which stays the accepted name in
  * agent YAML so existing configurations and checkpoints keep loading. */
 export const childReturnedEvent = "agent_returned";
-export interface LifecycleInput { event: "firstPrompt" | "restart" | "continue" | "agent_returned" | keyof LifecyclePrompts; message: LifecycleMessage; data?: unknown }
+export interface LifecycleInput { event: "firstPrompt" | "restart" | "continue" | "agent_returned" | "reply" | keyof LifecyclePrompts; message: LifecycleMessage; data?: unknown; replyOperationId?: string }
 export const emptyPrompts = (): LifecyclePrompts => ({
   firstReply: { text: "", tools: [] }, finalAnswer: { text: "", tools: [] }, spawnFinished: { text: "", tools: [] },
 });
