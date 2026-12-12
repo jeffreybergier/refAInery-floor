@@ -1408,6 +1408,24 @@ test('shared intake scopes retry keys and sends HTTP 409 for changed payloads', 
   assert.deepEqual(f.fixtureErrors, []);
 });
 
+test('a managed agent granted ls can list its workspace without bash', { timeout: 30_000 }, async t => {
+  const f = await fixture(t, async (call, turn) => {
+    assert.deepEqual(toolNames(call), ['get_goal', 'ls', 'update_goal']);
+    if (turn === 1) return { name: 'ls', args: { path: '.' } };
+    assert.ok(call.body.messages.some(message => message.role === 'tool' &&
+      JSON.stringify(message.content).includes('.ls-fixture')), 'Pi returns the listing to the agent');
+    return complete('Listed the workspace.');
+  });
+  await writeFile(join(f.workspace, '.ls-fixture'), 'fixture');
+  await writeFile(join(f.config, 'agents', 'parent.yaml'), stringify({ schemaVersion: 3, id: 'parent',
+    name: 'parent', extends: 'builtin:agent', availableTools: ['get_goal', 'update_goal', 'ls'] }));
+  await f.start();
+  const { requestId } = await f.submit('List the workspace.');
+  assert.equal((await f.settled(requestId)).status, 'completed');
+  assert.equal(f.calls.length, 2);
+  assert.deepEqual(f.fixtureErrors, []);
+});
+
 // The settings view asks the installed Pi which tools and skills it loads; that must cost no inference.
 test('the catalog probe reads host Pi tools, schemas and profile skills without a model call',
   { timeout: 60_000 }, async t => {
