@@ -53,7 +53,7 @@ async function fixture(t, respond, { direct = false, capacity = 1, recordPid = f
         index, id: `tool-${id}-${index}`, type: 'function', function: { name: tool.name, arguments: JSON.stringify(tool.args) },
       })) } : { role: 'assistant', content: reply.text };
       frame({ choices: [{ index: 0, delta, finish_reason: null }] });
-      frame({ choices: [{ index: 0, delta: {}, finish_reason: tools ? 'tool_calls' : 'stop' }],
+      frame({ choices: [{ index: 0, delta: {}, finish_reason: reply?.finishReason ?? (tools ? 'tool_calls' : 'stop') }],
         usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } });
       res.end('data: [DONE]\n\n');
     } catch (err) { fixtureErrors.push(err); res.writeHead(500); res.end(); }
@@ -1023,6 +1023,45 @@ test('a second unexpected abort interrupts the root rather than retrying forever
   assert.equal(JSON.stringify(entries).split('Please continue').length - 1, 1);
   assert.equal(await readFile(join(f.workspace, 'recovery-side-effects'), 'utf8'), 'once\n');
   assert.equal(f.calls.length, 1);
+});
+
+const responseLimitPrompt = 'Response limit reached. Please break up your tool calls, replies, and other responses into smaller chunks.';
+const limitedReply = { text: 'Unfinished response', finishReason: 'length' };
+
+test('a child recovers from a response limit in the same session without replaying tools', { timeout: 30_000 }, async t => {
+  const f = await fixture(t, (call, n) => {
+    if (n === 1) return delegate('Response limit fixture');
+    if (n === 2) return saveTool;
+    if (n === 3) return limitedReply;
+    if (n === 4) {
+      assert.equal(contextText(call).split(responseLimitPrompt).length - 1, 1);
+      assert.equal(call.body.messages.filter(m => m.role === 'tool' && JSON.stringify(m.content).includes('saved-tool-output')).length, 1);
+      return complete('Recovered from the response limit');
+    }
+    assert.equal(n, 5);
+    assert.equal(contextText(call).split('Recovered from the response limit').length - 1, 1);
+    return complete('Parent received the report');
+  });
+  await writeFile(join(f.config, 'agents', 'child.yaml'), stringify({ schemaVersion: 3, id: 'child', name: 'child',
+    extends: 'builtin:agent', availableTools: ['update_goal', 'bash'], allowedAgents: [] }));
+  await f.start();
+  const { requestId } = await f.submit('Complete with a child that hits the response limit.');
+  assert.equal((await f.settled(requestId)).status, 'completed');
+  assert.deepEqual(f.fixtureErrors, []);
+  assert.equal(f.calls.length, 5);
+  assert.equal(await readFile(join(f.workspace, 'recovery-side-effects'), 'utf8'), 'once\n');
+  const { sessions } = await fetch(`${f.url}/api/pi-sessions`).then(r => r.json());
+  assert.equal(sessions.filter(s => s.managed?.requestId === requestId).length, 2);
+});
+
+test('a second response limit interrupts the root rather than retrying forever', { timeout: 30_000 }, async t => {
+  const f = await fixture(t, () => limitedReply);
+  await f.start();
+  const { requestId } = await f.submit('Hit the response limit twice.');
+  assert.equal((await f.settled(requestId)).status, 'interrupted');
+  assert.deepEqual(f.fixtureErrors, []);
+  assert.equal(f.calls.length, 2);
+  assert.equal(contextText(f.calls[1]).split(responseLimitPrompt).length - 1, 1);
 });
 
 test('a configured prompt timeout does not trigger Pi abort recovery', { timeout: 30_000 }, async t => {

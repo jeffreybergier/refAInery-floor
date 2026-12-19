@@ -278,7 +278,7 @@ export class HostConversation {
         timedOut = true;
         void this.abort().catch(() => {});
       }, timeout);
-      const send = async (phase: LifecycleInput) => {
+      const sendOnce = async (phase: LifecycleInput) => {
         this.assertActive();
         this.phase = phase;
         this.handoff = undefined;
@@ -295,7 +295,25 @@ export class HostConversation {
         this.assertActive();
         if (!this.isControlledYield() && this.last?.role === "assistant") {
           if (this.last.stopReason === "aborted") throw new UnexpectedPiAbort();
-          if (["error", "length"].includes(this.last.stopReason ?? "")) throw new Error("Host Pi did not settle successfully");
+          if (this.last.stopReason === "error") throw new Error("Host Pi did not settle successfully");
+          return this.last.stopReason === "length";
+        }
+        return false;
+      };
+      let recoveredLength = false;
+      const send = async (phase: LifecycleInput) => {
+        if (!await sendOnce(phase)) return;
+        // Retry in place under the original seat and timeout, without replaying
+        // the original input, child delivery, or any completed tool calls.
+        this.checkBudget();
+        this.assertActive();
+        if (recoveredLength || this.binding.yielded() || this.flow.state.budget?.expiredAt !== undefined) {
+          throw new Error("Host Pi did not settle successfully: response limit reached");
+        }
+        recoveredLength = true;
+        if (await sendOnce({ event: "responseLimit", message: { tools: [],
+          text: "Response limit reached. Please break up your tool calls, replies, and other responses into smaller chunks." } })) {
+          throw new Error("Host Pi did not settle successfully: response limit reached after retry");
         }
       };
       await send(typeof input === "function" ? input() : input);
