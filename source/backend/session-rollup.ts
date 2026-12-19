@@ -149,7 +149,8 @@ export function managedRunViews(sessions: ManagedTranscript[], workflow?: Workfl
         const count = (outcome: string) => siblings.filter(candidate => candidate.result?.status === outcome).length;
         const done = count("complete"), failed = count("failed"), blocked = count("blocked");
         const skipped = siblings.filter(child => child.status === "skipped").length;
-        const interrupted = siblings.filter(child => !child.result && child.status !== "skipped" &&
+        const interrupted = count("interrupted") + count("timed_out") + siblings.filter(child =>
+          !child.result && child.status !== "skipped" &&
           (child.status === "interrupted" || run.status === "interrupted")).length;
         view.run = { objective: sessionExcerpt(run.objective, 240), agent: rootAgent?.agent ?? "",
           spawned: siblings.length, done, failed, blocked, interrupted, ...(skipped ? { skipped } : {}),

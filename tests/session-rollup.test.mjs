@@ -115,6 +115,21 @@ test('run views nest spawned sessions under the orchestrator and survive a missi
 });
 // @relation(RF-SWT-FLOOR-069, scope=range_end)
 
+// @relation(RF-SWT-FLOOR-069, scope=line, role=Test)
+test('run progress excludes interrupted and timed-out results from active work', () => {
+  const root = transcript('root', 'agent-001', 'root-s');
+  const run = checkpoint({ agents: [
+    agent('agent-001', 'root-s', null),
+    agent('agent-002', 'child-s', 'agent-001', { status: 'completed', result: { status: 'interrupted', report: 'Worker exited' } }),
+    agent('agent-003', 'late-s', 'agent-001', { status: 'completed', result: { status: 'timed_out', report: 'Budget expired' } }),
+    agent('agent-004', 'failed-s', 'agent-001', { status: 'completed', result: { status: 'failed', report: 'Could not finish' } }),
+    agent('agent-005', 'active-s', 'agent-001'),
+  ] });
+  assert.deepEqual(managedRunViews([root], () => run).get(root.key).run, {
+    objective: 'Investigate', agent: 'worker', spawned: 4, done: 0, failed: 1, blocked: 0, interrupted: 2, active: 1,
+  });
+});
+
 // @relation(RF-SWT-FLOOR-075, scope=range_start, role=Test)
 test('the delegation tree binds saved transcripts only when the native marker matches the checkpoint', () => {
   const rows = [transcript('key-root', 'agent-001', 'root-s'), transcript('key-child', 'agent-002', 'child-s'),

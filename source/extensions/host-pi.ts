@@ -135,8 +135,13 @@ export default async function hostPi(pi: PiExtension) {
           }
         }
       } catch { /* Visibility only: model delivery must never depend on the mirror. */ }
-      if (text.length) return { messages: [...event.messages,
+      // An empty RPC prompt is only the transport trigger for a harness turn.
+      // Keep the native custom message, but do not send an empty user message.
+      const messages = event.messages.filter(message => !(message.role === "user" && message.content.length === 1 &&
+        message.content[0]?.type === "text" && message.content[0].text === ""));
+      if (text.length) return { messages: [...messages,
         { role: "user", content: [{ type: "text", text: text.join("\n\n") }], timestamp: Date.now() }] };
+      if (messages.length !== event.messages.length) return { messages };
     } catch { failed = true; ctx.abort(); }
   });
   // @relation(RF-SW-FLOOR-017, scope=range_start, role=Implementation)

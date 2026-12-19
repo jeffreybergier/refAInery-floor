@@ -1062,6 +1062,10 @@ test('a second response limit interrupts the root rather than retrying forever',
   assert.deepEqual(f.fixtureErrors, []);
   assert.equal(f.calls.length, 2);
   assert.equal(contextText(f.calls[1]).split(responseLimitPrompt).length - 1, 1);
+  const { sessions } = await fetch(`${f.url}/api/pi-sessions`).then(r => r.json());
+  const { entries } = await fetch(`${f.url}/api/pi-sessions/${sessions[0].key}?tier=2`).then(r => r.json());
+  const retry = entries.filter(card => JSON.stringify(card.body).includes(responseLimitPrompt));
+  assert.deepEqual(retry.map(card => card.title), ['Harness message']);
 });
 
 test('a configured prompt timeout does not trigger Pi abort recovery', { timeout: 30_000 }, async t => {
@@ -1103,6 +1107,20 @@ test('native restart continues the same session without replaying a tool, and ad
   assert.equal((await f.settled(queued)).status, 'completed');
   const sessions = (await fetch(`${f.url}/api/pi-sessions`).then(r => r.json())).sessions;
   assert.deepEqual(sessions.filter(s => s.managed?.requestId === running).map(s => s.key), [before.key]);
+  const { entries } = await fetch(`${f.url}/api/pi-sessions/${before.key}?tier=2`).then(r => r.json());
+  const restartCards = entries.filter(card => JSON.stringify(card.body).includes('FLOOR restarted.'));
+  assert.deepEqual(restartCards.map(({ kind, title }) => ({ kind, title })), [{ kind: 'activity', title: 'Harness message' }]);
+  const native = join(f.profile, 'sessions');
+  const paths = (await readdir(native, { recursive: true })).filter(path => path.endsWith('.jsonl'));
+  const persisted = (await Promise.all(paths.map(path => readFile(join(native, path), 'utf8'))))
+    .flatMap(file => file.trimEnd().split('\n').map(line => JSON.parse(line)));
+  assert.ok(!persisted.some(entry => entry.message?.role === 'user' && JSON.stringify(entry.message).includes('FLOOR restarted.')));
+  assert.ok(persisted.some(entry => {
+    const custom = entry.type === 'custom_message' ? entry : entry.message?.role === 'custom' ? entry.message : null;
+    return custom?.details?.source === 'harness-event' && JSON.stringify(custom.content).includes('FLOOR restarted.');
+  }));
+  assert.ok(f.calls[2].body.messages.filter(m => m.role === 'user').every(m => typeof m.content === 'string'
+    ? m.content.trim() : m.content.some(part => part.type !== 'text' || part.text.trim())));
   assert.equal(await readFile(join(f.workspace, 'restarted.txt'), 'utf8'), '1\n');
   assert.equal(f.calls.length, 4);
   assert.deepEqual(f.fixtureErrors, []);
@@ -1202,6 +1220,11 @@ test('restart resumes a waiting parent and unfinished child without rerunning co
   assert.equal(result.runId, runId);
   const sessions = (await fetch(`${f.url}/api/pi-sessions`).then(r => r.json())).sessions;
   assert.equal(sessions.filter(s => s.managed?.requestId === requestId).length, 3);
+  const parent = sessions.find(session => session.managed?.requestId === requestId && session.managed?.isRoot);
+  const { entries } = await fetch(`${f.url}/api/pi-sessions/${parent.key}?tier=2`).then(r => r.json());
+  assert.ok(entries.some(card => card.kind === 'activity' && JSON.stringify(card.body).includes('FLOOR restarted.')));
+  assert.ok(!entries.some(card => card.kind === 'prompt' && JSON.stringify(card.body).includes('FLOOR restarted.')));
+  assert.equal(entries.filter(card => card.title === 'Agent returned').length, 2);
   assert.equal(f.calls.length, 6);
   assert.deepEqual(f.fixtureErrors, []);
 });

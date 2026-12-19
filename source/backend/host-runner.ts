@@ -213,7 +213,8 @@ export class HostConversation {
       this.assertActive();
       return this.binding.injectedAction(this.sessionId, id, name, args);
     });
-    const text: string[] = [];
+    const harnessPrompt = phase.harness ? phase.message.text : undefined;
+    const text: string[] = harnessPrompt === undefined ? [] : [harnessPrompt];
     if (phase.event === 'reply') text.push('The operator has sent a new message in this managed conversation. Address it as the current assignment.');
     if (phase.data !== undefined) text.push(scope.guidance.childResultPrefix + JSON.stringify(phase.data));
     const injected: { event: string; name: string; callId: string; result: unknown; isError: boolean;
@@ -249,6 +250,7 @@ export class HostConversation {
     return text.length ? { customType: phase.data !== undefined ? "refainery-child-result" : "refainery-lifecycle",
       content: text.join("\n\n"), display: true,
       details: { source: "harness-event", event: phase.event, caller: this.binding.instanceId,
+        ...(harnessPrompt === undefined ? {} : { harnessPrompt }),
         ...(phase.replyOperationId === undefined ? {} : { replyOperationId: phase.replyOperationId }),
         ...(phase.data === undefined ? {} : { result: phase.data }), injected } } : null;
   }
@@ -283,7 +285,9 @@ export class HostConversation {
         this.phase = phase;
         this.handoff = undefined;
         this.settled = [];
-        const message = phase.message.text.trim() ? phase.message.text
+        // Pi's RPC needs a prompt to start the turn. For harness phases the
+        // empty trigger carries no instructions; startPhase injects those as a custom message.
+        const message = phase.harness ? "" : phase.message.text.trim() ? phase.message.text
           : phase.event === childReturnedEvent ? "A delegated assignment returned. Continue the current goal."
             : "Continue the current goal using the configured lifecycle context.";
         // @relation(RF-SW-FLOOR-075, scope=range_start, role=Implementation)
@@ -311,7 +315,7 @@ export class HostConversation {
           throw new Error("Host Pi did not settle successfully: response limit reached");
         }
         recoveredLength = true;
-        if (await sendOnce({ event: "responseLimit", message: { tools: [],
+        if (await sendOnce({ event: "responseLimit", harness: true, message: { tools: [],
           text: "Response limit reached. Please break up your tool calls, replies, and other responses into smaller chunks." } })) {
           throw new Error("Host Pi did not settle successfully: response limit reached after retry");
         }

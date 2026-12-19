@@ -418,7 +418,10 @@ function* cards(record: SessionRecord, filters: TranscriptFilters, goal: number 
         if (card) yield card;
       }
     }
-    if (tier >= 3) yield { kind: "activity", title: "Harness message", context, body: visibleContent(custom.content, true) };
+    const lifecycle = object(details?.lifecycle) ?? details;
+    const harnessPrompt = managed && lifecycle?.source === "harness-event" ? string(lifecycle.harnessPrompt) : undefined;
+    if (tier >= 3 || (tier >= 2 && harnessPrompt)) yield { kind: "activity", title: "Harness message", context,
+      body: visibleContent(tier >= 3 ? custom.content : harnessPrompt, true) };
     if (tier >= 3 || errors) {
       const body = harnessErrors(details, !results.length);
       if (body.length) yield { kind: "error", title: "Harness failure", context, failed: true, body };

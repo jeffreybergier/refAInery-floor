@@ -145,7 +145,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
         // harness see. One wake-up carries every report that is ready at that
         // moment, in spawn order, so a batch never wakes the parent repeatedly.
         const childPrompt = (results: ChildReport[], restarting = false): LifecycleInput => ({
-          event: childReturnedEvent, message: restarting ? { ...definition.prompts.spawnFinished,
+          event: childReturnedEvent, harness: restarting, message: restarting ? { ...definition.prompts.spawnFinished,
             text: `FLOOR restarted. ${definition.prompts.spawnFinished.text || "Continue with the saved child reports."} ${restartAdvice}` }
             : definition.prompts.spawnFinished,
           data: { event: childReturnedEvent, ...(results.length === 1 ? results[0] : { children: results }) },
@@ -195,7 +195,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
         branch.signal.addEventListener("abort", () => { void conversation?.abort().catch(() => {}); }, { once: true });
         let delivery: (() => Promise<void>) | undefined;
         let prompt: LifecycleInput = sendReply ? { event: 'reply', replyOperationId: sendReply.operationId,
-          message: { text: sendReply.message, tools: [] } } : resumeFile ? { event: "restart", message: { tools: [],
+          message: { text: sendReply.message, tools: [] } } : resumeFile ? { event: "restart", harness: true, message: { tools: [],
           text: `FLOOR restarted. Continue the current assignment from the saved conversation. ${restartAdvice}` } }
           : { event: "firstPrompt", message: { text: instance.assignment, tools: [] } };
         if (children.length || instance.waitingFor?.length) {
