@@ -253,8 +253,15 @@ test('the headless entry point wires the coordinator to the NOC module channel',
   assert.deepEqual(snapshot.result.rows.map(row => row.session.sessionId).sort(), ['desktop', 'managed']);
   assert(snapshot.result.rows.every(row => row.session.unread));
   const managed = snapshot.result.rows.find(row => row.session.managed).session.key;
-  assert.match(JSON.stringify((await hub.call('floor.sessionOperation',
-    { op: 'detail', key: managed, query: 'tier=2' })).result.entries), /Latest reply/);
+  const html = (await hub.call('floor.sessionOperation', { op: 'detail', key: managed, query: 'tier=2' })).result;
+  assert.match(JSON.stringify(html.entries), /Latest reply/);
+  const text = (await hub.call('floor.sessionOperation',
+    { op: 'detail', key: managed, query: 'tier=2&format=text' })).result;
+  assert(text.entries.some(row => row.body.some(part => part.format === 'plain' && part.text.includes('Latest reply'))));
+  assert(!text.entries.some(row => row.body.some(part => 'html' in part)));
+  assert.notEqual(text.cursor, html.cursor);
+  assert.equal((await hub.call('floor.sessionOperation',
+    { op: 'detail', key: managed, query: 'format=unsafe' })).status, 400);
   assert.deepEqual(await hub.call('floor.sessionOperation', { op: 'detail', key: 'not-a-key' }),
     { status: 400, detail: 'Invalid session operation.' },
     'a malformed session selection is refused at the module boundary');

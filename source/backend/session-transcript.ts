@@ -9,6 +9,7 @@ export interface TranscriptFilters {
   order: "asc" | "desc";
   errors: boolean;
   usage: boolean;
+  plainText?: boolean;
 }
 
 const string = (value: unknown) => typeof value === "string" ? value : undefined;
@@ -477,9 +478,10 @@ function* cards(record: SessionRecord, filters: TranscriptFilters, goal: number 
 
 // @relation(RF-SW-FLOOR-023, scope=range_end)
 
-function cardBody(piece: Piece) {
-  if (piece.format === "markdown") return { format: "html" as const, html: renderSessionMarkdown(piece.text) };
+function cardBody(piece: Piece, plainText: boolean | undefined) {
   if (piece.format === "json") return { format: "plain" as const, text: JSON.stringify(piece.value, null, 2) };
+  if (plainText) return { format: "plain" as const, text: piece.format === "image" ? "[Image]" : piece.text };
+  if (piece.format === "markdown") return { format: "html" as const, html: renderSessionMarkdown(piece.text) };
   return piece;
 }
 
@@ -514,7 +516,7 @@ export function transcriptPage(branch: SessionRecord[], managed: ManagedSession 
     seen += scoped.length;
     // @relation(RF-SW-FLOOR-025, scope=range_end)
     // @relation(RF-SW-FLOOR-042, scope=line, role=Implementation)
-    for (const card of scoped) entries.push({ ...card, line: record.line, timestamp: string(record.entry.timestamp), body: card.body.map(cardBody) });
+    for (const card of scoped) entries.push({ ...card, line: record.line, timestamp: string(record.entry.timestamp), body: card.body.map(piece => cardBody(piece, filters.plainText)) });
   }
   if (live && filters.order === "desc") entries.sort((a, b) => b.line - a.line);
   return { entries, nextOffset };

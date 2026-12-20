@@ -202,14 +202,15 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     if (op === 'responses' && (!p.size || (p.size === 1 && /^\d{1,9}$/.test(p.get('offset') ?? '')))) {
       return index.responseUsage(key, Number(p.get('offset')));
     }
-    if (op !== 'detail' || [...p.keys()].some(name => !['offset', 'tip', 'tier', 'order', 'errors', 'usage', 'after'].includes(name))) throw invalid();
+    if (op !== 'detail' || [...p.keys()].some(name => !['offset', 'tip', 'tier', 'order', 'errors', 'usage', 'after', 'format'].includes(name))) throw invalid();
     const offset = p.get('offset') ?? '0', tip = p.get('tip'), tier = p.get('tier') ?? '2', order = p.get('order') ?? 'asc';
-    const errors = p.get('errors') ?? '1', usage = p.get('usage') ?? '0', after = p.get('after');
+    const errors = p.get('errors') ?? '1', usage = p.get('usage') ?? '0', after = p.get('after'), format = p.get('format');
     if (!/^\d{1,9}$/.test(offset) || (after !== null && (p.has('offset') || !cursorPattern.test(after))) ||
         (tip !== null && !/^[1-9]\d{0,8}$/.test(tip)) || !/^[1-4]$/.test(tier) ||
-        (order !== 'asc' && order !== 'desc') || !/^[01]$/.test(errors) || !/^[01]$/.test(usage)) throw invalid();
+        (order !== 'asc' && order !== 'desc') || !/^[01]$/.test(errors) || !/^[01]$/.test(usage) ||
+        (format !== null && format !== 'text')) throw invalid();
     const { responseStop, ...detail } = await index.detail(key, tip === null ? null : Number(tip), Number(offset), {
-      tier: Number(tier) as 1 | 2 | 3 | 4, order, errors: errors === '1', usage: usage === '1',
+      tier: Number(tier) as 1 | 2 | 3 | 4, order, errors: errors === '1', usage: usage === '1', plainText: format === 'text',
     }, after ?? undefined, { includeResponseStop: true });
     const id = detail.summary.managed?.requestId;
     const item = id ? dispatch.requestStatus(id) : undefined;
