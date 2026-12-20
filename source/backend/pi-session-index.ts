@@ -560,7 +560,8 @@ export class PiSessionIndex {
 // @relation(RF-SW-FLOOR-128, scope=range_end, role=Implementation)
     // @relation(RF-SW-FLOOR-029, scope=range_start, role=Implementation)
     const { complete, fingerprint } = snapshot;
-    const scope = cursorHash(JSON.stringify([key, tip, filters.tier, filters.order, filters.errors, filters.usage, goal]));
+    const scope = cursorHash(JSON.stringify([key, tip, filters.tier, filters.order, filters.errors, filters.usage, goal,
+      ...(filters.plainText ? ['text'] : [])]));
     let cursor = `${complete.length}.${selected?.line ?? 0}.${fingerprint}.${scope}`;
     let delta;
     let deltaMore = false;
