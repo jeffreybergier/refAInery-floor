@@ -160,6 +160,9 @@ test('intake thinking overrides are validated against the reachable tree and mod
   const dispatcher = new RequestDispatcher();
   const db = CoordinatorState.memory();
   const agents = await loadAgentConfiguration(config);
+  // The non-default root and its descendants appear after the default root.
+  agents.agents.find(agent => agent.id === 'alternate').allowedAgents = ['reader'];
+  agents.agents.find(agent => agent.id === 'reader').allowedAgents = ['finisher'];
   const scheduler = new ProviderScheduler({ fixture: 1 });
   dispatcher.runtime = {
     pi: {
@@ -192,15 +195,16 @@ test('intake thinking overrides are validated against the reachable tree and mod
   const blocker = scheduler.session({ requestId: 'blocker', agentId: 'agent-001',
     provider: 'fixture', priority: 'user-initiated', model: 'm' });
   await blocker.acquire();
-  const accepted = await dispatcher.submit('With overrides', 'orchestrator',
-    { sourceRequestId: 'overrides', thinkingLevels: { orchestrator: 'medium' } });
-  assert.deepEqual(db.get(accepted.requestId).request.thinkingLevels, { orchestrator: 'medium' });
+  const thinkingLevels = { alternate: 'medium', reader: 'off', finisher: 'medium' };
+  const accepted = await dispatcher.submit('With overrides', 'alternate',
+    { sourceRequestId: 'overrides', thinkingLevels });
+  assert.deepEqual(db.get(accepted.requestId).request.thinkingLevels, thinkingLevels);
   // Retry identity includes the overrides: identical content replays, changed content conflicts.
-  const replay = await dispatcher.submit('With overrides', 'orchestrator',
-    { sourceRequestId: 'overrides', thinkingLevels: { orchestrator: 'medium' } });
+  const replay = await dispatcher.submit('With overrides', 'alternate',
+    { sourceRequestId: 'overrides', thinkingLevels });
   assert.equal(replay.requestId, accepted.requestId);
-  await assert.rejects(dispatcher.submit('With overrides', 'orchestrator',
-    { sourceRequestId: 'overrides', thinkingLevels: { orchestrator: 'off' } }),
+  await assert.rejects(dispatcher.submit('With overrides', 'alternate',
+    { sourceRequestId: 'overrides', thinkingLevels: { ...thinkingLevels, finisher: 'off' } }),
     error => error.status === 409);
   blocker.release();
   await until(() => dispatcher.active.size === 0);

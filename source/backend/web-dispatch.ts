@@ -244,7 +244,8 @@ export class RequestDispatcher implements WebDispatch {
       const seen = new Set<string>([rootAgent]);
       const queue = [rootAgent];
       while (queue.length) {
-        for (const child of definitions.agents.find(agent => agent.id === queue.shift())?.allowedAgents ?? []) {
+        const kind = queue.shift();
+        for (const child of definitions.agents.find(agent => agent.id === kind)?.allowedAgents ?? []) {
           if (!seen.has(child)) { seen.add(child); queue.push(child); }
         }
       }
