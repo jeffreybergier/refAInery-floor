@@ -21,6 +21,8 @@ import { entry, header, jsonl, message, piSessionsFixture } from './helpers/pi-s
 // imported, so the disposable sandbox has to be installed before any source module loads.
 const sandbox = await mkdtemp(join(tmpdir(), 'refainery-noc-channel-'));
 for (const [name, value] of Object.entries({
+  // Pi discovers ~/.agents/skills independently of PI_CODING_AGENT_DIR.
+  HOME: sandbox,
   REFAINERY_CONFIG_DIR: join(sandbox, 'config'), REFAINERY_STATE_DIR: join(sandbox, 'state'),
   REFAINERY_CACHE_DIR: join(sandbox, 'cache'), PI_CODING_AGENT_DIR: join(sandbox, 'pi'),
   PI_CODING_AGENT_SESSION_DIR: join(sandbox, 'sessions'), PI_OFFLINE: '1',
