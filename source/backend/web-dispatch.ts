@@ -69,6 +69,8 @@ export class RequestDispatcher implements WebDispatch {
   private budgetCheck?: ReturnType<typeof setInterval>;
   private reads?: SessionReadState;
   private shutdown?: Promise<void>;
+  private refresh?: () => Promise<void>;
+  private refreshing?: Promise<void>;
 // @relation(RF-SW-FLOOR-135, scope=range_end)
 
   // @relation(RF-SW-FLOOR-036, scope=line, role=Implementation)
@@ -137,7 +139,7 @@ export class RequestDispatcher implements WebDispatch {
     // @relation(RF-SW-FLOOR-049, scope=line, role=Implementation)
     const agents = await loadAgentConfiguration(configRoot);
     // @relation(RF-SW-FLOOR-138, scope=range_start, role=Implementation)
-    const pi = await discoverHostPi(configRoot);
+    const pi = await discoverHostPi(configRoot, agents.agents);
     // @relation(RF-SW-FLOOR-182, scope=line, role=Implementation)
     await pi.probeThinkingLevels(agents.agents);
     const { agents: definitions, models } = pi.resolve(agents.agents);
@@ -161,6 +163,18 @@ export class RequestDispatcher implements WebDispatch {
       // @relation(RF-SW-FLOOR-010, scope=line, role=Implementation)
       const scheduler = new ProviderScheduler(pi.capacity);
       this.runtime = { pi, db, scheduler, agents: { ...agents, agents: definitions }, models };
+      const discover = pi.refresh;
+      if (discover) this.refresh = async () => {
+        const next = await discover();
+        await next.probeThinkingLevels(agents.agents);
+        const resolved = next.resolve(agents.agents);
+        if (!this.enabled()) throw new Error("Coordinator stopped");
+        // Replace the snapshot, not the live pools or a running goal's configuration.
+        for (const [provider, limit] of Object.entries(next.capacity)) {
+          if (limit !== this.runtime!.pi.capacity[provider]) scheduler.resize(provider, limit);
+        }
+        this.runtime = { pi: next, db, scheduler, agents: { ...agents, agents: resolved.agents }, models: resolved.models };
+      };
       // @relation(RF-SW-FLOOR-178, scope=line, role=Implementation)
       this.budgetCheck = setInterval(() => this.checkTimeBounds(), budgetCheckIntervalMs);
       this.budgetCheck.unref();
@@ -228,6 +242,15 @@ export class RequestDispatcher implements WebDispatch {
     // @relation(RF-SW-FLOOR-139, scope=range_end)
     // @relation(RF-SW-FLOOR-036, scope=line, role=Implementation)
     if (!this.enabled()) throw new SubmissionError(503, "The coordinator is not ready to accept submissions.");
+    if (this.refresh) {
+      try {
+        this.refreshing ??= this.refresh().finally(() => { this.refreshing = undefined; });
+        await this.refreshing;
+      } catch {
+        throw new SubmissionError(503, "Automatic provider discovery failed. Check the provider and Pi model catalog.");
+      }
+      if (!this.enabled()) throw new SubmissionError(503, "The coordinator is not ready to accept submissions.");
+    }
     // @relation(RF-SW-FLOOR-136, scope=line, role=Implementation)
     const catalog = this.catalog()!;
     // @relation(RF-SW-FLOOR-005, scope=range_start, role=Implementation)

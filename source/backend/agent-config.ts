@@ -8,9 +8,9 @@ import { parseAgentYAML } from "./agent-yaml.ts";
 import { loadAgentGuidance, type AgentGuidance } from "./agent-guidance.ts";
 import { emptyPrompts, lifecycleNames, validateLifecycleTools, type LifecyclePrompts } from "./lifecycle-tools.ts";
 
-import type { ModelBinding } from "./models.ts";
+import type { ModelSelector } from "./models.ts";
 interface AgentFields {
-  id: string; name: string; instructions: string; model?: string | ModelBinding;
+  id: string; name: string; instructions: string; model?: string | ModelSelector;
   /** Startup thinking level for this agent's model; inherited like the model binding. */
   thinkingLevel?: string;
   availableTools: string[]; allowedAgents: string[];

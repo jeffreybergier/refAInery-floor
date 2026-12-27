@@ -17,10 +17,18 @@ export class ProviderScheduler {
   private readonly observe: (event: SchedulingEvent) => void;
   constructor(capacities: Record<string, number>, observe: (event: SchedulingEvent) => void = () => {}) {
     this.observe = observe;
-    for (const [id, limit] of Object.entries(capacities)) {
-      if (!id || !Number.isSafeInteger(limit) || limit < 0) throw new Error("Invalid provider capacity");
-      this.pools.set(id, { limit, sessions: new Set() });
+    for (const [id, limit] of Object.entries(capacities)) this.resize(id, limit);
+  }
+  /** Keep the pool and queue intact; a lower ceiling takes effect as holders finish. */
+  resize(provider: string, limit: number) {
+    if (!provider || !Number.isSafeInteger(limit) || limit < 0) throw new Error("Invalid provider capacity");
+    const pool = this.pools.get(provider);
+    if (!pool) {
+      this.pools.set(provider, { limit, sessions: new Set() });
+      return;
     }
+    pool.limit = limit;
+    this.drain(pool);
   }
   session(identity: SessionIdentity) {
     if (this.stopped) throw cancelled();

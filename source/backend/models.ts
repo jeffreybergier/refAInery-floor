@@ -1,4 +1,5 @@
-export interface ModelBinding { provider: string; model: string }
+export interface ModelSelector { provider: string; model?: string }
+export interface ModelBinding extends ModelSelector { model: string }
 // @relation(RF-SW-FLOOR-182, scope=range_start, role=Implementation)
 /** Pi thinking levels, lowest first. Host Pi clamps a level to what a model offers. */
 export const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
@@ -20,5 +21,9 @@ export interface FrozenModel {
 }
 // @relation(RF-SW-FLOOR-182, scope=range_end)
 export const bindingKey = (binding: ModelBinding) => JSON.stringify([binding.provider, binding.model]);
-export const modelBinding = (model: string | ModelBinding | undefined, fallback: ModelBinding): ModelBinding =>
-  typeof model === "string" ? { provider: fallback.provider, model } : model ?? fallback;
+export function modelBinding(model: string | ModelSelector | undefined, fallback: ModelBinding): ModelBinding {
+  if (typeof model === "string") return { provider: fallback.provider, model };
+  if (!model) return fallback;
+  if (!model.model) throw new Error("Unresolved provider selection");
+  return { provider: model.provider, model: model.model };
+}

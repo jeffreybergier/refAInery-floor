@@ -9,7 +9,10 @@ tool calls are not replayed.
 
 Each agent uses its configured Pi provider/model or inherits the default from
 `host.json` or Pi. `host.json` also sets concurrent prompted phases by provider.
-The default capacity is one; zero means unlimited. A phase holds its seat from
+The default capacity is one; numeric zero means unlimited. For Gufo, `"auto"`
+uses the positive slot count discovered at startup and on new submissions (see
+[host policy](host-pi.md)). An increase admits waiting phases in priority order;
+a decrease does not interrupt existing holders. A phase holds its seat from
 prompt start through settlement, including tools and native compaction. Waiting
 for a seat does not spend the prompt deadline. Higher priorities are admitted
 first; admission is FIFO within a priority class. A parent releases its seat

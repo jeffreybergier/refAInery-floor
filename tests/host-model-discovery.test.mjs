@@ -8,6 +8,9 @@
 // transport configuration are absent by construction (the fake advertises
 // them; nothing copies them).
 import test from 'node:test';
+import { createServer } from 'node:http';
+import { webConfig } from './helpers/web-config.mjs';
+import { ProviderScheduler } from '../source/backend/scheduler.ts';
 import assert from 'node:assert/strict';
 import { chmod, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -80,6 +83,82 @@ const model = (provider, id, extra = {}) =>
   ({ provider, id, contextWindow: 65536, maxTokens: 2048, reasoning: false, input: ['text'],
     baseUrl: SECRET_URL, apiKey: SECRET_KEY, ...extra });
 
+test('automatic Gufo bindings follow props across submissions, not aliases or side models', async t => {
+  const config = await configDir(t);
+  await webConfig(config);
+  const { executable } = await fakePi(t, { models: ['alias', 'voice', 'a', 'b'].map(id => model('gufo', id)),
+    levels: { 'gufo/a': ['off', 'high'], 'gufo/b': ['off'] } });
+  useFakePi(t, executable);
+  const previous = process.env;
+  process.env = { ...previous, PI_CODING_AGENT_DIR: config, REFAINERY_CONFIG_DIR: config, REFAINERY_STATE_DIR: await configDir(t) };
+  t.after(() => { process.env = previous; });
+  let props = { model: 'a', total_slots: 2 };
+  const server = createServer((req, res) => {
+    if (req.url !== '/props' || req.headers.authorization !== `Bearer ${SECRET_KEY}`) res.statusCode = 403;
+    res.end(JSON.stringify(props));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const baseUrl = `http://127.0.0.1:${server.address().port}/v1`;
+  await writeFile(join(config, 'models.json'), JSON.stringify({ providers: { gufo: { baseUrl, apiKey: SECRET_KEY } } }));
+  const policy = async (defaultModel, gufo) => writeFile(join(config, 'host.json'), JSON.stringify({ schemaVersion: 1, defaultModel, capacity: { gufo } }));
+  await policy({ provider: 'gufo' }, 'auto');
+  const file = join(config, 'agents/reader.yaml');
+  await writeFile(file, await readFile(file, 'utf8') + '\nmodel: {provider: gufo}\n');
+  const { RequestDispatcher } = await import('../source/backend/web-dispatch.ts');
+  const dispatcher = new RequestDispatcher();
+  await dispatcher.start();
+  t.after(() => dispatcher.stop());
+  const original = dispatcher.agents();
+  assert.equal(original.agents.find(a => a.id === 'reader').model.model, 'a');
+  assert.equal(dispatcher.pi().capacity.gufo, 2);
+  props = { model: 'b', total_slots: 4 };
+  await assert.rejects(dispatcher.submit('test', 'orchestrator', { thinkingLevels: { orchestrator: 'high' } }), /not available on gufo\/b/);
+  assert.equal(dispatcher.pi().capacity.gufo, 4);
+  assert.equal(original.agents.find(a => a.id === 'reader').model.model, 'a');
+  props.model = 'missing';
+  await assert.rejects(dispatcher.submit('test'), { status: 503 });
+  props.model = 'b';
+  props.total_slots = 0;
+  await assert.rejects(dispatcher.submit('test'), { status: 503 });
+  assert.equal(dispatcher.activeRequests().length, 0);
+  await policy({ provider: 'gufo' }, 1);
+  assert.equal((await discoverHostPi(config)).capacity.gufo, 1);
+  props = { model: 'missing', total_slots: 3 };
+  await policy({ provider: 'gufo', model: 'a' }, 'auto');
+  const pinned = await discoverHostPi(config);
+  assert.equal(pinned.defaultModel.model, 'a');
+  assert.equal(pinned.capacity.gufo, 3);
+});
+
+test('provider-only selections require one eligible model outside Gufo', async t => {
+  const config = await configDir(t);
+  const { executable } = await fakePi(t, { models: [model('one', 'a'), model('two', 'a'), model('two', 'b')] });
+  useFakePi(t, executable);
+  await writeFile(join(config, 'host.json'), JSON.stringify({ schemaVersion: 1, defaultModel: { provider: 'one' } }));
+  const pi = await discoverHostPi(config);
+  assert.equal(pi.defaultModel.model, 'a');
+  for (const provider of ['none', 'two']) assert.throws(() => pi.resolve([{ model: { provider } }]), /exactly one/);
+});
+
+test('pool resize admits waiters on growth and never preempts on shrink', async () => {
+  const scheduler = new ProviderScheduler({ gufo: 1 });
+  scheduler.resize('new-provider', 2);
+  assert.equal(scheduler.snapshot().find(p => p.provider === 'new-provider').allowedSimultaneousSessions, 2);
+  const [a, b, c] = ['a', 'b', 'c'].map(agentId => scheduler.session({ agentId, provider: 'gufo', priority: 'background' }));
+  await a.acquire();
+  const waiting = b.acquire();
+  scheduler.resize('gufo', 2);
+  await waiting;
+  scheduler.resize('gufo', 1);
+  const last = c.acquire();
+  a.close();
+  assert.ok(b.held && !c.held);
+  b.close();
+  await last;
+  c.close();
+});
+
 // @relation(RF-SWT-FLOOR-054, scope=line, role=Test)
 test('malformed host.json policies are rejected as invalid before Pi is run', async t => {
   // A binary that fails every invocation: reaching the exec path would surface
@@ -92,7 +171,8 @@ test('malformed host.json policies are rejected as invalid before Pi is run', as
   useFakePi(t, executable);
   const malformed = [
     '{}', '[]', '"x"', 'not json {', '{"schemaVersion":2}', '{"schemaVersion":1,"bogus":1}',
-    '{"schemaVersion":1,"defaultModel":{"provider":"fixture"}}',
+    '{"schemaVersion":1,"defaultModel":{"provider":"fixture","model":""}}',
+    '{"schemaVersion":1,"capacity":{"fixture":"auto"}}',
     '{"schemaVersion":1,"capacity":{"!bad":1}}',
     '{"schemaVersion":1,"capacity":{"fixture":-1}}',
     '{"schemaVersion":1,"defaultWorkingDirectory":null}',

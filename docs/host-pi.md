@@ -19,6 +19,18 @@ working directory; a parent resumes its original session when a child returns.
   provider (omitted = 1, 0 = unlimited). Without a default, Pi's startup model
   is used. Agent model bindings override that default. No credentials or provider
   endpoints belong in this file. See [`examples/host.json`](../examples/host.json).
+- To follow Gufo, set `"defaultModel": {"provider": "gufo"}` and/or
+  `"capacity": {"gufo": "auto"}`. Either choice works independently of the other.
+  FLOOR reads `model` and `total_slots` from `/props` beside the Pi profile's
+  Gufo `/v1` endpoint, not from the order of aliases or side models. Keep Pi's
+  Gufo discovery extension enabled: the selected ID must also be available in Pi.
+  Automatic capacity requires a positive integer; zero never means unlimited here.
+- A provider-only binding also works in agent YAML. For providers other than Gufo,
+  Pi must offer exactly one usable text model. Only Gufo supports automatic capacity.
+  Automatic settings refresh at startup and before new submissions, not on a timer.
+  A failed refresh rejects new submissions without replacing the last good snapshot.
+  Already dispatched goals keep their model; reducing capacity lets current phases
+  finish. Let running goals finish before unloading their model in Gufo.
 - Set `defaultWorkingDirectory` in `host.json` to an existing absolute directory
   or a `$HOME`-relative path such as `$HOME/Developer`. If omitted, it defaults to
   the service user's home directory. Every managed root and child starts there;

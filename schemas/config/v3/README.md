@@ -82,9 +82,11 @@ Keep the pinned dependency reviewed and updated.
 - Unknown parents, cycles, invalid fields and invalid delegation
   fail boot before the server starts and fail intake before accepting a request.
 - `model` inherits as one binding. If absent throughout the chain it uses
-  `providers.json`'s `defaultModel`. Prefer
+  `host.json`'s `defaultModel` or Pi's selected model. Pin a model with
   `model: {provider: provider-id, model: model-id}`; a bare string names a model
-  on the default provider. An explicit pair replaces the entire inherited pair.
+  on the default provider. `model: {provider: gufo}` follows Gufo's primary LLM.
+  Other provider-only bindings require exactly one usable Pi text model.
+  Either object replaces the entire inherited binding.
   See [provider scheduling](../../../docs/provider-scheduling.md).
 - `thinkingLevel` inherits as one value and starts the agent's Pi session at
   that level (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`).
