@@ -398,9 +398,9 @@ test('the real coordinator acknowledges queued intake, replays its retry key and
 
   const list = await (await fetch(origin + '/api/requests')).json();
   // @relation(RF-SWT-FLOOR-122, scope=line, role=Test)
-  assert.equal(receipt.timeBound, '8h', 'an omitted bound is acknowledged as the eight-hour default');
+  assert.equal(receipt.timeBound, 'unbound', 'an omitted bound is acknowledged as the unbound default');
   assert.deepEqual(list.requests, [{ id: receipt.requestId, title: 'Keep my exact goal', rootAgent: 'orchestrator',
-    priority: 'background', timeBound: '8h', status: 'queued', runId: null, cancelRequested: false, error: null }]);
+    priority: 'background', timeBound: 'unbound', status: 'queued', runId: null, cancelRequested: false, error: null }]);
   assert.deepEqual(await (await fetch(`${origin}/api/requests/${receipt.requestId}`)).json(), list.requests[0]);
   const status = await (await fetch(origin + '/api/status')).json();
   assert.deepEqual(status, { access: 'local', enabled: true, busy: true, halted: false });

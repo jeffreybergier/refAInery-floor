@@ -5,7 +5,6 @@ availableTools:
   - get_goal
   - update_goal
   - spawn_agent
-  - agent_type_list
   - list_agents
   - read
   - write

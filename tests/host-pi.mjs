@@ -21,7 +21,7 @@ import { PiRpc } from '../source/backend/pi-rpc.ts';
 const pi = process.env.REFAINERY_TEST_PI_BIN ?? join(homedir(), '.pi/agent/bin/pi');
 const systemd = process.env.REFAINERY_TEST_SYSTEMD === '1';
 const exec = promisify(execFile);
-const complete = report => ({ name: 'update_goal', args: { status: 'complete', report } });
+const complete = (finalText, status = 'complete') => ({ finalText, status });
 async function until(fn, timeout = 12_000) {
   const stop = Date.now() + timeout;
   while (Date.now() < stop) { const result = await fn(); if (result) return result; await delay(20); }
@@ -35,15 +35,27 @@ async function fixture(t, respond, { direct = false, capacity = 1, recordPid = f
   const config = join(root, 'config'), storage = join(root, 'offline-archive'), workspace = join(root, 'workspace');
   const profile = join(root, 'profile'), runtime = join(root, 'runtime'), temp = join(root, 'tmp');
   for (const dir of [join(config, 'agents'), storage, workspace, profile, runtime, temp]) await mkdir(dir, { recursive: true });
-  const calls = [], fixtureErrors = [];
+  const calls = [], fixtureErrors = [], answers = new Map();
   const model = createServer(async (req, res) => {
     try {
       let raw = ''; for await (const c of req) raw += c;
       const body = JSON.parse(raw);
       const call = { body, auth: req.headers.authorization, closed: false };
-      calls.push(call); res.once('close', () => { call.closed = true; });
+      // Keep scenario numbering for work turns; status-only submissions now
+      // require a distinct provider request for the user-facing answer.
+      const previous = body.messages.findLast(message => ['assistant', 'tool'].includes(message.role));
+      const answering = previous?.role === 'tool' && answers.has(previous.tool_call_id);
+      if (!answering) calls.push(call);
+      else assert.match(JSON.stringify(previous), /saved/);
+      res.once('close', () => { call.closed = true; });
       const sequence = calls.length;
-      const reply = await respond(call, sequence);
+      let reply = answering ? { text: answers.get(previous.tool_call_id) } : await respond(call, sequence);
+      if (reply?.finalText !== undefined) {
+        if (toolNames(call).includes('update_goal')) {
+          answers.set(`tool-fixture-${sequence}-0`, reply.finalText);
+          reply = { name: 'update_goal', args: { status: reply.status } };
+        } else reply = { text: reply.finalText };
+      }
       if (res.destroyed) return;
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       const id = `fixture-${sequence}`;
@@ -85,8 +97,8 @@ async function fixture(t, respond, { direct = false, capacity = 1, recordPid = f
   for (const [id, extra] of Object.entries({ parent: {
     availableTools: ['get_goal', 'update_goal', 'spawn_agent', 'bash'], allowedAgents: ['child'],
     prompts: { firstReply: { text: 'Fixture first reply.', tools: ['get_goal'] },
-      spawnFinished: { text: 'React to the child report.' }, finalAnswer: { text: 'Submit the structured result.' } },
-  }, child: { availableTools: ['get_goal', 'update_goal'], model: binding, allowedAgents: [] } })) {
+      spawnFinished: { text: 'agent_returned.' }, finalAnswer: { text: 'Continue the active goal.' } },
+  }, child: { description: 'Offline fixture worker', availableTools: ['get_goal', 'update_goal', 'ls', 'read'], model: binding, allowedAgents: [] } })) {
     await writeFile(join(config, 'agents', id + '.yaml'), stringify({ schemaVersion: 3, id, name: id,
       extends: 'builtin:agent', instructions: `Act as the ${id} fixture.`, ...extra }));
   }
@@ -235,7 +247,7 @@ async function steeringDesk(t, f, extraEnv = {}, timeBound) {
   return { start, action, steer, state };
 }
 
-const delegate = (title) => ({ name: 'spawn_agent', args: { kind: 'child', title, goal: `Assignment: ${title}` } });
+const delegate = (title) => ({ name: 'spawn_agent', args: { agent_type: 'child', task_name: title, message: `Assignment: ${title}` } });
 const contextText = ({ body }) => JSON.stringify(body.messages);
 
 async function budgetClock(f) {
@@ -278,10 +290,10 @@ test('bounded Pi workers see fresh countdown and soft/hard Wrap up, including th
   const warning = await desk.state();
   assert.equal(warning.timeBoundStage, 'warning');
   assert.equal(warning.canWrapUp, true);
-  firstChild.resolve({ name: 'get_goal', args: {} });
+  firstChild.resolve({ name: 'ls', args: {} });
   await until(() => f.calls.length === 3);
   await clock.advance(121);
-  warnedChild.resolve({ name: 'get_goal', args: {} });
+  warnedChild.resolve({ name: 'ls', args: {} });
   const result = await until(async () => { const state = await desk.state(); return state.status === 'completed' && state; });
   assert.equal(result.timeBoundTriggered, true);
   assert.equal(result.cancellationReason, null);
@@ -366,7 +378,7 @@ test('GOAL Desk Wrap up skips queued children and survives coordinator restart',
     assert.equal(n, 5);
     // The refused spawn must come back to the model as a diagnostic error tool result, not silence.
     assert.match(context, /"content":"refAInery worker control request failed"/);
-    return { name: 'update_goal', args: { status: 'blocked', report: 'Remaining work was not performed.' } };
+    return complete('Remaining work was not performed.', 'blocked');
   });
   const desk = await steeringDesk(t, f);
   await until(() => f.calls.length === 2);
@@ -423,7 +435,7 @@ test('GOAL Desk Wrap up skips staged assignments and carries instructions across
 });
 
 // @relation(RF-SWT-FLOOR-172, scope=line, role=Test)
-test('per-agent steering reports non-delivery if the current model turn submits before the instruction can reach it', { skip: nocSkip, timeout: 30_000 }, async t => {
+test('per-agent steering reaches the final answer after a status-only submission', { skip: nocSkip, timeout: 30_000 }, async t => {
   const held = Promise.withResolvers();
   const f = await fixture(t, () => held.promise);
   const desk = await steeringDesk(t, f);
@@ -433,7 +445,7 @@ test('per-agent steering reports non-delivery if the current model turn submits 
     [{ id: 'agent-001', title: 'Request', state: 'pending', skipped: false }]);
   held.resolve(complete('Original result'));
   const finished = await until(async () => { const state = await desk.state(); return state.status === 'completed' && state; });
-  assert.equal(finished.steering[0].targets[0].state, 'not-delivered');
+  assert.equal(finished.steering[0].targets[0].state, 'delivered');
   assert.equal(f.calls.length, 1);
 });
 
@@ -475,7 +487,7 @@ test('FLOOR completes a running goal while NOC is stopped and reconciles its ter
   });
   // @relation(RF-SWT-FLOOR-122, scope=line, role=Test)
   assert.deepEqual(current, { id, status: 'completed', runId: running.runId, cancelRequested: false,
-    canSteer: false, canWrapUp: false, steering: [], timeBound: '8h', timeBoundRemainingMs: null,
+    canSteer: false, canWrapUp: false, steering: [], timeBound: 'unbound', timeBoundRemainingMs: null,
     timeBoundTriggered: false, timeBoundStage: null, timeBoundCancelRemainingMs: null, cancellationReason: null });
   assert.equal(f.calls.length, 1);
   assert.deepEqual(f.fixtureErrors, []);
@@ -531,7 +543,7 @@ test('PAT-free local NOC cancellation remains durable across a FLOOR restart', {
   await f.stop();
   await f.start(settings, hub);
   assert.deepEqual(await state(id), { id, runId: running.runId, status: 'cancelled', cancelRequested: true,
-    canSteer: false, canWrapUp: false, steering: [], timeBound: '8h', timeBoundRemainingMs: null,
+    canSteer: false, canWrapUp: false, steering: [], timeBound: 'unbound', timeBoundRemainingMs: null,
     timeBoundTriggered: false, timeBoundStage: null, timeBoundCancelRemainingMs: null, cancellationReason: null });
   const next = await submit('Confirm the restarted coordinator can run new work.', 'after-restart');
   await until(async () => (await state(next)).status === 'completed');
@@ -540,7 +552,7 @@ test('PAT-free local NOC cancellation remains durable across a FLOOR restart', {
   assert.deepEqual(f.fixtureErrors, []);
 });
 
-function toolNames(call) { return call.body.tools.map(tool => tool.function.name).sort(); }
+function toolNames(call) { return (call.body.tools ?? []).map(tool => tool.function.name).sort(); }
 
 // @relation(RF-SWT-FLOOR-031, RF-SWT-FLOOR-032, RF-SYST-010, scope=line, role=Test)
 test('web follow-up resumes one ordinary Pi transcript and guards concurrent sends', { timeout: 30_000 }, t => followupScenario(t, false));
@@ -718,32 +730,27 @@ test('host process delegates, reacts, saves native sessions, and allows interact
       assert.match(text, /Act as the parent fixture/);
       assert.match(text, /User profile extension fixture/);
       assert.match(text, /A skill from the user Pi profile/);
-      assert.match(text, /Fixture first reply/);
-      assert.match(text, /Configured get_goal result/);
-      assert.match(text, /call spawn_agent once per assignment in the same tool round/);
+      assert.match(text, /non-interactive session/);
+      assert.doesNotMatch(text, /Fixture first reply|Configured get_goal|staged receipt/);
       // @relation(RF-SWT-FLOOR-160, scope=line, role=Test)
-      assert.match(text, /Each spawn returns immediately with a staged receipt; it never blocks your session/);
-      assert.match(text, /resumed with an agent_returned event as soon as a child reports/);
-      assert.match(text, /coalesced into one wake-up, in spawn order/);
-      assert.match(text, /Call list_agents for a read-only roster of your own direct children/);
-      assert.doesNotMatch(text, /resumeOnCompletion|resumes once with all child reports/);
-      return [complete('must not count'), { name: 'bash', args: { command: 'touch unsafe-batch-marker' } }];
+      assert.match(JSON.stringify(call.body.tools), /child: Offline fixture worker/);
+      return [{ name: 'update_goal', args: { status: 'complete' } }, { name: 'bash', args: { command: 'touch unsafe-batch-marker' } }];
     }
-    if (n === 2) return { name: 'spawn_agent', args: { kind: 'child', title: 'Fixture delegation', goal: 'Child only objective.' } };
+    if (n === 2) return { name: 'spawn_agent', args: { agent_type: 'child', task_name: 'Fixture delegation', message: 'Child only objective.' } };
     if (n === 3) {
       assert.match(text, /Child only objective/);
       assert.match(text, /User profile extension fixture/);
-      assert.doesNotMatch(text, /A skill from the user Pi profile/);
-      assert.deepEqual(toolNames(call), ['get_goal', 'update_goal']);
-      return { name: 'get_goal', args: {} };
+      assert.match(text, /A skill from the user Pi profile/);
+      assert.deepEqual(toolNames(call), ['ls', 'read']);
+      return { name: 'ls', args: {} };
     }
     if (n === 4) { assert.match(text, /Child only objective/); return complete('Exact child report: 一行'); }
     if (n === 5) {
-      assert.match(text, /React to the child report/); assert.match(text, /Exact child report: 一行/);
+      assert.match(text, /agent_returned/); assert.match(text, /Exact child report: 一行/);
       assert.match(text, /tool-.*fixture-2/); // Same parent history, not a new session.
       return { text: 'Free-form prose must not settle the workflow.' };
     }
-    if (n === 6) { assert.match(text, /Submit the structured result/); return complete('Root finished.'); }
+    if (n === 6) { assert.match(text, /Continue the active goal/); return complete('Root finished.'); }
     if (n === 7) {
       assert.match(text, /Manual continuation from Pi/);
       assert.ok(!toolNames(call).includes('update_goal'));
@@ -795,7 +802,7 @@ test('host process delegates, reacts, saves native sessions, and allows interact
     assert.equal(report.context, 'complete');
     const responseCards = await fetch(`${f.networkUrl}/api/pi-sessions/${key}?tier=1&errors=0&usage=1`)
       .then(response => response.json()).then(({ entries }) => entries.filter(card => card.kind === 'usage'));
-    assert.equal(responseCards.length, managed.agentId === 'agent-001' ? 4 : 2);
+    assert.equal(responseCards.length, managed.agentId === 'agent-001' ? 5 : 2);
     for (const { usage } of responseCards) {
       const { input, output, totalTokens } = usage.tokens;
       assert.deepEqual({ input, output, totalTokens }, { input: 100, output: 20, totalTokens: 120 });
@@ -811,8 +818,8 @@ test('host process delegates, reacts, saves native sessions, and allows interact
       assert.match(delegations[0].preview, /Exact child report/);
       const stats = await fetch(`${f.networkUrl}/api/pi-sessions/${key}/statistics`).then(r => r.json());
       assert.equal(stats.revision, statisticsRevision);
-      assert.equal(stats.usage.metrics.totalTokens.value, 480);
-      assert.equal(stats.rollup.usage.metrics.totalTokens.value, 720);
+      assert.equal(stats.usage.metrics.totalTokens.value, 600);
+      assert.equal(stats.rollup.usage.metrics.totalTokens.value, 840);
       assert.deepEqual(stats.rollup.agents.map(agent => agent.key), [key, child.key]);
       assert.equal(spawned.context, 'Fixture delegation · child');
       assert.match(spawned.body[0].html, /Child only objective/);
@@ -850,7 +857,7 @@ test('host process delegates, reacts, saves native sessions, and allows interact
 test('mixed spawn rounds wait for all tools and use shared provider seats', { timeout: 60_000 }, async t => {
   for (const mode of ['idle', 'contended', 'cancelled']) await t.test(mode, async t => {
     const names = ['First audit', 'Second audit'];
-    const spawnAudit = name => ({ name: 'spawn_agent', args: { kind: 'child', title: name, goal: name } });
+    const spawnAudit = name => ({ name: 'spawn_agent', args: { agent_type: 'child', task_name: name, message: name } });
     let releaseRival, releaseFirst, releaseSecond;
     const rival = new Promise(resolve => { releaseRival = resolve; });
     const replies = [new Promise(resolve => { releaseFirst = resolve; }), new Promise(resolve => { releaseSecond = resolve; })];
@@ -869,13 +876,13 @@ test('mixed spawn rounds wait for all tools and use shared provider seats', { ti
         assert.ok(index >= 0 && !childStarts.has(index));
         childStarts.add(index);
         await replies[index];
-        return { name: 'update_goal', args: { status: index === 0 ? 'complete' : 'blocked', report: `Child report ${index}` } };
+        return { text: `Child report ${index}` };
       }
       if (++parentPrompts === 1) return [spawnAudit(names[0]), spawnAudit(names[1]), { name: 'bash', args: {
         command: 'touch round-started; while [ ! -f release-round ]; do sleep .03; done; touch round-finished',
       } }];
       assert.equal(parentPrompts, 2);
-      assert.match(text, /React to the child report/);
+      assert.match(text, /agent_returned/);
       assert.match(text, /Child report 1/);
       assert.doesNotMatch(text, /Child report 0/);
       assert.match(text, /tool-.*fixture-/); // The original parent conversation is resumed.
@@ -930,8 +937,8 @@ test('mixed spawn rounds wait for all tools and use shared provider seats', { ti
         const spawns = entries.filter(card => card.title === 'Agent spawned');
         assert.deepEqual(spawns.map(card => card.context), names.map(name => `${name} · child`));
         const returns = entries.filter(card => card.title === 'Agent returned');
-        assert.deepEqual(returns.map(card => card.context), [`${names[1]} · child · blocked`]);
-        assert.equal(returns[0].failed, true);
+        assert.deepEqual(returns.map(card => card.context), [`${names[1]} · child · complete`]);
+        assert.equal(returns[0].failed, false);
         assert.match(returns[0].body[0].html, /Child report 1/);
       }
       if (competing) assert.equal((await f.settled(competing.requestId)).status, 'completed');
@@ -1194,8 +1201,8 @@ test('restart resumes a waiting parent and unfinished child without rerunning co
   const held = new Promise(resolve => { release = resolve; });
   const f = await fixture(t, async (call, n) => {
     if (n === 1) return [
-      { name: 'spawn_agent', args: { kind: 'child', title: 'Done', goal: 'Finish child A.' } },
-      { name: 'spawn_agent', args: { kind: 'child', title: 'Hold', goal: 'Hold child B.' } },
+      { name: 'spawn_agent', args: { agent_type: 'child', task_name: 'Done', message: 'Finish child A.' } },
+      { name: 'spawn_agent', args: { agent_type: 'child', task_name: 'Hold', message: 'Hold child B.' } },
     ];
     const messages = JSON.stringify(call.body.messages);
     if (n === 2) { assert.match(messages, /Finish child A/); return complete('saved child A report'); }
@@ -1204,7 +1211,7 @@ test('restart resumes a waiting parent and unfinished child without rerunning co
       assert.match(messages, /Hold child B.*FLOOR restarted/);
       return complete('saved child B report');
     }
-    assert.match(messages, /FLOOR restarted.*React to the child report/);
+    assert.match(messages, /FLOOR restarted.*agent_returned/);
     assert.equal(messages.split('saved child A report').length - 1, 1);
     if (!messages.includes('saved child B report')) return { text: 'Wait for the other child report.' };
     return complete('both child reports delivered');
@@ -1324,7 +1331,7 @@ test('both intake acknowledgments survive immediate coordinator SIGKILL', { time
     assert.equal(item.status, 'completed');
     const { receivedAt, ...request } = item.request;
     assert.ok(Number.isFinite(Date.parse(receivedAt)));
-    assert.deepEqual(request, { id: accepted.requestId, rootAgent: 'parent', prompt, source, priority: 'background', sourceRequestId: key, timeBound: '8h' });
+    assert.deepEqual(request, { id: accepted.requestId, rootAgent: 'parent', prompt, source, priority: 'background', sourceRequestId: key, timeBound: 'unbound' });
     assert.equal((await f.settled(first.requestId)).status, 'completed');
     assert.equal(f.calls.length, 3);
     assert.deepEqual(f.fixtureErrors, []);
@@ -1504,7 +1511,7 @@ test('the catalog probe reads host Pi tools, schemas and profile skills without 
     else assert(byName.has(name), `agent grant ${name} is not loadable by host Pi`);
   }
   assert.deepEqual(Object.keys(byName.get('read').parameters.properties).sort(), ['limit', 'offset', 'path']);
-  for (const name of ['get_goal', 'agent_type_list', 'update_goal', 'spawn_agent']) {
+  for (const name of ['get_goal', 'update_goal', 'spawn_agent']) {
     assert.equal(byName.get(name)?.workflow, true, `${name} must report as a refAInery workflow tool`);
     assert.equal(byName.get(name).description, fixtureGuidance.toolDescriptions[name]);
   }
@@ -1535,12 +1542,12 @@ test('a child report wakes its parent on arrival while its sibling is still runn
     }
     if (++parentTurns === 1) {
       return [
-        { name: 'spawn_agent', args: { kind: 'child', title: 'Fast', goal: 'Fast child objective' } },
-        { name: 'spawn_agent', args: { kind: 'child', title: 'Slow', goal: 'Slow child objective' } },
+        { name: 'spawn_agent', args: { agent_type: 'child', task_name: 'Fast', message: 'Fast child objective' } },
+        { name: 'spawn_agent', args: { agent_type: 'child', task_name: 'Slow', message: 'Slow child objective' } },
       ];
     }
     assert.equal(parentTurns, 2);
-    assert.match(text, /React to the child report/);
+    assert.match(text, /agent_returned/);
     assert.match(text, /\\"notify\\":\\"agent_returned\\"/);
     assert.match(text, /\\"event\\":\\"agent_returned\\"/);
     assert.match(text, /Fast report done/);
@@ -1573,7 +1580,7 @@ test('every root outcome stops live workers, releases seats, and never resumes t
         return complete('Fast child done');
       }
       if (!text.includes('Fast child done')) return [delegate('Fast worker'), delegate('Held worker')];
-      return { name: 'update_goal', args: { status: outcome, report: `Root chose ${outcome}` } };
+      return complete(`Root chose ${outcome}`, outcome);
     }, { capacity: 2 });
     t.after(() => hung.resolve(complete('Must not be used')));
     await f.start();
@@ -1604,7 +1611,7 @@ test('a woken parent queues normally, coalesces reports at admission, and record
       await second.promise; return complete('Report from second');
     }
     if (text.includes('"name":"list_agents"')) return complete('Read the roster');
-    if (text.includes('React to the child report')) {
+    if (text.includes('agent_returned')) {
       assert.match(text, /Report from first.*Report from second/);
       return { name: 'list_agents', args: {} };
     }
@@ -1644,6 +1651,28 @@ test('a woken parent queues normally, coalesces reports at admission, and record
   assert.deepEqual(f.fixtureErrors, []);
 });
 
+// @relation(RF-SWT-FLOOR-029, scope=line, role=Test)
+test('restart after acknowledged status resumes only the final answer', { timeout: 30000 }, async t => {
+  const held = Promise.withResolvers();
+  const f = await fixture(t, (call, n) => {
+    if (n === 1) return { name: 'update_goal', args: { status: 'complete' } };
+    if (n === 2) return held.promise;
+    assert.equal(n, 3);
+    assert.match(contextText(call), /status was recorded/);
+    return { text: 'The separate final answer.' };
+  });
+  t.after(() => held.resolve({ text: 'Discarded' }));
+  await f.start();
+  const { requestId } = await f.submit('Restart before answering');
+  await until(() => f.calls.length === 2);
+  await f.stop();
+  await f.start();
+  const finished = await f.settled(requestId);
+  assert.deepEqual(f.fixtureErrors, []);
+  assert.equal(finished.status, 'completed', JSON.stringify({ finished, calls: f.calls.length }));
+  assert.equal(f.calls.length, 3);
+});
+
 // @relation(RF-SWT-FLOOR-168, scope=line, role=Test)
 test('a killed child returns an interrupted report without killing its parent', { timeout: 30_000 }, async t => {
   const held = Promise.withResolvers();
@@ -1662,37 +1691,6 @@ test('a killed child returns an interrupted report without killing its parent', 
   assert(Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid);
   process.kill(pid, 'SIGKILL');
   assert.equal((await f.settled(requestId)).status, 'completed');
-  assert.equal(f.calls.length, 3);
-  assert.deepEqual(f.fixtureErrors, []);
-});
-
-// @relation(RF-SWT-FLOOR-168, scope=line, role=Test)
-test('an expired branch budget ends only that branch as timed_out and the parent reports honestly', { timeout: 30_000 }, async t => {
-  let releaseChild;
-  const held = new Promise(resolve => { releaseChild = resolve; });
-  let parentTurns = 0;
-  const f = await fixture(t, async call => {
-    const text = JSON.stringify(call.body.messages);
-    if (text.includes('Act as the child fixture')) { await held; return complete('Late child report'); }
-    if (++parentTurns === 1) return [
-      { name: 'spawn_agent', args: { kind: 'child', title: 'Budgeted', goal: 'Budgeted child objective', budgetMs: 60_000 } },
-    ];
-    assert.equal(parentTurns, 2);
-    assert.match(text, /React to the child report/);
-    assert.match(text, /timed_out/);
-    assert.match(text, /budget expired/i);
-    return complete('Root reported the branch timeout');
-  });
-  t.after(releaseChild);
-  const clock = await budgetClock(f);
-  await f.start(clock.env);
-  const { requestId } = await f.submit('Run a budgeted branch.');
-  await until(() => f.calls.length === 2);
-  await clock.advance(2); // Blow the one-minute branch budget.
-  let ended;
-  try { ended = await f.settled(requestId); }
-  catch (error) { throw new Error(`${error.message}; fixtureErrors=${JSON.stringify(f.fixtureErrors.map(e => e.message))}`, { cause: error }); }
-  assert.equal(ended.status, 'completed', JSON.stringify(ended));
   assert.equal(f.calls.length, 3);
   assert.deepEqual(f.fixtureErrors, []);
 });

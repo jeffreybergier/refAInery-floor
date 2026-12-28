@@ -9,7 +9,7 @@ export type SteeringKind = "steer" | "wrap-up";
 // @relation(RF-SW-FLOOR-179, scope=line, role=Implementation)
 export const steeringLimit = 16;
 // @relation(RF-SW-FLOOR-180, scope=line, role=Implementation)
-const wrapUpMessage = "Wrap up now. Do not expand your assignment or start new delegation. Summarize what you accomplished and what remains. Call update_goal now with an honest status and report; do not claim completion for unfinished work.";
+const wrapUpMessage = "Wrap up now. Do not expand your assignment or start new delegation. Summarize what you accomplished and what remains. If you own the goal, call update_goal with an honest status before answering.";
 const skipReport = "Skipped by Wrap up before the assignment started.";
 type Delivery = "pending" | "delivered" | "not-delivered";
 interface Steering {
@@ -43,7 +43,7 @@ interface Receipt { action: "spawn_agent" | "update_goal"; argsHash: string; res
 // on an assign batch and `earlyDelivery` on an instance. Both are ignored now;
 // they are never read and are dropped on the next checkpoint write.
 type Pending = { kind: "assign"; children: { childId: string; callId: string }[] } |
-  { kind: "finish"; status: Outcome; report: string; callId: string };
+  { kind: "finish"; status: Outcome; report?: string; callId: string };
 
 /** Optional per-branch wall-clock budget. Admission to the conversation starts
  * the clock, so queue waits do not count; recovery keeps the persisted deadline
@@ -95,7 +95,16 @@ export function replyCheckpoint(previous: WorkflowCheckpoint, request: RequestRe
   delete target.budget; // The addressed agent now owns this turn's request budget.
   return next;
 }
+export function finalAnswer(message?: PersistedMessage) {
+  if (message?.role !== 'assistant' || message.stopReason !== 'stop' || !Array.isArray(message.content) ||
+      message.content.some(block => block.type === 'toolCall')) return;
+  const text = message.content.filter(block => block.type === 'text' && typeof block.text === 'string')
+    .map(block => block.text).join('');
+  return text.trim() ? text : undefined;
+}
+
 export interface PersistedMessage {
+  content?: { type: string; text?: string }[];
   role?: string; toolName?: string; toolCallId?: string; isError?: boolean; details?: unknown; stopReason?: string;
 }
 
@@ -133,6 +142,8 @@ export class AgentWorkflow {
     db.checkpoint(this.state, true);
   }
 
+  // A managed reply may temporarily drive a child without promoting it to goal owner.
+  ownsGoal(id: string) { return id === this.rootId && this.instance(id).parentId === null; }
   get rootId() { return this.state.reply?.agentId ?? 'agent-001'; }
   private receiptKey(sessionId: string, callId: string) {
     return this.state.reply ? JSON.stringify([this.state.reply.operationId, sessionId, callId]) : `${sessionId}:${callId}`;
@@ -415,23 +426,31 @@ export class AgentWorkflow {
     this.save();
   }
 
+  verifyReceipt(id: string, callId: string, messages: readonly PersistedMessage[]) {
+    const receipt = this.state.receipts[this.receiptKey(this.instance(id).sessionId!, callId)];
+    const matches = messages.filter(message => message.role === 'toolResult' && message.toolCallId === callId);
+    if (matches.length !== 1 || matches[0].isError || !receipt || matches[0].toolName !== receipt.action ||
+        JSON.stringify(matches[0].details) !== JSON.stringify(receipt.result)) {
+      throw new Error('Workflow action was not acknowledged by its durable Pi tool result');
+    }
+  }
+
   settle(id: string, messages: readonly PersistedMessage[]) {
-    const agent = this.instance(id), pending = this.state.pending[id];
+    const agent = this.instance(id);
+    const answer = finalAnswer(messages.at(-1));
+    // Ordinary children finish with their native Pi answer. A parent with
+    // outstanding work parks instead. Never infer root success from prose.
+    const pending = this.state.pending[id] ?? (!this.ownsGoal(id) && !agent.waitingFor?.length && answer
+      ? { kind: 'finish' as const, status: 'complete' as const, report: answer, callId: undefined } : undefined);
     // @relation(RF-SW-FLOOR-017, scope=line, role=Implementation)
     if (!agent.sessionId || !pending || agent.status !== "running" || this.state.status !== "running") {
       throw new Error("No pending action for the active agent");
     }
     // @relation(RF-SW-FLOOR-034, scope=range_start, role=Implementation)
-    const callIds = pending.kind === "assign" ? pending.children.map(child => child.callId) : [pending.callId];
-    for (const callId of callIds) {
-      const receipt = this.state.receipts[this.receiptKey(agent.sessionId!, callId)];
-      const matches = messages.filter(message => message.role === "toolResult" && message.toolCallId === callId);
-      if (matches.length !== 1 || matches[0].isError || !receipt || matches[0].toolName !== receipt.action ||
-          JSON.stringify(matches[0].details) !== JSON.stringify(receipt.result)) {
-        throw new Error("Workflow action was not acknowledged by its durable Pi tool result");
-      }
-    }
+    const callIds = pending.kind === "assign" ? pending.children.map(child => child.callId) : pending.callId === undefined ? [] : [pending.callId];
+    for (const callId of callIds) this.verifyReceipt(id, callId, messages);
     // @relation(RF-SW-FLOOR-034, scope=range_end)
+    if (pending.kind === 'finish' && pending.report === undefined && !answer) throw new Error('Missing final answer');
     if (agent.abortRecovery === "recovering") agent.abortRecovery = "recovered";
     const outstanding = agent.waitingFor;
     delete this.state.pending[id];
@@ -453,7 +472,7 @@ export class AgentWorkflow {
       return agent.waitingFor;
     }
     // @relation(RF-SW-FLOOR-018, scope=range_start, role=Implementation)
-    agent.result = { status: pending.status, report: pending.report };
+    agent.result = { status: pending.status, report: pending.report ?? answer! };
     agent.status = "completed";
     this.endDelivery(id);
     this.notifyDelivery(agent.parentId);
@@ -601,7 +620,24 @@ export class AgentWorkflow {
   }
 
   /** Identity is bound by the coordinator, never supplied by model arguments. */
-  async action(id: string, sessionId: string, callId: string, name: string, args: Record<string, unknown>, injected = false) {
+  /** Model-facing vocabulary is independent of historical checkpoint fields. */
+  async modelAction(id: string, sessionId: string, callId: string, name: string, args: Record<string, unknown>) {
+    if (name === 'spawn_agent') {
+      if (Object.keys(args).some(key => !['agent_type', 'task_name', 'message'].includes(key))) throw new Error('Invalid assignment');
+      return this.action(id, sessionId, callId, name, { kind: args.agent_type, title: args.task_name, goal: args.message });
+    }
+    if (name === 'list_agents') return this.action(id, sessionId, callId, name, args);
+    if (!this.ownsGoal(id) || !['get_goal', 'update_goal'].includes(name)) throw new Error('Agent tool not authorized');
+    if (name === 'get_goal') {
+      if (Object.keys(args).length) throw new Error('get_goal takes no arguments');
+      const { objective, status } = await this.action(id, sessionId, callId, name, args) as ReturnType<AgentWorkflow['goal']>;
+      return { objective, status };
+    }
+    if (Object.keys(args).length !== 1 || !('status' in args)) throw new Error('Expected only status');
+    return this.action(id, sessionId, callId, name, args, 'status');
+  }
+
+  async action(id: string, sessionId: string, callId: string, name: string, args: Record<string, unknown>, format: 'legacy' | 'status' = 'legacy') {
     if (this.requiresRecovery) throw new Error("Coordinator state is degraded");
     const agent = this.instance(id);
     // @relation(RF-SW-FLOOR-015, scope=line, role=Implementation)
@@ -617,7 +653,7 @@ export class AgentWorkflow {
     // @relation(RF-SW-FLOOR-015, scope=range_start, role=Implementation)
     const pending = this.state.pending[id];
     if (this.state.status !== "running" || agent.status !== "running" || pending?.kind === "finish" ||
-        (pending && name === "update_goal") || (injected ? !["get_goal", "agent_type_list", "list_agents"].includes(name) : !definition.availableTools.includes(name))) {
+        (pending && name === "update_goal") || !definition.availableTools.includes(name)) {
       throw new Error("Agent tool not authorized");
     }
     // @relation(RF-SW-FLOOR-015, scope=range_end)
@@ -629,13 +665,6 @@ export class AgentWorkflow {
         throw new Error("Invalid child result page");
       }
       return this.goal(id, childOffset as number, childLimit as number);
-    }
-    if (name === "agent_type_list") {
-      if (Object.keys(args).length) throw new Error(`${name} takes no arguments`);
-      return definition.allowedAgents.map(id => {
-        const allowed = this.configuration.agents.find(candidate => candidate.id === id)!;
-        return { id: allowed.id, name: allowed.name };
-      });
     }
     // @relation(RF-SW-FLOOR-013, scope=line, role=Implementation)
     // Read-only roster of the caller's own direct children. Ownership comes from
@@ -671,10 +700,11 @@ export class AgentWorkflow {
     } else if (name === "update_goal") {
       // @relation(RF-SW-FLOOR-018, scope=range_start, role=Implementation)
       const status = args.status;
-      if (Object.keys(args).length !== 2 || (status !== "complete" && status !== "failed" && status !== "blocked")) {
+      const statusOnly = format === 'status';
+      if (Object.keys(args).length !== (statusOnly ? 1 : 2) || (status !== "complete" && status !== "failed" && status !== "blocked")) {
         throw new Error("Invalid goal submission");
       }
-      const report = requireText(args.report, Number.MAX_SAFE_INTEGER);
+      const report = statusOnly ? undefined : requireText(args.report, Number.MAX_SAFE_INTEGER);
       this.state.pending[id] = { kind: "finish", status, report, callId };
       // @relation(RF-SW-FLOOR-018, scope=range_end)
       result = { saved: true, instanceId: id, status, report, completionDestination: id === this.rootId ? "user" : "parent" };

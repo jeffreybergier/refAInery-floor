@@ -13,7 +13,7 @@ export async function writeCatalog(root) {
   await writeFile(join(root, 'agents', 'orchestrator.yaml'), stringify({
     schemaVersion: 3, id: 'orchestrator', name: 'Orchestrator', extends: 'builtin:agent',
     instructions: 'Offline orchestrator fixture.',
-    availableTools: ['get_goal', 'update_goal', 'spawn_agent', 'agent_type_list',
+    availableTools: ['get_goal', 'update_goal', 'spawn_agent',
       'read', 'write', 'edit', 'bash'],
     allowedAgents: ['worker'],
   }));

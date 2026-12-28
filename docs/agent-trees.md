@@ -1,140 +1,34 @@
-# Config-defined agents and scoped goals
+# Managed Pi tasks and goals
 
-Current inherited catalogs use config schema v3 and **tool protocol v17**.
-Every instance owns one assigned goal. The user supplies the root goal; a parent
-supplies a child's goal through `spawn_agent`. Definitions such as orchestrator,
-implementer and tester are configuration, not runtime roles.
+Only the root owns a persistent goal. FLOOR adds a non-interactive notice to Pi. No automatic discovery, planning, tool-count or child-return instructions. An explicit operator time limit remains available; omitted limits are unbound.
 
-## Goal API
+`spawn_agent({agent_type, task_name, message})` describes the caller's allowed roles in its schema. Each message starts an independent Pi conversation in the shared workspace. As before, the whole spawn round settles before the parent releases its seat. The parent resumes with structured `agent_returned` evidence in spawn order. `list_agents({})` shows direct children. No mailbox or independent parent scheduling.
 
-`get_goal({childOffset?, childLimit?})` returns a stable, caller-scoped object:
+A child's nonblank final assistant text is the report, not proof its task succeeded. If children are outstanding, prose instead parks the parent. Aborts, tool calls, thinking and partial responses are not reports.
 
-```json
-{
-  "instanceId": "agent-002",
-  "parentId": "agent-001",
-  "objective": "Verify the login implementation",
-  "status": "active",
-  "originalRequest": "Build an application with authentication",
-  "completionDestination": "parent",
-  "childResults": [],
-  "totalChildResults": 0,
-  "nextChildOffset": null
-}
-```
+Root prose without a status continues the active objective unless waiting. `get_goal({})` returns the objective and status. `update_goal({status})` alone records complete, blocked or failed. After the verified status receipt a normal final answer supplies the report. Recovery must not repeat a settled status or accept an unverified receipt. A missing answer after an acknowledged status resumes only the answer. Historical receipts with embedded reports remain readable.
 
-The root's objective is the original request and its destination is `user`.
-Results include only the caller's directly owned, completed children, newest
-first. Each contains child identity, definition, title, objective, outcome and
-exact submitted report. The default page is 10 results, with an explicit limit
-of 1–50 and a nonnegative offset. Reads never consume results. No caller-supplied
-agent ID or goal ID can change ownership. `get_task` and `context_get` are retired.
+## Agent discovery and skills
 
-`update_goal({status, report})` submits the outcome of **this instance's goal**:
+Give each role a short `description` in the YAML catalog. The runtime generates
+the `agent_type` description from the caller's allowlist, falling back to display
+names. This is not an instruction to the child. Omit `skills` throughout the
+inheritance chain for native Pi discovery; `skills: []` disables skills instead.
+Tool grants remain independent. Historical v3 prompt slots are parsed but not run.
 
-- `complete`: the assigned work is achieved and verified.
-- `blocked`: the agent cannot proceed; its report explains why and what remains.
-- `failed`: the agent cannot complete the assigned work.
+## Opt-in local Gufo acceptance (RF-SYST-046)
 
-`report` is required, nonblank text. It is preserved exactly, including whitespace
-and literal template markers. Successful submission terminates the model turn;
-there is no subsequent acknowledgment or final-answer inference. Reports are
-agent-supplied evidence, not independently verified success.
-
-A child submission returns to its immediate parent, for all three outcomes. A
-blocked child does not block the whole request; its parent can try another
-approach. Only the root's submission closes the request as completed, blocked,
-or failed. All three outcomes stop unfinished descendants and free their
-provider seats. Saved reports are preserved; started descendants are marked
-interrupted and work that never began inference is marked skipped. A restart
-does not resume those agents. An agent selected as root follows the same API regardless of its
-configured name. Every agent expected to submit needs an explicit or inherited
-`update_goal` grant. Root position does not itself grant tools.
-
-A plain assistant response never completes an assignment. A parent with an
-outstanding report can end its turn without submitting; it parks until another
-report is ready. Otherwise, if the configured `finalAnswer` reminder is empty,
-a root that returns without submitting is interrupted. A child that ends
-without a report returns an `interrupted` outcome to its parent. Nonempty reminders can request more turns. Their
-text cannot replace a previously accepted report because accepted submission
-ends the assignment immediately.
-
-## Delegation and automatic result delivery
-
-`spawn_agent` accepts exactly `kind`, `title` (nonblank, up to 128 Unicode code
-points), `goal` (the complete child objective), and optional `budgetMs` (a
-per-branch wall-clock budget, 1_000–86_400_000 ms). The immediate result is a
-receipt containing `agentID`, `title`, `status: "staged"` and
-`notify: "agent_returned"`, not the child's report. `list_agents` is an
-argument-free, read-only roster of the caller's direct children, including
-their current status and whether their report was delivered. Model selection belongs to the definition, not the call.
-A branch budget clock starts when the child is admitted to its conversation,
-so queue waits never extend it. Near expiry the worker receives a wrap-up
-notice and delegation is disabled; at expiry only that branch ends with a
-`timed_out` result and an honest unfinished-work report, while siblings keep
-running. The root time bound remains a hard ceiling over all branches.
-
-A parent can make multiple `spawn_agent` calls in one assistant tool round,
-including alongside ordinary tools. Those calls are independent, not an
-ordered script. No child starts until the whole round finishes, the matching
-results are durable, and the parent has released its provider seat. The
-coordinator then parks the parent and queues the children through the same
-per-provider limits and priority ordering as other goals. Waiting parents
-make no model requests and hold no seat. `update_goal` must still be called
-alone. The legacy `terminalCallRequired` configuration field is accepted for
-schema compatibility; the worker supplies the update-only diagnostic.
-
-Every child has one immutable parent; recursive delegation is supported. All
-instances start in the same configured directory, so give siblings independent read-only
-work or disjoint write scopes. Conversation boundaries are not filesystem or
-process isolation.
-
-The first ready report queues the parent through the shared provider scheduler.
-On admission, its existing session resumes via `agent_returned` with all reports
-that became ready while it waited. The harness delivers:
-
-1. Configured `spawnFinished.text` guidance.
-2. A native custom message, `refainery-child-result`, containing the exact
-   submitted results, labeled as agent-supplied evidence rather than operator
-   instructions. A single child keeps the flat result shape; multiple children
-   appear under `children` in spawn order, regardless of completion order.
-3. Optional `spawnFinished.tools` injections.
-
-This event data is mandatory even if both configured fields are empty. It is
-not fetched from a request-wide latest-response slot. The UI's submitted-report
-card, persisted document, and parent event all use the same accepted text.
-`get_goal` can retrieve these exact results again after compaction.
-
-## Configurable lifecycle
-
-There are three current prompt slots, each `{ "text": "...", "tools": [] }`:
-
-| Prompt | Meaning |
-| --- | --- |
-| `firstReply` | Harness guidance and optional tools, once per session |
-| `finalAnswer` | Reminder after an unsubmitted, clean text response |
-| `spawnFinished` | Parent review guidance accompanying mandatory child-result data |
-
-The assigned goal is the first user message; the retired `firstPrompt` slot is
-rejected in new configuration. `firstReply` does not repeat after a child returns
-or after compaction. `contextLimit` and `contextResume` are retired and rejected
-in new configuration.
-The built-in base does not seed additional text or tools. Automatic child-return
-data is the explicit exception to configured lifecycle injections.
-
-Injected tools execute with `{}` in order, independently of model tool grants.
-Their actual schemas must accept `{}`. Calls and real results are recorded in a
-native harness message; they do not count as model inference. Errors remain error results.
-See [inheritance and injection rules](../schemas/config/v3/README.md).
+Never part of automated validation. With explicit operator permission on an
+idle Gufo installation, `node scripts/gufo-goal.mjs --submit-live <unique-id>`
+submits one visible NOC goal, then checks both native worker transcripts,
+receipt ordering, computed answers and the HELM session projection. To inspect
+the same goal again without submission use `--verify <request-id>`. The observer
+timeout does not stop work. Do not retry with a new key after a lost response.
 
 ## Native Pi compaction
 
-The installed Pi CLI compacts context within the same native session. Original
-session records remain stored, and exact reports remain available via `get_goal`.
-Compaction is not an assignment result and does not start a new conversation.
-The prompt deadline and provider seat cover compaction; cancellation aborts the
-Pi operation. A successful goal submission or the end of a round with staged spawns yields
-without further compaction or model inference.
+Pi compacts in the same native session. Compaction is not a report; the provider
+seat covers compaction and cancellation aborts the Pi operation.
 
 ## Durability and failure behavior
 
@@ -160,7 +54,7 @@ interrupts the run. Cancelled and blocked goals are not automatically resumed.
 
 ## Code map
 
-- `agent-config.ts`, `lifecycle-tools.ts`: configuration and injections.
+- `agent-config.ts`, `lifecycle-tools.ts`: configuration and event types.
 - `agent-workflow.ts`, `coordinator-state.ts`: scoped goals and durable state.
 - `agent-runner.ts`: branch dispatch and grouped child-result events.
 - `host-runner.ts`, `pi-rpc.ts`: native Pi process, tool grants and RPC.

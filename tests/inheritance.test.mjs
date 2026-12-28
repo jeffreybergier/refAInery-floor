@@ -37,13 +37,13 @@ test('single inheritance replaces strings/arrays and merges message members; fre
       spawnFinished: { text: 'Template child review' } } });
   definitions.child.extends = 'config:template';
   definitions.child.instructions = ''; definitions.child.availableTools = [];
-  definitions.child.prompts = { firstReply: { text: '' }, spawnFinished: { tools: ['agent_type_list'] } };
+  definitions.child.prompts = { firstReply: { text: '' }, spawnFinished: { tools: ['list_agents'] } };
   await save('child');
   const c = await loadAgentConfiguration(config), child = c.agents[1];
   assert.equal(child.instructions, ''); assert.deepEqual(child.availableTools, []);
   assert.deepEqual(child.prompts.firstReply, { text: '', tools: ['get_goal', 'get_goal'] });
   assert.equal(child.prompts.spawnFinished.text, 'Template child review');
-  assert.deepEqual(child.prompts.spawnFinished.tools, ['agent_type_list']);
+  assert.deepEqual(child.prompts.spawnFinished.tools, ['list_agents']);
   assert.deepEqual(child.sources.map(s => s.reference), ['builtin:agent', 'config:worker', 'config:template', 'config:child']);
   assert(child.sources.every(s => /^[a-f0-9]{64}$/.test(s.sha256)));
   definitions.child.prompts.firstReply.tools = []; await save('child');
@@ -61,9 +61,9 @@ test('SUPER composes resolved parent fields in place; permissions deduplicate bu
     prompts: { firstReply: { text: 'Base reply', tools: ['get_goal', 'get_goal'] } } });
   await save('middle', { schemaVersion: 3, id: 'middle', extends: 'config:base',
     instructions: '{{SUPER}}\nMiddle',
-    availableTools: ['agent_type_list', '{{ SUPER }}', 'read'],
+    availableTools: ['list_agents', '{{ SUPER }}', 'read'],
     allowedAgents: ['child', '{{ SUPER }}'],
-    prompts: { firstReply: { text: 'Before\n{{ SUPER }}\nAfter', tools: ['agent_type_list', '{{SUPER}}'] } } });
+    prompts: { firstReply: { text: 'Before\n{{ SUPER }}\nAfter', tools: ['list_agents', '{{SUPER}}'] } } });
   definitions.root = { schemaVersion: 3, id: 'root', name: 'Root', extends: 'config:middle',
     instructions: '{{ SUPER }}\nLeaf', availableTools: ['{{ SUPER }}', 'update_goal'],
     prompts: { firstReply: { tools: ['{{ SUPER }}', 'get_goal'] } } };
@@ -71,8 +71,8 @@ test('SUPER composes resolved parent fields in place; permissions deduplicate bu
   const resolved = (await loadAgentConfiguration(config)).agents[0];
   assert.equal(resolved.instructions, 'Base $& {{ CURRENT WORKING DIRECTORY }}\nMiddle\nLeaf');
   assert.equal(resolved.prompts.firstReply.text, 'Before\nBase reply\nAfter');
-  assert.deepEqual(resolved.prompts.firstReply.tools, ['agent_type_list', 'get_goal', 'get_goal', 'get_goal']);
-  assert.deepEqual(resolved.availableTools, ['agent_type_list', 'spawn_agent', 'read', 'update_goal']);
+  assert.deepEqual(resolved.prompts.firstReply.tools, ['list_agents', 'get_goal', 'get_goal', 'get_goal']);
+  assert.deepEqual(resolved.availableTools, ['list_agents', 'spawn_agent', 'read', 'update_goal']);
   assert.deepEqual(resolved.allowedAgents, ['child']);
   assert.deepEqual(resolved.sources.map(source => source.reference), ['builtin:agent', 'config:base', 'config:middle', 'config:root']);
   definitions.root.instructions = ''; definitions.root.availableTools = []; definitions.root.allowedAgents = [];

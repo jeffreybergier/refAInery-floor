@@ -2,7 +2,6 @@ import { readFile } from "node:fs/promises";
 import type { PiExtension } from "./pi-api.ts";
 import { Type } from "typebox";
 import { workerRequest } from "../backend/pi-worker-protocol.ts";
-import { ToolOnlyRounds, toolOnlyRoundInterval } from "../backend/tool-only-rounds.ts";
 import type { AgentConfiguration, AgentDefinition } from "../backend/agent-config.ts";
 import { createWorkflowExtension } from "./workflow.ts";
 import { managedEntryType, type ManagedSession } from "../pi-session-marker.ts";
@@ -13,6 +12,8 @@ export interface HostWorkerOptions {
   guidance: AgentConfiguration["guidance"];
   provenance: ManagedSession;
   resumed?: boolean;
+  roles?: Record<string, string>;
+  answering?: boolean;
 }
 interface HostNotice { customType: string; content: string; display: true; details?: unknown }
 // @relation(RF-SW-FLOOR-178, scope=line, role=Implementation)
@@ -24,21 +25,14 @@ export default async function hostPi(pi: PiExtension) {
   const options: HostWorkerOptions = JSON.parse(await readFile(path, "utf8"));
   const { agent, guidance, socket } = options;
   let terminal = false, failed = false, running = false;
-  const rounds = new ToolOnlyRounds();
-  // @relation(RF-SW-FLOOR-051, scope=range_start, role=Implementation)
-  const loopNotice = () => {
-    rounds.prompted();
-    return { customType: "refainery-tool-loop-check", content: guidance.toolOnlyLoopPrompt, display: true as const,
-      details: { source: "harness-event", rounds: toolOnlyRoundInterval } };
-  };
-  // @relation(RF-SW-FLOOR-051, scope=range_end)
+  let answering = options.answering === true;
   createWorkflowExtension(Type, agent.availableTools, async (callId, name, args) => {
     const result = await workerRequest(socket, { type: "tool", callId, name, args });
     // @relation(RF-SW-FLOOR-017, scope=line, role=Implementation)
-    if (name === "update_goal") terminal = true;
+    if (name === "update_goal") answering = true;
     return result;
-  }, agent.allowedAgents, guidance.toolDescriptions)(pi);
-  let marked = options.resumed === true, first = !marked;
+  }, agent.allowedAgents, guidance.toolDescriptions, options.roles)(pi);
+  let marked = options.resumed === true;
   let budgetContext: BudgetNotice | null = null;
   pi.on("session_start", async (_event, ctx) => {
     const sessionId = ctx.sessionManager.getSessionId();
@@ -55,34 +49,10 @@ export default async function hostPi(pi: PiExtension) {
     running = false;
     budgetContext = null;
     try {
-      let notice = await workerRequest<HostNotice | null>(socket, { type: "phase" });
+      const notice = await workerRequest<HostNotice | null>(socket, { type: "phase" });
       running = true;
-      // @relation(RF-SW-FLOOR-013, scope=range_start, role=Implementation)
-      if (first && agent.availableTools.includes("spawn_agent")) {
-        const hint = "To delegate independent assignments concurrently, call spawn_agent once per assignment in the same tool round. " +
-          "Each spawn returns immediately with a staged receipt; it never blocks your session. " +
-          "Your session waits after the round and is resumed with an agent_returned event as soon as a child reports. " +
-          "Reports that arrive while you are away are coalesced into one wake-up, in spawn order. " +
-          "Children start in the same directory; avoid conflicting writes. " +
-          "Call list_agents for a read-only roster of your own direct children and their status. " +
-          "To wait for outstanding reports without delegating again, end your turn without submitting. " +
-          "Call update_goal on its own.";
-        if (notice) notice.content += `\n\n${hint}`;
-        else notice = { customType: "refainery-lifecycle", content: hint, display: true };
-      }
-      // @relation(RF-SW-FLOOR-013, scope=range_end)
-      if (first) {
-        const hint = "This is a managed FLOOR worker (REFAINERY_FLOOR=1). If you work on refAInery, read ~/Developer/refAInery/AGENTS.md before restarting services. Never stop or kill FLOOR from this worker.";
-        if (notice) notice.content += `\n\n${hint}`;
-        else notice = { customType: "refainery-lifecycle", content: hint, display: true };
-      }
-      first = false;
-      if (notice && rounds.due) {
-        const loop = loopNotice();
-        notice.content += `\n\n${loop.content}`;
-        notice.details = { lifecycle: notice.details, loop: loop.details };
-      }
-      return { message: notice ?? (rounds.due ? loopNotice() : undefined) };
+      // @relation(RF-SW-FLOOR-051, scope=line, role=Implementation)
+      return { message: notice ?? undefined };
     } catch { failed = true; ctx.abort(); }
   });
   // Pull at the model boundary instead of relying on Pi's in-memory steer queue:
@@ -159,6 +129,7 @@ export default async function hostPi(pi: PiExtension) {
   // @relation(RF-SW-FLOOR-017, scope=range_end)
   pi.on("tool_call", (event, ctx) => {
     if (!running || failed || terminal) return { block: true, reason: "refAInery worker is not active" };
+    if (answering) return { block: true, reason: "Goal status recorded. Provide your final answer without tools." };
     const entry = [...ctx.sessionManager.getBranch()].reverse().find(e => e.type === "message" && e.message?.role === "assistant");
     const message = entry?.message;
     if (message?.role === "assistant") {
@@ -192,11 +163,5 @@ export default async function hostPi(pi: PiExtension) {
       } catch { failed = true; ctx.abort(); }
       return;
     }
-    // @relation(RF-SW-FLOOR-051, scope=range_start, role=Implementation)
-    if (event.message.role === "assistant") rounds.observe(event.message);
-    if (rounds.due && !terminal && !failed && !ctx.signal?.aborted) {
-      pi.sendMessage(loopNotice(), { deliverAs: "steer" });
-    }
   });
-  // @relation(RF-SW-FLOOR-051, scope=range_end)
 }

@@ -85,7 +85,7 @@ CREATE TABLE requests (
   root_agent TEXT NOT NULL, priority TEXT NOT NULL, source_key TEXT, status TEXT NOT NULL,
   run_id TEXT UNIQUE, updated_at TEXT NOT NULL, error TEXT,
   cancel_requested INTEGER NOT NULL DEFAULT 0 CHECK(cancel_requested IN (0,1)),
-  time_bound TEXT NOT NULL DEFAULT '8h',
+  time_bound TEXT NOT NULL DEFAULT 'unbound',
   thinking_overrides TEXT,
   UNIQUE(source, source_key)
 ) STRICT;
@@ -99,7 +99,7 @@ ${commandReceiptsTable}
 PRAGMA user_version = 5;`;
 
 // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
-const timeBoundColumn = "ALTER TABLE requests ADD COLUMN time_bound TEXT NOT NULL DEFAULT '8h'";
+const timeBoundColumn = "ALTER TABLE requests ADD COLUMN time_bound TEXT NOT NULL DEFAULT 'unbound'";
 // @relation(RF-SW-FLOOR-183, scope=line, role=Implementation)
 const thinkingOverridesColumn = "ALTER TABLE requests ADD COLUMN thinking_overrides TEXT";
 
@@ -358,7 +358,7 @@ export class CoordinatorState {
           !isThinkingLevel(level)))) throw new Error("Invalid request");
     const overrideColumn = overrides === undefined ? null : JSON.stringify(overrides);
     // @relation(RF-SW-FLOOR-183, scope=range_end)
-    // An omitted bound becomes the stored eight-hour default; anything outside the set is rejected.
+    // An omitted bound becomes the stored unbound default; anything outside the set is rejected.
     if (!priorities.includes(priority) || !timeBounds.includes(timeBound) ||
         !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(input.rootAgent) ||
         !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(input.source) ||

@@ -24,16 +24,13 @@ capacity, the agent tree, and durable coordination. There is one runtime.
 
 - A request owns one root. Each delegated instance gets its own Pi session;
   all managed sessions start in the configured working directory. At a delegation handoff, the parent
-  gives up its provider seat and waits until all children in that round have
-  submitted reports. Children queue through the same provider pools as other
-  goals. The original parent resumes once with the saved reports.
-- `spawn_agent({kind, title, goal})` stages an allowed child and can share a
-  round with other spawns or ordinary tools. Children become runnable only
-  after the entire round settles durably and the parent yields.
-  `update_goal({status, report})` must be called alone; it ends the caller's
-  assignment with `complete`, `failed`, or `blocked`. Neither prose nor an
-  unacknowledged tool action can settle an assignment.
-- Configured tool grants and lifecycle inputs are frozen per run. Skills come
+  gives up its provider seat and wakes on child answers through the scheduler.
+- `spawn_agent({agent_type, task_name, message})` describes allowed roles inline.
+  Children become runnable only after the whole round settles and the parent yields.
+  A child's final answer is its report. Only the root calls `update_goal({status})`
+  alone and then gives its final answer. Without a status, the root continues or
+  waits for outstanding children. No time bound applies unless explicitly requested.
+- Configured tool grants are frozen per run. Skills come
   from the service user's Pi profile; refAInery does not supply skill tools or
   host executable wrappers. Tool grants are not OS isolation. Shell-capable
   agents run with the service user's permissions.

@@ -13,7 +13,7 @@ export async function readPersistedMessage(path: string, sessionId: string, cwd:
  * The coordinator advances only after the file and directory are synced. */
 // @relation(RF-SW-FLOOR-033, scope=range_start, role=Implementation)
 export async function readPersistedTurn(path: string, sessionId: string, cwd: string, durable: boolean, assistantEntryId?: string,
-  recovery?: ManagedSession, recoverFinish = false, delivery?: readonly string[], replyOperationId?: string) {
+  recovery?: ManagedSession, recoverFinish = false, delivery?: readonly string[], replyOperationId?: string, finishCall?: string) {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const before = await file.stat({ bigint: true });
@@ -72,6 +72,21 @@ export async function readPersistedTurn(path: string, sessionId: string, cwd: st
       if (entry?.type !== "message") continue;
       const message: PersistedMessage = entry.message;
       last ??= message;
+      if (finishCall) {
+        // Status and answer are distinct Pi messages. Never pair a final answer
+        // with an earlier goal, a different call or an abandoned branch.
+        if (message === last && message.role === 'assistant' && message.stopReason === 'stop') results.push(message);
+        if (message.role === 'toolResult' && message.toolName === 'update_goal' && !message.isError) {
+          if (message.toolCallId !== finishCall) throw new Error('Unexpected goal receipt');
+          results.push(message);
+          found = true;
+          break;
+        }
+        // Pi persists the empty RPC trigger for a harness recovery prompt.
+        if (message.role === 'user' && !(Array.isArray(message.content) && message.content.every(
+          block => block.type === 'text' && block.text === ''))) break;
+        continue;
+      }
       if (!assistantEntryId) {
         // An unexpected abort can follow a persisted update_goal tool result.
         // Only accept the immediately preceding message; settle still checks the exact receipt.
@@ -86,6 +101,7 @@ export async function readPersistedTurn(path: string, sessionId: string, cwd: st
       // On a controlled yield Pi may persist an aborted continuation after the tool round.
       else if (message !== last || message.role !== "assistant" || message.stopReason !== "aborted") break;
     }
+    if (finishCall && !found) throw new Error('Unverified goal status');
     if (assistantEntryId && !found) throw new Error("Could not verify the persisted Pi handoff turn");
     if (durable) {
       await file.sync();
@@ -96,7 +112,7 @@ export async function readPersistedTurn(path: string, sessionId: string, cwd: st
         throw new Error("Pi session changed while confirming tool result");
       }
     }
-    return { last, results: assistantEntryId || recoverFinish ? results.reverse() : last ? [last] : [],
+    return { last, results: assistantEntryId || recoverFinish || finishCall ? results.reverse() : last ? [last] : [],
       ...(delivery === undefined ? {} : { deliveryRecorded }), ...(replyOperationId === undefined ? {} : { replyRecorded }) };
   } finally { await file.close(); }
 }

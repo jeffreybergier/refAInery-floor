@@ -202,11 +202,26 @@ export function workflowReceipts(branch: SessionRecord[], managed: ManagedSessio
   delegations?: ReadonlyMap<string, string>) {
   const receipts = new Map<number, Card>();
   if (!managed) return receipts;
+  let answering: string | undefined;
+  let childAnswer: number | undefined;
   const calls = new Map<string, Entry>();
   for (const { line, entry } of branch) {
     if (entry.type !== "message") continue;
     const message = object(entry.message);
-    if (message?.role === "assistant") {
+    if (message?.role === 'user') answering = undefined;
+    if (message?.role === 'assistant') {
+      // Until the child stops, text before a later delegation is not its report.
+      if (childAnswer !== undefined) receipts.delete(childAnswer);
+      childAnswer = undefined;
+      if (message.stopReason === 'stop' && (answering || managed.agentId !== 'agent-001')) {
+        const body = visibleContent(message.content, true);
+        if (body.length) {
+          const status = answering ?? 'complete';
+          receipts.set(line, { kind: 'report', title: 'Goal report', context: status, failed: failedStatus(status), body });
+          if (!answering) childAnswer = line;
+          answering = undefined;
+        }
+      }
       for (const value of array(message.content)) {
         const block = object(value);
         if (block?.type === "toolCall" && typeof block.id === "string" &&
@@ -221,10 +236,12 @@ export function workflowReceipts(branch: SessionRecord[], managed: ManagedSessio
     if (message.isError || !saved) continue;
     if (call.name === "update_goal") {
       const report = string(saved.report), status = string(saved.status);
-      if (saved.saved !== true || saved.instanceId !== managed.agentId || !report?.trim() || !reportStatus(status)) continue;
+      if (saved.saved !== true || saved.instanceId !== managed.agentId || !reportStatus(status)) continue;
+      if (saved.report === undefined) { answering = status; continue; }
+      if (!report?.trim()) continue;
       receipts.set(line, { kind: "report", title: "Goal report", context: status, failed: failedStatus(status), body: [md(report)] });
     } else {
-      const args = object(call.arguments), goal = string(args?.goal), kind = string(args?.kind);
+      const args = object(call.arguments), goal = string(args?.message ?? args?.goal), kind = string(args?.agent_type ?? args?.kind);
       const spawn = stagedSpawn(message);
       if (!spawn || !goal?.trim() || !kind?.trim()) continue;
       const { agentId, title } = spawn;
@@ -381,8 +398,11 @@ function* cards(record: SessionRecord, filters: TranscriptFilters, goal: number 
     }
     return;
   }
-  if (message?.role === "assistant") { yield* assistant(message, filters); return; }
   if (receipt) yield receipt;
+  if (message?.role === 'assistant') {
+    for (const card of assistant(message, filters)) if (!receipt || card.kind !== 'answer') yield card;
+    return;
+  }
   if (message?.role === "toolResult") {
     if (tier < 3 && !errors) return;
     const context = string(message.toolName);

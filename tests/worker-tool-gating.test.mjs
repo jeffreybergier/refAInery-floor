@@ -24,7 +24,7 @@ function fakeExtension() {
   const hooks = new Map();
   return {
     hooks,
-    registerTool() {}, appendEntry() {}, sendMessage() {},
+    registerTool() {}, appendEntry() {}, sendMessage() { assert.fail("unexpected loop reminder"); },
     getActiveTools: () => [], getAllTools: () => [], getCommands: () => [],
     setActiveTools() {},
     on(name, hook) { hooks.set(name, hook); },
@@ -60,7 +60,7 @@ async function gatingWorker(t) {
   await pi.hooks.get('before_agent_start')({}, ctx); // Marks the worker active.
   const call = (names, toolName = names[0], input = {}) =>
     pi.hooks.get('tool_call')({ toolName, input }, ctx);
-  return { state, call };
+  return { state, call, pi, ctx };
 }
 
 const assistantRound = (...names) =>
@@ -112,3 +112,11 @@ test('the batch check reads only the last assistant message of the branch', asyn
   assert.equal(call(['bash'], 'bash', {}), undefined);
 });
 // @relation(RF-SWT-FLOOR-176, scope=range_end)
+// @relation(RF-SWT-FLOOR-061, scope=line, role=Test)
+test('consecutive tool rounds never inject a loop prompt', async t => {
+  const { pi, ctx } = await gatingWorker(t);
+  for (let i = 0; i < 41; i++) {
+    await pi.hooks.get('turn_end')({ toolResults: [], message: assistantRound('read').message }, ctx);
+  }
+  assert.equal((await pi.hooks.get('before_agent_start')({}, ctx)).message, undefined);
+});

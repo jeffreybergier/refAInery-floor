@@ -2,14 +2,14 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { identity } from "./storage.ts";
+import { goalContinuation } from "./agent-prompts.ts";
 import { readPersistedTurn } from "./pi-persistence.ts";
 import { PiRpc } from "./pi-rpc.ts";
 import { listenForWorker } from "./pi-worker-protocol.ts";
 import { hostResourceFlags, type HostPi } from "./host-models.ts";
 import { listProfileSkills, skillFlags } from "./pi-skills.ts";
 import { modelBinding } from "./models.ts";
-import { childReturnedEvent, hasMessage, lifecycleTools, type LifecycleInput, type LifecyclePrompts } from "./lifecycle-tools.ts";
+import { childReturnedEvent, type LifecycleInput } from "./lifecycle-tools.ts";
 import type { ExecutionSlot, Priority, ProviderScheduler } from "./scheduler.ts";
 import type { AgentDefinition } from "./agent-config.ts";
 import type { AgentWorkflow, PersistedMessage } from "./agent-workflow.ts";
@@ -19,9 +19,7 @@ import type { HostWorkerOptions } from "../extensions/host-pi.ts";
 type BoundAction = (sessionId: string, callId: string, name: string, args: Record<string, unknown>) => Promise<unknown>;
 interface AgentSessionBinding {
   instanceId: string;
-  lifecycle: LifecyclePrompts;
   action: BoundAction;
-  injectedAction: BoundAction;
   yielded: () => boolean;
   resumeFile?: string;
 }
@@ -67,12 +65,15 @@ export class HostAdapter {
       tmp = await mkdtemp(join(tmpdir(), "refainery-pi-"));
       const socket = join(tmp, "worker.sock");
       const file = join(tmp, "worker.json"), instructions = join(tmp, "instructions.md");
-      const options: HostWorkerOptions = { socket, agent,
+      const roles = Object.fromEntries((this.workflow.configuration.agents ?? [])
+        .filter(role => agent.allowedAgents.includes(role.id)).map(role => [role.id, role.description ?? role.name]));
+      const options: HostWorkerOptions = { socket, agent, roles,
+        answering: this.workflow.state.pending?.[binding.instanceId]?.kind === "finish",
         provenance: { v: 1, sessionId, runId: this.workflow.state.runId,
           requestId: this.workflow.state.requestId, agentId: binding.instanceId },
         guidance: this.workflow.configuration.guidance, resumed: binding.resumeFile !== undefined };
       await writeFile(file, JSON.stringify(options), { mode: 0o600 });
-      await writeFile(instructions, agent.instructions, { mode: 0o600 });
+      await writeFile(instructions, ["You are operating in a non-interactive session. The user is not present to answer questions.", agent.instructions].filter(Boolean).join("\n\n"), { mode: 0o600 });
       // @relation(RF-SW-FLOOR-082, scope=range_end)
       const expected = JSON.stringify([...agent.availableTools].sort());
       server = await listenForWorker(socket, async request => {
@@ -131,7 +132,7 @@ export class HostAdapter {
         // @relation(RF-SW-FLOOR-183, scope=range_end)
         ...(binding.resumeFile ? ["--session", binding.resumeFile] : ["--session-id", sessionId,
           "--name", `refAInery · ${agent.name} · ${this.workflow.state.requestId} · ${name}`]),
-        ...(agent.instructions.trim() ? ["--append-system-prompt", instructions] : []),
+        "--append-system-prompt", instructions,
         ...(agent.availableTools.length ? ["--tools", agent.availableTools.join(",")] : ["--no-tools"]),
         "-e", extension], this.workspace, { ...this.pi.env, REFAINERY_FLOOR: "1", REFAINERY_WORKER_FILE: file }, this.workflow.workerLock);
       const state = await rpc.command<SessionState>("get_state");
@@ -169,7 +170,6 @@ export class HostConversation {
   private settled: readonly PersistedMessage[] = [];
   private aborting?: Promise<void>;
   private phase?: LifecycleInput;
-  private first = true;
   private active = false;
   private controller = new AbortController();
   private flow: AgentWorkflow;
@@ -187,7 +187,6 @@ export class HostConversation {
     this.flow = flow; this.workspace = workspace; this.sessionFile = sessionFile;
     this.sessionId = sessionId; this.binding = binding;
     this.rpc = rpc; this.server = server; this.tmp = tmp; this.slot = slot; this.checkBudget = checkBudget;
-    this.first = !binding.resumeFile;
   }
   get settlementMessages() { return this.settled; }
   get endedWithText() { return this.last?.role === "assistant" && this.last.stopReason === "stop"; }
@@ -209,57 +208,25 @@ export class HostConversation {
     this.phase = undefined;
     this.flow.recordInference(this.binding.instanceId);
     const scope = this.flow.configuration;
-    const tools = lifecycleTools((id, name, args) => {
-      this.assertActive();
-      return this.binding.injectedAction(this.sessionId, id, name, args);
-    });
     const harnessPrompt = phase.harness ? phase.message.text : undefined;
     const text: string[] = harnessPrompt === undefined ? [] : [harnessPrompt];
     if (phase.event === 'reply') text.push('The operator has sent a new message in this managed conversation. Address it as the current assignment.');
     if (phase.data !== undefined) text.push(scope.guidance.childResultPrefix + JSON.stringify(phase.data));
-    const injected: { event: string; name: string; callId: string; result: unknown; isError: boolean;
-      roster?: { event: string; caller: string; children: string[] } }[] = [];
-    const groups = [{ event: phase.event, tools: phase.message.tools, text: "" }];
-    if (this.first) {
-      this.first = false;
-      groups.push({ event: "firstReply", ...this.binding.lifecycle.firstReply });
-    }
-    const appendRoster = (entries: unknown) => Array.isArray(entries) ? {
-      event: "list_agents", caller: this.binding.instanceId, children: entries.map(child => child.instanceId),
-    } : undefined;
-    for (const group of groups) {
-      if (group.text.trim()) text.push(`Configured first-reply guidance:\n${group.text}`);
-      for (const name of group.tools) {
-        this.assertActive();
-        const callId = identity("injected");
-        try {
-          const tool = tools.get(name);
-          if (!tool) throw new Error("Unknown lifecycle tool");
-          const output = await tool.execute(callId, {}, this.controller.signal);
-          const result = output.details ?? output.content;
-          injected.push({ event: group.event, name, callId, result, isError: output.isError === true,
-            ...(name === "list_agents" && !output.isError ? { roster: appendRoster(result) } : {}) });
-          text.push(`Configured ${name} result:\n${JSON.stringify(output.content)}`);
-        } catch {
-          this.assertActive();
-          injected.push({ event: group.event, name, callId, result: null, isError: true });
-          text.push(`Configured ${name} call failed.`);
-        }
-      }
-    }
     return text.length ? { customType: phase.data !== undefined ? "refainery-child-result" : "refainery-lifecycle",
       content: text.join("\n\n"), display: true,
       details: { source: "harness-event", event: phase.event, caller: this.binding.instanceId,
         ...(harnessPrompt === undefined ? {} : { harnessPrompt }),
         ...(phase.replyOperationId === undefined ? {} : { replyOperationId: phase.replyOperationId }),
-        ...(phase.data === undefined ? {} : { result: phase.data }), injected } } : null;
+        ...(phase.data === undefined ? {} : { result: phase.data }) } } : null;
   }
   // @relation(RF-SW-FLOOR-074, scope=range_end)
 
   private async readLastMessage() {
     // @relation(RF-SW-FLOOR-033, scope=line, role=Implementation)
+    const pending = this.flow.state?.pending?.[this.binding.instanceId];
     const { last, results } = await readPersistedTurn(this.sessionFile, this.sessionId, this.workspace,
-      this.binding.yielded(), this.handoff?.assistantEntryId);
+      true, this.handoff?.assistantEntryId, undefined, false, undefined, undefined,
+      pending?.kind === "finish" ? pending.callId : undefined);
     this.last = last;
     this.settled = this.handoff ? results : results.filter(result => result.toolName !== "spawn_agent");
   }
@@ -321,10 +288,9 @@ export class HostConversation {
         }
       };
       await send(typeof input === "function" ? input() : input);
-      const reminder = this.binding.lifecycle.finalAnswer;
-      while (!this.binding.yielded() && hasMessage(reminder) && this.endedWithText &&
-          !this.flow.instance?.(this.binding.instanceId).waitingFor?.length) {
-        await send({ event: "finalAnswer", message: reminder });
+      while (!this.binding.yielded() && this.endedWithText && this.flow.ownsGoal(this.binding.instanceId) &&
+          !this.flow.instance(this.binding.instanceId).waitingFor?.length) {
+        await send({ event: "continue", harness: true, message: { text: goalContinuation, tools: [] } });
       }
       // @relation(RF-SW-FLOOR-075, scope=range_end)
     } catch (error) {

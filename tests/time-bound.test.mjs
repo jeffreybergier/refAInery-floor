@@ -34,7 +34,7 @@ function restore(db, workflow) {
 
 test('an omitted time bound is stored as eight hours and joins retry identity', () => {
   const db = CoordinatorState.memory();
-  assert.equal(db.submit(input).request.timeBound, '8h');
+  assert.equal(db.submit(input).request.timeBound, 'unbound');
   for (const timeBound of ['2h', '4h', 'unbound']) {
     assert.equal(db.submit({ ...input, timeBound, source: `s-${timeBound}` }).request.timeBound, timeBound);
   }
@@ -49,7 +49,7 @@ test('an omitted time bound is stored as eight hours and joins retry identity', 
   }
 });
 
-test('upgrading a v3 coordinator adds the time-bound column with the eight-hour default', async t => {
+test('upgrading a v3 coordinator adds the time-bound column with the unbound default', async t => {
   const root = await mkdtemp(join(tmpdir(), 'floor-timebound-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const current = await CoordinatorState.open(root);
@@ -62,8 +62,8 @@ test('upgrading a v3 coordinator adds the time-bound column with the eight-hour 
 
   const upgraded = await CoordinatorState.open(root);
   try {
-    assert.equal(upgraded.get(id).request.timeBound, '8h');
-    assert.equal(upgraded.submit({ ...input, sourceRequestId: 'after-upgrade' }).request.timeBound, '8h');
+    assert.equal(upgraded.get(id).request.timeBound, 'unbound');
+    assert.equal(upgraded.submit({ ...input, sourceRequestId: 'after-upgrade' }).request.timeBound, 'unbound');
   } finally { upgraded.close(); }
 });
 

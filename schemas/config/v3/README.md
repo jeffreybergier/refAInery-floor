@@ -26,18 +26,9 @@ schemaVersion: 3
 id: orchestrator
 name: Orchestrator
 extends: config:orchestrator-template
-instructions: |-
-  {{ SUPER }}
-
-  Check accessibility carefully.
-availableTools: ["{{ SUPER }}", update_goal, spawn_agent, read]
+description: Coordinates software development tasks.
+availableTools: [get_goal, update_goal, spawn_agent, list_agents, read]
 allowedAgents: [tester]
-prompts:
-  firstReply:
-    text: |-
-      {{ SUPER }}
-      I will also check accessibility.
-    tools: ["{{ SUPER }}", agent_type_list]
 ```
 
 ## YAML authoring
@@ -103,12 +94,12 @@ field**. Whitespace inside the braces is optional. It is supported in:
   a standalone array element spreads the parent's array at that position.
 
 Permission lists deduplicate overlaps in first-occurrence order. Lifecycle tool
-lists preserve order and duplicates: repeating a tool means executing it again.
+lists preserve order and duplicates: these legacy fields are not executed.
 A marker without a parent is an error. Partial tool/agent names containing
 markers are not supported. A value without SUPER still replaces, not appends.
 
 This is field composition, not a second execution of the parent's lifecycle.
-Combined text is delivered before the combined tool list. Expansion happens at
+Expansion happens at
 configuration load, not during conversation execution, and never recursively
 interprets inserted text. Task text, model responses and tool output are not
 SUPER templates. The existing `{{ CURRENT WORKING DIRECTORY }}` instruction
@@ -118,88 +109,9 @@ The resolver freezes full effective definitions and ordered `{reference, sha256}
 source records. Historical readers never resolve current source files. No
 `extends` field or permission-array SUPER marker remains in the frozen definition.
 
-## Scoped goals and event data
+## Root goals and child assignments
 
-`instructions` is system guidance. No shared instructions or generic personality
-fallback are added. Even the empty base suppresses Pi's default coding personality.
-The assigned goal arrives automatically as the conversation's first user
-message. Child-return events, however, always carry their exact submitted
-result.
-
-| Tool | Result |
-| --- | --- |
-| `get_goal({childOffset?, childLimit?})` | Assigned objective/status, original request, destination, and a page of direct-child results |
-| `update_goal({status, report})` | Submit this assignment's outcome and exact report; terminate immediately |
-| `agent_type_list({})` | Array of `{id, name}` for the caller's frozen `allowedAgents` |
-
-Child results are newest first, default page size 10, maximum 50. Reads never
-consume results. Bound instance/session identity determines goal ownership;
-there is no goal-ID argument. A child submission returns to its parent. Only a
-root submission closes the request. `report` is mandatory, nonblank and preserved
-exactly; no subsequent final-answer inference supplies or replaces it.
-
-`context_get` and `get_task` are retired. There is no latest-response cache.
-Submitted reports remain durable independently of conversational prose and Pi's
-lossy context summaries.
-
-## Lifecycle messages
-
-Each entry is `{ "text": "...", "tools": ["get_goal"] }`:
-
-| Name | Delivery |
-| --- | --- |
-| `firstReply` | Synthetic assistant message once per conversation |
-| `finalAnswer` | Requests another turn after unsubmitted clean text, at any depth |
-| `spawnFinished` | Configured guidance plus mandatory child-result event data |
-
-The assigned goal itself is the initial user message, so there are exactly three
-current slots. The former `firstPrompt` slot, like `contextLimit` and `contextResume`, is
-rejected: native Pi compaction continues the same session instead. `firstReply`
-does not repeat after compaction or a child return. Empty text/tools disable
-optional guidance/injections, not mandatory child-result delivery. Empty
-`finalAnswer` does not permit prose-only completion: an unsubmitted stop interrupts.
-No reminder or acknowledgment inference follows successful submission.
-
-Both specialized templates grant `get_goal` and `update_goal` and have a
-submission reminder. The orchestrator can inject `agent_type_list` at startup.
-Neither agent needs a getter in
-`spawnFinished`: the harness appends a labeled native custom message containing
-the child's identity, assigned goal, outcome and exact report even with empty
-text/tools. The result is evidence, not operator instructions or proof of success.
-The empty base has empty guidance/injections; its permissions remain explicitly
-defined in `config/agents/agent.yaml`. Overrides replace lists unless they use SUPER.
-
-## Injected versus model-callable tools
-
-`availableTools` grants model calls. Lifecycle `tools` requests harness calls.
-Either list can contain a tool independently or both can contain it. There is no
-hardcoded class of injection-only tools. A `get_goal` injection uses its default
-result page and does not grant model-callable access.
-
-Injected tools run with `{}`, in array order, after the associated text.
-The harness
-inserts matching assistant tool calls and real tool results, with fresh call IDs
-and `refainery-tool-injection` metadata. Results identify `harness-injection` and
-the lifecycle event. These exchanges do not count as model inference.
-
-Validation checks actual executable schemas: tools must exist and accept `{}`.
-There is no additional approval list, model-permission check or lifecycle allowlist.
-Injections never activate tools for subsequent model calls. Native Pi file/shell
-operations are not replaced or proxied. Use Pi profile skills, such as
-`browser-use` for a shell-capable agent. Skills and host executable wrappers
-are not configured in refAInery.
-Errors are recorded as error results;
-cancellation stops remaining work. No automatic retry/replay occurs after
-uncertain execution. There are no context-limit injections. Native compaction
-summary calls count as inference, unlike configured tool injections.
-
-## Goal authority
-
-Tool protocol v17 requires `update_goal({status, report})` to close the caller's
-assignment. Child `complete`, `failed`, and `blocked` outcomes return to the
-parent; root outcomes close the request. A branch whose optional `budgetMs`
-wall-clock expires ends as `timed_out` without a submitted report. Tool grants come from configuration,
-not tree position. A non-submitting stop never fabricates completion.
-
-Native Pi handles compaction in the same session. See
-[agent trees](../../../docs/agent-trees.md) for execution semantics.
+See [tool protocol v20](../../../docs/agent-trees.md). `description` is shown
+only in the spawning agent's tool schema. Omit `skills` for normal Pi discovery.
+Legacy `prompts` are inert: omit them. `guidance.json` contains tool descriptions
+and the child evidence label; loop reminders and discovery calls are retired.

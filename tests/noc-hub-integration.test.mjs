@@ -221,7 +221,7 @@ test('the headless entry point wires the coordinator to the NOC module channel',
   const submitted = (await hub.call('floor.submit', { goal: '  Prove   the wiring  ', root: 'orchestrator',
     priority: 'background', source: 'web', operationId: 'headless-wiring' })).result;
   // @relation(RF-SWT-FLOOR-122, scope=line, role=Test)
-  assert.deepEqual(submitted, { requestId: submitted.requestId, runId: null, status: 'queued', timeBound: '8h' });
+  assert.deepEqual(submitted, { requestId: submitted.requestId, runId: null, status: 'queued', timeBound: 'unbound' });
   const started = await poll('the request to leave the queue', async () => {
     const state = (await hub.call('floor.requestState', { id: submitted.requestId })).result;
     return state && state.status !== 'queued' ? state : false;
@@ -555,7 +555,7 @@ test('durable submit and cancel survive a lost reply, FLOOR crash and reconnect 
   link.drop('floor.submit');
   await unknown(await submit(input));
   const accepted = link.dropped();
-  assert.deepEqual(accepted, { requestId: accepted.requestId, runId: null, status: 'queued', timeBound: '8h' });
+  assert.deepEqual(accepted, { requestId: accepted.requestId, runId: null, status: 'queued', timeBound: 'unbound' });
   assert.deepEqual(JSON.parse(saved(input.operationId)), accepted);
   await connected();
 
@@ -587,7 +587,7 @@ test('durable submit and cancel survive a lost reply, FLOOR crash and reconnect 
   // @relation(RF-SWT-FLOOR-122, scope=line, role=Test)
   assert.deepEqual(await (await read(`/api/request-state/${accepted.requestId}`)).json(),
     { id: accepted.requestId, status: 'cancelled', runId: null, cancelRequested: true,
-      canSteer: false, canWrapUp: false, steering: [], timeBound: '8h', timeBoundRemainingMs: null,
+      canSteer: false, canWrapUp: false, steering: [], timeBound: 'unbound', timeBoundRemainingMs: null,
       timeBoundTriggered: false, timeBoundStage: null, timeBoundCancelRemainingMs: null, cancellationReason: null });
 });
 // @relation(RF-SWT-FLOOR-079, scope=range_end)

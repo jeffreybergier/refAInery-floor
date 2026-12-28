@@ -215,7 +215,7 @@ test('the adapter starts Pi in the goal workspace with the selected model, sessi
     assert.equal(options.provenance.runId, sessionId.slice(0, -'-run-1'.length));
     const instructions = flagValues(args, '--append-system-prompt');
     assert.deepEqual(instructions, [join(tmp, 'instructions.md')]);
-    assert.equal(await readFile(join(tmp, 'instructions.md'), 'utf8'), 'Offline host-adapter fixture.');
+    assert.equal(await readFile(join(tmp, 'instructions.md'), 'utf8'), 'You are operating in a non-interactive session. The user is not present to answer questions.\n\nOffline host-adapter fixture.');
     for (const path of [evidence.workerFile, join(tmp, 'instructions.md')])
       assert.equal((await stat(path)).mode & 0o077, 0, `${path} must be private (0600)`);
     // Auto-retry disabled before exposing the worker, and it was the very next

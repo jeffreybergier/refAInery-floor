@@ -18,7 +18,7 @@
   (`REFAINERY_FLOOR=1`), use `systemctl --user --no-block restart refainery-native.service`,
   never `stop` or `kill` (see `../AGENTS.md`). Skip the restart for
   documentation-only and read-only work.
-- Agent definitions, lifecycle prompts, `host.json`, and shared `guidance.json`
+- Agent definitions, `host.json`, and shared `guidance.json`
   live in the XDG config directory (`~/.config/refainery` on the production
   host) and are version-controlled by the user's chezmoi repo
   (`~/.local/share/chezmoi`, source `dot_config/private_refainery/`). Edit
@@ -54,15 +54,15 @@
   cancelled jobs, or continue across an unverified workflow handoff.
 - Do not copy credentials into service configuration, prompts, snapshots, logs
   or remote URLs.
-- `update_goal({status, report})` accepts only `complete`, `failed`, or `blocked`
-  and a nonblank report saved verbatim. It must be called alone. A persisted
-  receipt ends the prompted phase without another inference. Stage spawns until
+- Only the goal owner calls `update_goal({status})`, alone, with `complete`,
+  `failed`, or `blocked`. Verify the saved receipt and the subsequent native
+  final answer. Children return ordinary Pi final answers. Stage spawns until
   the whole parent tool round has finished and its successful `spawn_agent`
   results are durable. Release the parent's seat before making the batch
   runnable. Resume the parent through the scheduler via `agent_returned`,
-  using the configured `spawnFinished` guidance. Only the root ends the run;
+  without lifecycle prompts. Only the root ends the run;
   every root outcome retires unfinished descendants (`blocked` waits for the
-  user, not for a worker). Plain prose is never a submission. See
+  user, not for a worker). Root prose alone never closes a goal. See
   `source/backend/agent-workflow.ts` and `source/backend/agent-runner.ts`.
 
 ## Deployment

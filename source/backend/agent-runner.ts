@@ -1,5 +1,5 @@
 import { setMaxListeners } from "node:events";
-import { AgentWorkflow, coordinatorShutdown, type WorkflowCheckpoint } from "./agent-workflow.ts";
+import { AgentWorkflow, coordinatorShutdown, finalAnswer, type WorkflowCheckpoint } from "./agent-workflow.ts";
 import { readPersistedTurn } from "./pi-persistence.ts";
 import { resolveWorkingDirectoryInstructions } from "./agent-prompts.ts";
 import { HostAdapter, UnexpectedPiAbort, type HostConversation, type ScheduledExecution } from "./host-runner.ts";
@@ -9,6 +9,8 @@ import type { FrozenModel } from "./models.ts";
 import type { HostPi } from "./host-models.ts";
 import type { CoordinatorState, RequestRecord } from "./coordinator-state.ts";
 
+const resumeAnswer: LifecycleInput = { event: 'restart', harness: true,
+  message: { tools: [], text: 'Your goal status was recorded. Provide only your final answer.' } };
 const restartAdvice = "An unfinished tool may already have had side effects; inspect the current state before repeating it.";
 /** One delivered child report, as shaped by AgentWorkflow.childResult. */
 type ChildReport = NonNullable<ReturnType<AgentWorkflow["deliverReady"]>>[number];
@@ -116,7 +118,8 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
           const persisted = await readPersistedTurn(instance.sessionFile, instance.sessionId, cwd, true,
             instance.handoff, { v: 1, sessionId: instance.sessionId, runId: workflow.state.runId,
               requestId: request.id, agentId: id }, pending?.kind === "finish", instance.delivering,
-              reply && instance.inferenceStarted ? reply.operationId : undefined);
+              reply && instance.inferenceStarted ? reply.operationId : undefined,
+              pending?.kind === 'finish' && pending.report === undefined ? pending.callId : undefined);
           if (reply && instance.inferenceStarted && !persisted.replyRecorded) {
             throw new Error('Could not verify the managed reply; it will not be replayed.');
           }
@@ -130,7 +133,10 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
         if (instance.sessionId) {
           try {
             const results = await verifySession();
-            if (pending) {
+            if (pending?.kind === 'finish' && pending.report === undefined && !finalAnswer(results.at(-1))) {
+              // Only a verified status can resume the answer-only phase.
+              workflow.verifyReceipt(id, pending.callId, results);
+            } else if (pending || (!workflow.ownsGoal(id) && !sendReply && !children.length && !instance.waitingFor?.length && finalAnswer(results.at(-1)))) {
               children = workflow.settle(id, results);
               if (!children.length) { abortRetired(); return; }
             }
@@ -140,14 +146,8 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
           }
         }
         // @relation(RF-SW-FLOOR-013, scope=range_start, role=Implementation)
-        // The configured `spawnFinished` prompt slot is the guidance text for an
-        // `agent_returned` wake-up; the event name is what the model and the
-        // harness see. One wake-up carries every report that is ready at that
-        // moment, in spawn order, so a batch never wakes the parent repeatedly.
         const childPrompt = (results: ChildReport[], restarting = false): LifecycleInput => ({
-          event: childReturnedEvent, harness: restarting, message: restarting ? { ...definition.prompts.spawnFinished,
-            text: `FLOOR restarted. ${definition.prompts.spawnFinished.text || "Continue with the saved child reports."} ${restartAdvice}` }
-            : definition.prompts.spawnFinished,
+          event: childReturnedEvent, harness: true, message: { tools: [], text: restarting ? `FLOOR restarted. ${restartAdvice}` : "" },
           data: { event: childReturnedEvent, ...(results.length === 1 ? results[0] : { children: results }) },
         });
         // @relation(RF-SW-FLOOR-013, scope=range_end)
@@ -178,10 +178,10 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
         // @relation(RF-SW-FLOOR-013, scope=range_start, role=Implementation)
         const openConversation = async () => {
           if (id === rootId) await options.execution.initialSlot.acquire(branchSignal);
-          const worker = await host.create(definition, `${id}-001`, {
-            instanceId: id, lifecycle: definition.prompts, resumeFile,
-            action: (sessionId, callId, name, args) => workflow.action(id, sessionId, callId, name, args),
-            injectedAction: (sessionId, callId, name, args) => workflow.action(id, sessionId, callId, name, args, true),
+          const worker = await host.create({ ...definition, availableTools: definition.availableTools.filter(tool =>
+            tool !== "agent_type_list" && (workflow.ownsGoal(id) || !["get_goal", "update_goal"].includes(tool))) }, `${id}-001`, {
+            instanceId: id, resumeFile,
+            action: (sessionId, callId, name, args) => workflow.modelAction(id, sessionId, callId, name, args),
             yielded: () => !!workflow.state.pending[id],
           }, branchSignal);
           conversation = worker;
@@ -198,7 +198,9 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
           message: { text: sendReply.message, tools: [] } } : resumeFile ? { event: "restart", harness: true, message: { tools: [],
           text: `FLOOR restarted. Continue the current assignment from the saved conversation. ${restartAdvice}` } }
           : { event: "firstPrompt", message: { text: instance.assignment, tools: [] } };
-        if (children.length || instance.waitingFor?.length) {
+        if (pending?.kind === 'finish') {
+          prompt = resumeAnswer;
+        } else if (children.length || instance.waitingFor?.length) {
           workflow.resumeDelivery(id);
           delivery = deliverReports(children.length ? children : instance.waitingFor!, true);
         }
@@ -222,6 +224,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
             options.checkBudget?.();
             branchSignal.throwIfAborted();
             if (!(error instanceof UnexpectedPiAbort) || workflow.requiresRecovery) throw error;
+            const alreadyRetried = !!instance.abortRecovery;
             const hasPending = !!workflow.state.pending[id];
             if (!hasPending && (instance.abortRecovery || workflow.state.budget?.expiredAt !== undefined)) throw error;
             if (!instance.abortRecovery) workflow.recordAbortRecovery(id);
@@ -234,7 +237,14 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
             }
             delivery = undefined;
             messages = await verifySession();
-            if (!hasPending) {
+            const finishing = workflow.state.pending[id];
+            if (finishing?.kind === 'finish' && finishing.report === undefined && !finalAnswer(messages.at(-1))) {
+              workflow.verifyReceipt(id, finishing.callId, messages);
+              if (alreadyRetried) throw error;
+              prompt = resumeAnswer;
+              continue;
+            }
+            if (!hasPending && (workflow.ownsGoal(id) || instance.waitingFor?.length || !finalAnswer(messages.at(-1)))) {
               prompt = { event: "continue", message: { text: "Please continue", tools: [] } };
               if (instance.waitingFor?.length) {
                 workflow.resumeDelivery(id);

@@ -10,7 +10,7 @@ import { emptyPrompts, lifecycleNames, validateLifecycleTools, type LifecyclePro
 
 import type { ModelSelector } from "./models.ts";
 interface AgentFields {
-  id: string; name: string; instructions: string; model?: string | ModelSelector;
+  id: string; name: string; description?: string; instructions: string; model?: string | ModelSelector;
   /** Startup thinking level for this agent's model; inherited like the model binding. */
   thinkingLevel?: string;
   availableTools: string[]; allowedAgents: string[];
@@ -23,11 +23,11 @@ export interface AgentDefinition extends AgentFields {
   sources: { reference: string; sha256: string }[];
 }
 // Every name here is a tool the installed host Pi can load; grants never invent executables.
-export const agentTools = ["get_goal", "update_goal", "spawn_agent", "agent_type_list", "list_agents",
+export const agentTools = ["get_goal", "update_goal", "spawn_agent", "list_agents",
   "read", "write", "edit", "bash", "grep", "find", "ls", "codemode", "tool_search", "web_search", "web_fetch"];
 // @relation(RF-SW-FLOOR-013, scope=line, role=Implementation)
-// v19 makes Pi's read-only directory listing tool grantable.
-export const toolCatalogVersion = "refainery-tools-v19";
+// v20 separates persistent root goals from child tasks.
+export const toolCatalogVersion = "refainery-tools-v20";
 export interface AgentConfiguration {
   schemaVersion: 3; rootAgent: string; rootAgents?: string[]; agents: AgentDefinition[];
   runtime: { schemaVersion: 1; promptTimeoutMs: number };

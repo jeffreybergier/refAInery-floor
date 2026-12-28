@@ -2,7 +2,7 @@
 /** Per-goal wall-clock budget selected at intake (RF-SW-FLOOR-177, RF-SW-FLOOR-178). */
 export const timeBounds = ["2h", "4h", "8h", "unbound"] as const;
 export type TimeBound = typeof timeBounds[number];
-export const defaultTimeBound: TimeBound = "8h";
+export const defaultTimeBound: TimeBound = "unbound";
 const boundMilliseconds: Record<Exclude<TimeBound, "unbound">, number> = {
   "2h": 2 * 60 * 60_000, "4h": 4 * 60 * 60_000, "8h": 8 * 60 * 60_000,
 };
