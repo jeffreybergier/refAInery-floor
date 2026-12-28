@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import type { HostPi } from "./host-models.ts";
+import type { InstalledPi } from "./host-models.ts";
 import { SubmissionError } from "./web-dispatch.ts";
 
 export type FollowupTarget = { file: string; cwd: string };
@@ -23,7 +23,7 @@ export class SessionFollowups {
     return `${id}:${this.status(key)}`;
   }
 
-  async send(key: string, prompt: string, pi: HostPi, resolve: () => Promise<FollowupTarget>) {
+  async send(key: string, prompt: string, pi: InstalledPi, resolve: () => Promise<FollowupTarget>) {
     if (this.closed) throw new SubmissionError(503, "Follow-ups are unavailable.");
     // @relation(RF-SW-FLOOR-020, scope=line, role=Implementation)
     if (this.running.has(key)) throw new SubmissionError(409, "Pi is already responding in this session.");

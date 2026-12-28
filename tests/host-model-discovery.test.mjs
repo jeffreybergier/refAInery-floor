@@ -83,17 +83,21 @@ const model = (provider, id, extra = {}) =>
   ({ provider, id, contextWindow: 65536, maxTokens: 2048, reasoning: false, input: ['text'],
     baseUrl: SECRET_URL, apiKey: SECRET_KEY, ...extra });
 
-test('automatic Gufo bindings follow props across submissions, not aliases or side models', async t => {
+// @relation(RF-SWT-FLOOR-183, scope=range_start, role=Test)
+test('Gufo discovery is demand-driven, isolated by root and retryable without restart', async t => {
   const config = await configDir(t);
   await webConfig(config);
-  const { executable } = await fakePi(t, { models: ['alias', 'voice', 'a', 'b'].map(id => model('gufo', id)),
+  const { executable } = await fakePi(t, { models: [...['alias', 'voice', 'a', 'b'].map(id => model('gufo', id)), model('other', 'local')],
     levels: { 'gufo/a': ['off', 'high'], 'gufo/b': ['off'] } });
   useFakePi(t, executable);
   const previous = process.env;
   process.env = { ...previous, PI_CODING_AGENT_DIR: config, REFAINERY_CONFIG_DIR: config, REFAINERY_STATE_DIR: await configDir(t) };
   t.after(() => { process.env = previous; });
   let props = { model: 'a', total_slots: 2 };
+  let calls = 0, offline = true;
   const server = createServer((req, res) => {
+    calls++;
+    if (offline) res.statusCode = 503;
     if (req.url !== '/props' || req.headers.authorization !== `Bearer ${SECRET_KEY}`) res.statusCode = 403;
     res.end(JSON.stringify(props));
   });
@@ -105,23 +109,77 @@ test('automatic Gufo bindings follow props across submissions, not aliases or si
   await policy({ provider: 'gufo' }, 'auto');
   const file = join(config, 'agents/reader.yaml');
   await writeFile(file, await readFile(file, 'utf8') + '\nmodel: {provider: gufo}\n');
+  const alternate = join(config, 'agents/alternate.yaml');
+  await writeFile(alternate, await readFile(alternate, 'utf8') + '\nmodel: {provider: other, model: local}\n');
   const { RequestDispatcher } = await import('../source/backend/web-dispatch.ts');
   const dispatcher = new RequestDispatcher();
   await dispatcher.start();
   t.after(() => dispatcher.stop());
-  const original = dispatcher.agents();
+  assert.equal(calls, 0);
+  assert.ok(dispatcher.enabled() && dispatcher.catalog().agents.some(a => a.id === 'alternate'));
+  await assert.rejects(dispatcher.submit('offline'), { status: 503 });
+  assert.equal(dispatcher.activeRequests().length, 0);
+  const before = calls;
+  const scheduler = dispatcher.runtime.scheduler;
+  scheduler.resize('other', 1);
+  const held = scheduler.session({ requestId: 'test', agentId: 'seat', provider: 'other', priority: 'background' });
+  await held.acquire(new AbortController().signal);
+  const independent = await dispatcher.submit('independent', 'alternate');
+  assert.equal(independent.status, 'queued');
+  assert.equal(calls, before);
+  await dispatcher.cancel(independent.requestId);
+  held.close();
+  const saved = dispatcher.runtime.db.submit({ prompt: 'pending', rootAgent: 'orchestrator', source: 'web' });
+  dispatcher.resumeQueue();
+  for (let i = 0; i < 100 && calls === before; i++) await new Promise(r => setTimeout(r, 10));
+  assert.ok(calls > before);
+  assert.equal(dispatcher.requestStatus(saved.request.id).status, 'queued');
+  await dispatcher.stop();
+  const resumed = new RequestDispatcher();
+  await resumed.start();
+  t.after(() => resumed.stop());
+  assert.equal(resumed.requestStatus(saved.request.id).status, 'queued');
+  const { AgentWorkflow } = await import('../source/backend/agent-workflow.ts');
+  const { db, scheduler: pools } = resumed.runtime;
+  const running = db.submit({ prompt: 'recover me', rootAgent: 'orchestrator', source: 'web' });
+  db.claim(running.request.id);
+  const frozen = structuredClone(resumed.agents());
+  frozen.agents.find(a => a.id === 'orchestrator').model = { provider: 'gufo', model: 'b' };
+  const { runId } = new AgentWorkflow(db, running.request, frozen, config).state;
+  pools.resize('gufo', 1);
+  const blocker = pools.session({ requestId: 'held', agentId: 'seat', provider: 'gufo', priority: 'background' });
+  await blocker.acquire();
+  const attempts = calls;
+  resumed.resumeQueue();
+  for (let i = 0; i < 100 && calls < attempts + 2; i++) await new Promise(r => setTimeout(r, 10));
+  assert.ok(calls >= attempts + 2);
+  await assert.rejects(resumed.submit('offline'), { status: 503 });
+  assert.equal(db.get(running.request.id).status, 'running');
+  props.total_slots = 1;
+  offline = false;
+  const retry = await resumed.submit('offline');
+  assert.equal(retry.status, 'queued');
+  for (let i = 0; i < 250 && pools.snapshot()[0].waiting !== 3; i++) await new Promise(r => setTimeout(r, 20));
+  assert.equal(pools.snapshot()[0].waiting, 3, 'saved and new requests reach admission without a restart');
+  assert.equal(db.get(running.request.id).runId, runId);
+  assert.equal(db.workflow(runId).recovery.configuration.agents.find(a => a.id === 'orchestrator').model.model, 'b');
+  for (const id of [saved.request.id, running.request.id, retry.requestId]) await resumed.cancel(id);
+  blocker.close();
+  props.total_slots = 2;
+  await resumed.loadThinkingCatalog();
+  const original = resumed.agents();
   assert.equal(original.agents.find(a => a.id === 'reader').model.model, 'a');
-  assert.equal(dispatcher.pi().capacity.gufo, 2);
+  assert.equal(resumed.pi().capacity.gufo, 2);
   props = { model: 'b', total_slots: 4 };
-  await assert.rejects(dispatcher.submit('test', 'orchestrator', { thinkingLevels: { orchestrator: 'high' } }), /not available on gufo\/b/);
-  assert.equal(dispatcher.pi().capacity.gufo, 4);
+  await assert.rejects(resumed.submit('test', 'orchestrator', { thinkingLevels: { orchestrator: 'high' } }), /not available on gufo\/b/);
+  assert.equal(resumed.pi().capacity.gufo, 4);
   assert.equal(original.agents.find(a => a.id === 'reader').model.model, 'a');
   props.model = 'missing';
-  await assert.rejects(dispatcher.submit('test'), { status: 503 });
+  await assert.rejects(resumed.submit('test'), { status: 503 });
   props.model = 'b';
   props.total_slots = 0;
-  await assert.rejects(dispatcher.submit('test'), { status: 503 });
-  assert.equal(dispatcher.activeRequests().length, 0);
+  await assert.rejects(resumed.submit('test'), { status: 503 });
+  assert.equal(resumed.activeRequests().length, 0);
   await policy({ provider: 'gufo' }, 1);
   assert.equal((await discoverHostPi(config)).capacity.gufo, 1);
   props = { model: 'missing', total_slots: 3 };
@@ -130,6 +188,7 @@ test('automatic Gufo bindings follow props across submissions, not aliases or si
   assert.equal(pinned.defaultModel.model, 'a');
   assert.equal(pinned.capacity.gufo, 3);
 });
+// @relation(RF-SWT-FLOOR-183, scope=range_end)
 
 test('provider-only selections require one eligible model outside Gufo', async t => {
   const config = await configDir(t);

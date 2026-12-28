@@ -27,8 +27,13 @@ working directory; a parent resumes its original session when a child returns.
   Automatic capacity requires a positive integer; zero never means unlimited here.
 - A provider-only binding also works in agent YAML. For providers other than Gufo,
   Pi must offer exactly one usable text model. Only Gufo supports automatic capacity.
-  Automatic settings refresh at startup and before new submissions, not on a timer.
-  A failed refresh rejects new submissions without replacing the last good snapshot.
+  Startup validates local policy, the Pi installation, working directory, agents
+  and skill grants without requiring a live provider. Model metadata is loaded
+  on demand for the thinking-level catalog. Each new goal or managed reply
+  resolves its root and reachable delegates before durable intake. If discovery
+  fails, retry that submission after restoring the provider; no restart is needed.
+  Other roots can still run. Only pending recovery work retries automatically
+  (1–30 second backoff); saved bindings, cancellation and deadlines still apply.
   Already dispatched goals keep their model; reducing capacity lets current phases
   finish. Let running goals finish before unloading their model in Gufo.
 - Set `defaultWorkingDirectory` in `host.json` to an existing absolute directory

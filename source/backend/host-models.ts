@@ -52,10 +52,11 @@ async function hostPolicy(config: string): Promise<HostPolicy> {
 // @relation(RF-SW-FLOOR-076, scope=range_end)
 
 // @relation(RF-SW-FLOOR-076, scope=range_start, role=Implementation)
-export interface HostPi {
-  executable: string; env: NodeJS.ProcessEnv; version: string;
-  refresh?: () => Promise<HostPi>;
-  defaultWorkingDirectory: string; defaultModel: ModelBinding; capacity: Record<string, number>;
+export interface InstalledPi {
+  executable: string; env: NodeJS.ProcessEnv; version: string; defaultWorkingDirectory: string;
+}
+export interface HostPi extends InstalledPi {
+  defaultModel: ModelBinding; capacity: Record<string, number>;
   // @relation(RF-SW-FLOOR-182, scope=range_start, role=Implementation)
   /** Probe the host Pi for the thinking levels each referenced model offers and caches them. */
   probeThinkingLevels(agents: AgentDefinition[]): Promise<void>;
@@ -66,10 +67,12 @@ export interface HostPi {
 
 // @relation(RF-SW-FLOOR-076, scope=range_start, role=Implementation)
 export async function discoverHostPi(config: string, agents: AgentDefinition[] = []): Promise<HostPi> {
-  return discover(await hostPolicy(config), agents);
+  return (await prepareHostPi(config)).discover(agents);
 }
 
-async function discover(policy: HostPolicy, configuredAgents: AgentDefinition[]): Promise<HostPi> {
+// @relation(RF-SW-FLOOR-199, scope=range_start, role=Implementation)
+export async function prepareHostPi(config: string) {
+  const policy = await hostPolicy(config);
   const env = { ...process.env };
   const home = env.HOME || homedir();
   const configured = policy.defaultWorkingDirectory ?? "$HOME";
@@ -86,11 +89,6 @@ async function discover(policy: HostPolicy, configuredAgents: AgentDefinition[])
   const managed = join(home, ".pi/agent/bin/pi");
   const executable = env.REFAINERY_PI_BIN ??
     (await access(managed, constants.X_OK).then(() => managed, () => "pi"));
-  // Check the backend before starting Pi: an offline Gufo must not incur two discovery timeouts.
-  const automatic = new Set([policy.defaultModel, ...configuredAgents.map(a => a.model)]
-    .flatMap(m => typeof m === "object" && m.model === undefined ? [m.provider] : []));
-  const autoSlots = policy.capacity.gufo === "auto";
-  const props = autoSlots || automatic.has("gufo") ? await gufoProperties(home, env) : undefined;
   // The reported version is recorded for status and catalog reporting only.
   // Any Pi that answers --version is used; discovery itself decides usability.
 // @relation(RF-SW-FLOOR-113, scope=range_start, role=Implementation)
@@ -98,6 +96,21 @@ async function discover(policy: HostPolicy, configuredAgents: AgentDefinition[])
   try { version = (await exec(executable, ["--version"], { env, timeout: 10_000 })).stdout.trim(); }
   catch { throw new Error("Could not run host Pi; check REFAINERY_PI_BIN and PATH"); }
 // @relation(RF-SW-FLOOR-113, scope=range_end)
+  const host = { executable, env, version, defaultWorkingDirectory };
+  return { ...host, discover: (agents: AgentDefinition[]) => discover(host, policy, agents) };
+}
+
+async function discover(host: InstalledPi, policy: HostPolicy, agents: AgentDefinition[]): Promise<HostPi> {
+  const { executable, env } = host;
+  const home = env.HOME || homedir();
+  // Explicit bindings (including recovered ones) do not depend on the host default.
+  const explicit = agents.flatMap(a => typeof a.model === 'object' ? [a.model] : []);
+  const fallback = explicit.length === agents.length && explicit.length ? explicit[0] : policy.defaultModel;
+  const selectors = fallback ? [fallback, ...explicit] : explicit;
+  const gufo = selectors.filter(m => m.provider === 'gufo');
+  const autoSlots = policy.capacity.gufo === 'auto';
+  // Fail fast when we know Gufo is needed, before loading Pi's extensions.
+  let props = gufo.some(m => !m.model || autoSlots) ? await gufoProperties(home, env) : undefined;
   // A neutral cwd avoids loading project-specific model or context state during discovery.
   const rpc = new PiRpc(executable, [...hostResourceFlags, "--offline", "--no-session", "--no-context-files"], home, env);
   let models: PiModel[], selected: PiModel | undefined;
@@ -106,14 +119,17 @@ async function discover(policy: HostPolicy, configuredAgents: AgentDefinition[])
     ({ model: selected } = await rpc.command<{ model?: PiModel }>("get_state"));
   } finally { await rpc.close(); }
 // @relation(RF-SW-FLOOR-113, scope=range_start, role=Implementation)
-  const capacity: Record<string, number> = Object.fromEntries([...new Set(models.map(m => m.provider))].map(id => {
+  if (autoSlots && !fallback && selected?.provider === 'gufo') props ??= await gufoProperties(home, env);
+  const providers = [...new Set(models.map(m => m.provider))].filter(id =>
+    id !== 'gufo' || !autoSlots || props);
+  const capacity: Record<string, number> = Object.fromEntries(providers.map(id => {
     const limit = Object.hasOwn(policy.capacity, id) ? policy.capacity[id] : 1;
     if (typeof limit === "number") return [id, limit];
     const slots = props?.total_slots;
     if (typeof slots !== "number" || !Number.isSafeInteger(slots) || slots < 1) throw new Error("Invalid Gufo total_slots");
     return [id, slots];
   }));
-  if (autoSlots && !capacity.gufo) throw new Error("Gufo is not available in host Pi");
+  if (autoSlots && props && !capacity.gufo) throw new Error("Gufo is not available in host Pi");
   function select({ provider, model }: ModelSelector): ModelBinding {
     if (model !== undefined) return { provider, model };
     if (provider === "gufo") {
@@ -127,9 +143,10 @@ async function discover(policy: HostPolicy, configuredAgents: AgentDefinition[])
     if (!id || ids.size !== 1) throw new Error(`Expected exactly one available text model for ${provider}`);
     return { provider, model: id };
   }
-  const defaultModel = policy.defaultModel ? select(policy.defaultModel) : selected && { provider: selected.provider, model: selected.id };
+  const defaultModel = fallback ? select(fallback) : selected && { provider: selected.provider, model: selected.id };
   if (!defaultModel) throw new Error("No default model is configured in host Pi");
 // @relation(RF-SW-FLOOR-113, scope=range_end)
+// @relation(RF-SW-FLOOR-199, scope=range_end)
   const byKey = new Map(models.map(model => [bindingKey({ provider: model.provider, model: model.id }), model]));
   // @relation(RF-SW-FLOOR-182, scope=range_start, role=Implementation)
   const levels = new Map<string, { levels?: string[]; defaultThinkingLevel?: string }>();
@@ -162,9 +179,7 @@ async function discover(policy: HostPolicy, configuredAgents: AgentDefinition[])
     } finally { await probe.close(true); }
   }
   // @relation(RF-SW-FLOOR-182, scope=range_end)
-  return { executable, env, version, defaultWorkingDirectory, defaultModel,
-    capacity,
-    refresh: autoSlots || automatic.size ? () => discover(policy, configuredAgents) : undefined,
+  return { ...host, defaultModel, capacity,
     // @relation(RF-SW-FLOOR-182, scope=range_start, role=Implementation)
     probeThinkingLevels,
     // @relation(RF-SW-FLOOR-182, scope=range_end)

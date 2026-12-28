@@ -55,6 +55,15 @@ createInterface({ input: process.stdin }).on('line', line => {
   return executable;
 }
 
+function fixturePi(models = []) {
+  return { discover: async () => ({
+    executable: 'false', env: {}, version: '0-fake',
+    get defaultWorkingDirectory() { throw new Error('host unusable'); },
+    defaultModel: { provider: 'fixture', model: 'm' }, capacity: { fixture: 1 },
+    probeThinkingLevels: async () => {}, resolve: list => ({ agents: list, models }),
+  }) };
+}
+
 const until = async predicate => {
   for (let attempt = 0; attempt < 200; attempt++) {
     if (await predicate()) return;
@@ -97,6 +106,8 @@ test('startup discovers the host and refuses to open intake when a granted profi
     await started.start();
     assert.equal(started.enabled(), true);
     assert.equal(started.pi().version, '9.9.9', 'the discovered host version is reported');
+    assert.equal(started.pi().defaultModel, undefined, 'startup does not resolve live models');
+    await started.loadThinkingCatalog();
     assert.deepEqual(started.pi().defaultModel, { provider: 'fixture', model: 'm' });
     const catalog = started.catalog();
     assert.ok(catalog.agents.some(agent => agent.id === 'orchestrator'), 'the catalog exposes the configured roots');
@@ -108,6 +119,35 @@ test('startup discovers the host and refuses to open intake when a granted profi
 });
 // @relation(RF-SWT-FLOOR-152, scope=range_end)
 
+// @relation(RF-SWT-FLOOR-183, scope=range_start, role=Test)
+test('recovery preserves admission order when the first model probe finishes last', async t => {
+  const dispatcher = new RequestDispatcher();
+  const db = CoordinatorState.memory();
+  const agents = await loadAgentConfiguration(config);
+  agents.agents.find(a => a.id === 'alternate').model = { provider: 'fixture', model: 'm' };
+  const ready = [];
+  const scheduler = new ProviderScheduler({ fixture: 1 }, event => {
+    if (event.phase === 'ready') ready.push(event.requestId);
+  });
+  const first = Promise.withResolvers();
+  const pi = fixturePi();
+  const discover = pi.discover;
+  pi.discover = async definitions => {
+    if (definitions[0].id === 'orchestrator') await first.promise;
+    return discover();
+  };
+  dispatcher.runtime = { pi, db, scheduler, agents };
+  t.after(() => dispatcher.stop());
+  const ids = ['orchestrator', 'alternate'].map(rootAgent =>
+    db.submit({ prompt: 'queued', rootAgent, source: 'web' }).request.id);
+  dispatcher.resumeQueue();
+  await new Promise(resolve => setImmediate(resolve));
+  first.resolve();
+  await until(() => !dispatcher.busy());
+  assert.deepEqual(ready, ids);
+});
+// @relation(RF-SWT-FLOOR-183, scope=range_end)
+
 // @relation(RF-SWT-FLOOR-151, scope=range_start, role=Test)
 test('an accepted record launches one task that waits for its provider seat, claims the record, and retires when the run settles', async t => {
   const workspace = await mkdtemp(join(tmpdir(), 'refainery-dispatch-run-'));
@@ -118,16 +158,7 @@ test('an accepted record launches one task that waits for its provider seat, cla
   const agents = await loadAgentConfiguration(config);
   // A host Pi that fails on first use: the run settles without any provider,
   // which is enough to observe seat, claim, and retirement.
-  dispatcher.runtime = {
-    pi: {
-      executable: 'false', env: {}, version: '0-fake',
-      get defaultWorkingDirectory() { throw new Error('host unusable'); },
-      defaultModel: { provider: 'fixture', model: 'm' },
-      capacity: { fixture: 1 },
-      resolve: list => ({ agents: list, models: [] }),
-    },
-    db, scheduler, agents, models: [],
-  };
+  dispatcher.runtime = { pi: fixturePi(), db, scheduler, agents };
   t.after(() => dispatcher.stop());
 
   // Occupy the only provider seat, then accept one background goal.
@@ -165,20 +196,13 @@ test('intake thinking overrides are validated against the reachable tree and mod
   agents.agents.find(agent => agent.id === 'reader').allowedAgents = ['finisher'];
   const scheduler = new ProviderScheduler({ fixture: 1 });
   dispatcher.runtime = {
-    pi: {
-      executable: 'false', env: {}, version: '0-fake',
-      get defaultWorkingDirectory() { throw new Error('host unusable'); },
-      defaultModel: { provider: 'fixture', model: 'm' },
-      capacity: { fixture: 1 },
-      resolve: list => ({ agents: list, models: [] }),
-    },
     db, scheduler, agents,
-    models: [{ id: 'default', provider: 'fixture', modelId: 'm', contextWindow: 65536,
-      reasoning: true, input: ['text'], thinkingLevels: ['off', 'medium'], defaultThinkingLevel: 'medium' }],
+    pi: fixturePi([{ id: 'default', provider: 'fixture', modelId: 'm', contextWindow: 65536,
+      reasoning: true, input: ['text'], thinkingLevels: ['off', 'medium'], defaultThinkingLevel: 'medium' }]),
   };
   t.after(() => dispatcher.stop());
   // The catalog exposes each kind's model and offered thinking levels for intake UIs.
-  assert.deepEqual(dispatcher.thinkingCatalog().find(agent => agent.id === 'orchestrator'), {
+  assert.deepEqual((await dispatcher.loadThinkingCatalog()).find(agent => agent.id === 'orchestrator'), {
     id: 'orchestrator', name: 'Orchestrator', model: { provider: 'fixture', model: 'm' },
     thinkingLevel: null, thinkingLevels: ['off', 'medium'], defaultThinkingLevel: 'medium', allowedAgents: [] });
   // A level the bound model does not offer is rejected before durable intake.

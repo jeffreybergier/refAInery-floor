@@ -361,7 +361,7 @@ async function liveCoordinator(t, agents, capacity = 1, stateDirectory) {
   const db = stateDirectory ? await CoordinatorState.open(stateDirectory) : CoordinatorState.memory();
   const scheduler = new ProviderScheduler({ acme: capacity });
   dispatcher.runtime = {
-    db, scheduler, models: [],
+    db, scheduler,
     agents: { schemaVersion: 3, rootAgent: 'orchestrator', guidance: {}, toolCatalogVersion: 'fixture',
       runtime: { schemaVersion: 1, promptTimeoutMs: 0 },
       agents: agents ?? [
@@ -370,8 +370,8 @@ async function liveCoordinator(t, agents, capacity = 1, stateDirectory) {
         { id: 'drifter', name: 'Drifter', availableTools: ['get_goal', 'update_goal'], allowedAgents: [],
           model: { provider: 'nowhere', model: 'ghost' } },
       ] },
-    pi: { version: 'fixture', defaultModel: { provider: 'acme', model: 'opus' },
-      resolve: (list) => ({ agents: list, models: [] }) },
+    pi: { version: 'fixture', discover: async () => ({ version: 'fixture', defaultModel: { provider: 'acme', model: 'opus' },
+      probeThinkingLevels: async () => {}, resolve: list => ({ agents: list, models: [] }) }) },
   };
   t.after(() => dispatcher.stop());
   return { db, scheduler, dispatcher };

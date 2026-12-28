@@ -54,14 +54,14 @@ async function main() {
       },
       // @relation(RF-SW-FLOOR-107, RF-SW-FLOOR-108, scope=range_end)
       // @relation(RF-SW-FLOOR-109, scope=range_start, role=Implementation)
-      'floor.roots': () => {
+      'floor.roots': async () => {
         const catalog = dispatcher.catalog();
         if (!dispatcher.enabled() || !catalog) throw new SubmissionError(503, 'FLOOR is unavailable.');
         // @relation(RF-SW-FLOOR-182, scope=line, role=Implementation)
         // The agent catalog carries each kind's model, offered thinking levels, and
         // delegation edges so clients can offer per-kind thinking choices at intake.
         return { defaultRoot: catalog.rootAgent, roots: catalog.agents.map(({ id }) => id),
-          agents: dispatcher.thinkingCatalog() };
+          agents: await dispatcher.loadThinkingCatalog() };
       // @relation(RF-SW-FLOOR-182, scope=line, role=Implementation)
       },
       'floor.submit': params => {

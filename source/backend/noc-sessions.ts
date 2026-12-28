@@ -160,7 +160,7 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
         rootAgent: configuration.rootAgent, toolCatalogVersion: configuration.toolCatalogVersion,
         pi: { version: host.version, catalog: catalog ? { probedAt: catalog.probedAt, piVersion: catalog.piVersion } : null },
         agents: configuration.agents.map(({ id, name, model, availableTools, allowedAgents, skills: granted }) => ({
-          id, name, root: roots.has(id), model: typeof model === 'string' ? model : model ? `${model.provider}/${model.model}` : null,
+          id, name, root: roots.has(id), model: typeof model === 'string' ? model : model?.model ? `${model.provider}/${model.model}` : model?.provider ?? null,
           availableTools, allowedAgents, skills: granted ?? null,
         })),
         tools: catalog ? catalog.tools.map(tool => ({ ...tool,

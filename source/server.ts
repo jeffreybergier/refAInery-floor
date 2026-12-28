@@ -468,7 +468,7 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
             catalog: catalog ? { probedAt: catalog.probedAt, piVersion: catalog.piVersion } : null },
           agents: configuration.agents.map(({ id, name, model, availableTools, allowedAgents, skills: granted }) => ({
             id, name, root: roots.has(id),
-            model: typeof model === "string" ? model : model ? `${model.provider}/${model.model}` : null,
+            model: typeof model === "string" ? model : model?.model ? `${model.provider}/${model.model}` : model?.provider ?? null,
             availableTools, allowedAgents, skills: granted ?? null,
           })),
           tools: catalog ? catalog.tools.map(tool => ({ ...tool,

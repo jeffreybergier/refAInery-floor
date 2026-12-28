@@ -189,6 +189,23 @@ async function deployment(t) {
   return { hub, sandbox, keyFile };
 }
 
+// @relation(RF-SYST-045, scope=range_start, role=Test)
+test('headless FLOOR serves NOC without a discoverable Gufo endpoint', { skip }, async t => {
+  const { hub, sandbox, keyFile } = await deployment(t);
+  await writeFile(join(sandbox.config, 'host.json'), JSON.stringify({ schemaVersion: 1,
+    defaultModel: { provider: 'gufo' }, capacity: { gufo: 'auto' } }));
+  const floor = startFloor(t, sandbox, keyFile, hub.port);
+  await floor.ready();
+  await poll('FLOOR registration', async () => (await hub.status()).enabled);
+  assert.deepEqual((await hub.call('floor.roots')).result.roots, ['orchestrator']);
+  const result = await hub.call('floor.submit', { goal: 'Needs Gufo', root: 'orchestrator',
+    priority: 'background', source: 'web', operationId: 'offline-gufo' });
+  assert.equal(result.status, 503);
+  assert.deepEqual((await hub.call('floor.requests')).result, []);
+  assert.deepEqual(await hub.status(), { available: true, enabled: true, busy: false, halted: false });
+});
+// @relation(RF-SYST-045, scope=range_end)
+
 // @relation(RF-SWT-FLOOR-081, scope=range_start, role=Test)
 test('the headless entry point wires the coordinator to the NOC module channel', { skip, timeout: 60000 }, async t => {
   const { hub, sandbox, keyFile } = await deployment(t);

@@ -11,10 +11,11 @@ import { isThinkingLevel, isThinkingOverrideMap, modelBinding, type FrozenModel 
 import { loadAgentConfiguration, selectableRootCatalog, type AgentConfiguration } from "./agent-config.ts";
 import { runAgentTree, type RunOptions } from "./agent-runner.ts";
 import { configRoot, stateRoot, controlDirectory } from "../environment.ts";
-import { discoverHostPi, type HostPi } from "./host-models.ts";
+import { prepareHostPi, type HostPi, type InstalledPi } from "./host-models.ts";
+import { setTimeout as delay } from 'node:timers/promises';
 import { listProfileSkills, skillFlags } from "./pi-skills.ts";
 import { SessionReadState } from "./session-read-state.ts";
-import { coordinatorShutdown, replyCheckpoint, steeringLimit, type SteeringKind, type WorkflowCheckpoint } from "./agent-workflow.ts";
+import { AgentWorkflow, coordinatorShutdown, replyCheckpoint, steeringLimit, type SteeringKind, type WorkflowCheckpoint } from "./agent-workflow.ts";
 import type { ManagedSession } from '../pi-session-marker.ts';
 // @relation(RF-SW-FLOOR-177, RF-SW-FLOOR-178, scope=range_start, role=Implementation)
 import { budgetCheckIntervalMs, budgetElapsedMs, budgetWarningMs, defaultTimeBound, timeBounds, type TimeBound } from "./time-bound.ts";
@@ -46,10 +47,10 @@ export interface WebDispatch {
   /** Active resolved agent configuration for the settings view. */
   agents?(): AgentConfiguration | undefined;
   /** Installed host Pi, used to probe the live tool and skill catalog for the settings view. */
-  pi?(): HostPi | undefined;
+  pi?(): InstalledPi | undefined;
   /** Durable read receipts, stored beside the queue instead of in a database per feature. */
   sessionReads?(): SessionReadState | undefined;
-  followupPi?(): HostPi | undefined;
+  followupPi?(): InstalledPi | undefined;
 }
 export class SubmissionError extends Error {
   readonly status: number;
@@ -58,10 +59,22 @@ export class SubmissionError extends Error {
 // @relation(RF-SW-FLOOR-134, scope=range_end)
 
 // @relation(RF-SW-FLOOR-135, scope=range_start, role=Implementation)
+type Snapshot = { pi: HostPi; agents: AgentConfiguration; models: FrozenModel[] };
+
+function reachable(config: AgentConfiguration, root: string) {
+  const ids = new Set([root]);
+  for (const id of ids) {
+    const agent = config.agents.find(a => a.id === id);
+    if (!agent) throw new Error('Unknown agent in delegation graph');
+    for (const child of agent.allowedAgents) ids.add(child);
+  }
+  return config.agents.filter(a => ids.has(a.id));
+}
+
 /** One coordinator owns storage, intake and all provider capacity pools. */
 export class RequestDispatcher implements WebDispatch {
-  private runtime?: { pi: HostPi; db: CoordinatorState; scheduler: ProviderScheduler; agents: AgentConfiguration;
-    models: FrozenModel[] };
+  private runtime?: { pi: Awaited<ReturnType<typeof prepareHostPi>>; db: CoordinatorState;
+    scheduler: ProviderScheduler; agents: AgentConfiguration };
   private active = new Map<string, { controller: AbortController; done: Promise<void>;
     control?: Parameters<NonNullable<RunOptions["onControl"]>>[0] }>();
   private stopping = false;
@@ -69,8 +82,10 @@ export class RequestDispatcher implements WebDispatch {
   private budgetCheck?: ReturnType<typeof setInterval>;
   private reads?: SessionReadState;
   private shutdown?: Promise<void>;
-  private refresh?: () => Promise<void>;
-  private refreshing?: Promise<void>;
+  private pending = new Map<string, Promise<HostPi>>();
+  private recoveryOrder = Promise.resolve();
+  private catalogSnapshot?: Snapshot;
+  private latest?: HostPi;
 // @relation(RF-SW-FLOOR-135, scope=range_end)
 
   // @relation(RF-SW-FLOOR-036, scope=line, role=Implementation)
@@ -81,10 +96,11 @@ export class RequestDispatcher implements WebDispatch {
   // @relation(RF-SW-FLOOR-182, scope=range_start, role=Implementation)
   /** Per-agent model, thinking-level choices, and delegation edges for the intake UIs. */
   thinkingCatalog() {
-    const runtime = this.runtime;
+    const runtime = this.catalogSnapshot;
     if (!runtime) return [];
+    const { defaultModel } = runtime.pi;
     return runtime.agents.agents.map(agent => {
-      const binding = modelBinding(agent.model, runtime.pi.defaultModel);
+      const binding = modelBinding(agent.model, defaultModel);
       const model = runtime.models.find(candidate =>
         candidate.provider === binding.provider && candidate.modelId === binding.model);
       return { id: agent.id, name: agent.name, model: binding,
@@ -95,8 +111,8 @@ export class RequestDispatcher implements WebDispatch {
     });
   }
   // @relation(RF-SW-FLOOR-182, scope=range_end)
-  agents() { return this.runtime?.agents; }
-  pi() { return this.runtime?.pi; }
+  agents() { return this.catalogSnapshot?.agents ?? this.runtime?.agents; }
+  pi() { return this.latest ?? this.runtime?.pi; }
   activeRequests() { return this.runtime?.db.active() ?? []; }
   onQueueChange(listener: () => void) { return this.runtime?.db.onChange(listener); }
   requestStatus(id: string) { return typeof id === "string" ? this.runtime?.db.get(id) : undefined; }
@@ -139,10 +155,8 @@ export class RequestDispatcher implements WebDispatch {
     // @relation(RF-SW-FLOOR-049, scope=line, role=Implementation)
     const agents = await loadAgentConfiguration(configRoot);
     // @relation(RF-SW-FLOOR-138, scope=range_start, role=Implementation)
-    const pi = await discoverHostPi(configRoot, agents.agents);
-    // @relation(RF-SW-FLOOR-182, scope=line, role=Implementation)
-    await pi.probeThinkingLevels(agents.agents);
-    const { agents: definitions, models } = pi.resolve(agents.agents);
+    const pi = await prepareHostPi(configRoot);
+    const definitions = agents.agents;
     // Unknown skill grants fail startup, before the service can accept work.
     if (definitions.some(agent => agent.skills !== undefined)) {
       const available = await listProfileSkills();
@@ -156,31 +170,56 @@ export class RequestDispatcher implements WebDispatch {
       await db.waitForWorkers();
       // @relation(RF-SW-FLOOR-031, RF-SW-FLOOR-032, scope=line, role=Implementation)
       db.recoverOnStartup();
-      // Resolve frozen bindings before dispatch so a recovering root can enter
-      // the same scheduler queue as new work without a pre-admission await.
-      await pi.probeThinkingLevels(db.active().flatMap(item => item.runId
-        ? db.workflow(item.runId)?.recovery?.configuration.agents ?? [] : []));
       // @relation(RF-SW-FLOOR-010, scope=line, role=Implementation)
-      const scheduler = new ProviderScheduler(pi.capacity);
-      this.runtime = { pi, db, scheduler, agents: { ...agents, agents: definitions }, models };
-      const discover = pi.refresh;
-      if (discover) this.refresh = async () => {
-        const next = await discover();
-        await next.probeThinkingLevels(agents.agents);
-        const resolved = next.resolve(agents.agents);
-        if (!this.enabled()) throw new Error("Coordinator stopped");
-        // Replace the snapshot, not the live pools or a running goal's configuration.
-        for (const [provider, limit] of Object.entries(next.capacity)) {
-          if (limit !== this.runtime!.pi.capacity[provider]) scheduler.resize(provider, limit);
-        }
-        this.runtime = { pi: next, db, scheduler, agents: { ...agents, agents: resolved.agents }, models: resolved.models };
-      };
+      const scheduler = new ProviderScheduler({});
+      this.runtime = { pi, db, scheduler, agents };
       // @relation(RF-SW-FLOOR-178, scope=line, role=Implementation)
       this.budgetCheck = setInterval(() => this.checkTimeBounds(), budgetCheckIntervalMs);
       this.budgetCheck.unref();
     } catch (error) { db.close(); throw error; }
   }
   // @relation(RF-SW-FLOOR-049, RF-SW-FLOOR-032, RF-SW-FLOOR-135, scope=range_end)
+  // @relation(RF-SW-FLOOR-199, scope=range_start, role=Implementation)
+  private async resolveModels(config: AgentConfiguration, root?: string): Promise<Snapshot> {
+    const { pi, scheduler } = this.runtime!;
+    const definitions = root ? reachable(config, root) : config.agents;
+    // Share only identical in-flight probes. Each admitted run keeps its own snapshot.
+    const key = JSON.stringify(definitions.map(a => a.model));
+    let pending = this.pending.get(key);
+    if (!pending) {
+      pending = pi.discover(definitions).then(async host => {
+        await host.probeThinkingLevels(definitions);
+        return host;
+      }).finally(() => this.pending.delete(key));
+      this.pending.set(key, pending);
+    }
+    let host, resolved;
+    try {
+      host = await pending;
+      // Do not share grants, prompts or frozen configuration between callers.
+      resolved = host.resolve(definitions);
+    } catch {
+      throw new SubmissionError(503, 'Required provider discovery failed. Check the provider and Pi model catalog.');
+    }
+    if (!this.enabled()) throw new SubmissionError(503, 'Coordinator stopped.');
+    if (root) {
+      for (const provider of new Set(resolved.models.map(m => m.provider))) {
+        scheduler.resize(provider, host.capacity[provider]!);
+      }
+      this.catalogSnapshot = undefined;
+    }
+    this.latest = host;
+    return { pi: host, agents: { ...config, agents: resolved.agents }, models: resolved.models };
+  }
+
+  async loadThinkingCatalog() {
+    if (!this.catalogSnapshot && this.enabled()) {
+      try { this.catalogSnapshot = await this.resolveModels(this.runtime!.agents); }
+      catch { return []; } // Roots remain selectable even when no live metadata is available.
+    }
+    return this.thinkingCatalog();
+  }
+  // @relation(RF-SW-FLOOR-199, scope=range_end)
   // @relation(RF-SW-FLOOR-032, scope=line, role=Implementation)
   resumeQueue() {
     // @relation(RF-SW-FLOOR-032, scope=range_start, role=Implementation)
@@ -242,15 +281,6 @@ export class RequestDispatcher implements WebDispatch {
     // @relation(RF-SW-FLOOR-139, scope=range_end)
     // @relation(RF-SW-FLOOR-036, scope=line, role=Implementation)
     if (!this.enabled()) throw new SubmissionError(503, "The coordinator is not ready to accept submissions.");
-    if (this.refresh) {
-      try {
-        this.refreshing ??= this.refresh().finally(() => { this.refreshing = undefined; });
-        await this.refreshing;
-      } catch {
-        throw new SubmissionError(503, "Automatic provider discovery failed. Check the provider and Pi model catalog.");
-      }
-      if (!this.enabled()) throw new SubmissionError(503, "The coordinator is not ready to accept submissions.");
-    }
     // @relation(RF-SW-FLOOR-136, scope=line, role=Implementation)
     const catalog = this.catalog()!;
     // @relation(RF-SW-FLOOR-005, scope=range_start, role=Implementation)
@@ -262,22 +292,15 @@ export class RequestDispatcher implements WebDispatch {
     // @relation(RF-SW-FLOOR-183, scope=range_start, role=Implementation)
     // Every override must name an agent reachable from the selected root and a level
     // its bound model actually offers; anything else is rejected before durable intake.
+    const snapshot = await this.resolveModels(this.runtime!.agents, rootAgent);
     if (options.thinkingLevels !== undefined) {
-      const { agents: definitions, models } = this.runtime!;
-      const seen = new Set<string>([rootAgent]);
-      const queue = [rootAgent];
-      while (queue.length) {
-        const kind = queue.shift();
-        for (const child of definitions.agents.find(agent => agent.id === kind)?.allowedAgents ?? []) {
-          if (!seen.has(child)) { seen.add(child); queue.push(child); }
-        }
-      }
+      const { agents: definitions, models } = snapshot;
       for (const [kind, level] of Object.entries(options.thinkingLevels)) {
         const agent = definitions.agents.find(candidate => candidate.id === kind);
-        if (!agent || !seen.has(kind) || !isThinkingLevel(level)) {
+        if (!agent || !isThinkingLevel(level)) {
           throw new SubmissionError(400, `Choose a thinking level for an agent reachable from root ${rootAgent}.`);
         }
-        const binding = modelBinding(agent.model, this.runtime!.pi.defaultModel);
+        const binding = modelBinding(agent.model, snapshot.pi.defaultModel);
         const model = models.find(candidate => candidate.provider === binding.provider && candidate.modelId === binding.model);
         if (model?.thinkingLevels && !model.thinkingLevels.includes(level)) {
           throw new SubmissionError(400, `Thinking level ${level} is not available on ${binding.provider}/${binding.model}.`);
@@ -296,7 +319,7 @@ export class RequestDispatcher implements WebDispatch {
         thinkingLevels: options.thinkingLevels }, command);
       // @relation(RF-SW-FLOOR-004, RF-SW-FLOOR-030, scope=range_end)
       // @relation(RF-SW-FLOOR-140, scope=line, role=Implementation)
-      if (item.status === "queued") this.launch(item);
+      if (item.status === "queued") this.launch(item, snapshot);
       // @relation(RF-SW-FLOOR-030, RF-SW-FLOOR-177, scope=line, role=Implementation)
       return { requestId: item.request.id, runId: item.runId, status: item.status, timeBound: item.request.timeBound };
     // @relation(RF-SW-FLOOR-141, scope=range_start, role=Implementation)
@@ -312,13 +335,13 @@ export class RequestDispatcher implements WebDispatch {
   }
   // @relation(RF-SW-FLOOR-141, scope=range_end)
   // @relation(RF-SW-FLOOR-140, scope=range_start, role=Implementation)
-  private launch(item: QueueItem) {
+  private launch(item: QueueItem, snapshot?: Snapshot) {
     // @relation(RF-SW-FLOOR-036, scope=line, role=Implementation)
     if (!this.enabled() || this.active.has(item.request.id)) return;
     const controller = new AbortController();
     const task = { controller, done: Promise.resolve(), control: undefined as Parameters<NonNullable<RunOptions["onControl"]>>[0] | undefined };
     this.active.set(item.request.id, task);
-    task.done = this.execute(item, controller.signal, control => {
+    task.done = this.execute(item, snapshot, controller.signal, control => {
       task.control = control;
       this.checkTimeBound(item.request.id);
     }).catch(() => this.halt()).finally(() => {
@@ -327,19 +350,48 @@ export class RequestDispatcher implements WebDispatch {
   }
   // @relation(RF-SW-FLOOR-140, scope=range_end)
   // @relation(RF-SW-FLOOR-140, scope=range_start, role=Implementation)
-  private async execute({ request, runId }: QueueItem, signal: AbortSignal, onControl: RunOptions["onControl"]) {
-    const { pi, db, scheduler, agents, models } = this.runtime!;
+  private async execute({ request, runId }: QueueItem, snapshot: Snapshot | undefined, signal: AbortSignal, onControl: RunOptions["onControl"]) {
+    const { db, scheduler, agents } = this.runtime!;
     let slot: ReturnType<ProviderScheduler["session"]> | undefined;
     try {
       const checkpoint = runId ? db.workflow(runId) : undefined;
       if (runId && (!checkpoint?.recovery || checkpoint.status !== "running" || checkpoint.requestId !== request.id)) {
         throw new Error("Invalid saved workflow");
       }
-      // @relation(RF-SW-FLOOR-182, scope=line, role=Implementation)
-      const runModels = checkpoint?.recovery ? pi.resolve(checkpoint.recovery.configuration.agents).models : models;
       const rootId = checkpoint?.reply?.agentId ?? 'agent-001';
       const rootKind = checkpoint?.reply ? checkpoint.agents.find(agent => agent.id === rootId)?.agent : request.rootAgent;
-      const definition = (checkpoint?.recovery?.configuration ?? agents).agents.find(a => a.id === rootKind);
+      // @relation(RF-SW-FLOOR-199, scope=range_start, role=Implementation)
+      const config = checkpoint?.recovery?.configuration ?? agents;
+      if (!rootKind || !config.agents.some(a => a.id === rootKind)) throw new Error('Missing saved root');
+      if (!snapshot && checkpoint) {
+        // Keep deadlines and steering live even before a provider can admit the run.
+        const workflow = new AgentWorkflow(db, request, config, checkpoint.recovery!.cwd, checkpoint);
+        onControl?.({ workflow, skipUnstarted() {}, interruptBranch() {} });
+      }
+      if (!snapshot) {
+        // Probe concurrently, but enter the scheduler in resumeQueue order.
+        // An unavailable provider yields its turn before backing off.
+        const previous = this.recoveryOrder;
+        let release!: () => void;
+        const turn = new Promise<void>(resolve => { release = resolve; });
+        this.recoveryOrder = previous.then(() => turn);
+        try {
+          for (let wait = 1000; !snapshot; wait = Math.min(wait * 2, 30000)) {
+            signal.throwIfAborted();
+            try { snapshot = await this.resolveModels(config, rootKind); }
+            catch (error) {
+              release();
+              if (!(error instanceof SubmissionError) || !this.enabled()) throw error;
+              await delay(wait, undefined, { signal });
+            }
+          }
+          await previous;
+        } finally { release(); }
+      }
+      signal.throwIfAborted();
+      const { pi, models: runModels } = snapshot;
+      const definition = snapshot.agents.agents.find(a => a.id === rootKind);
+      // @relation(RF-SW-FLOOR-199, scope=range_end)
       if (!definition) throw new Error("Root agent does not exist");
       const binding = modelBinding(definition.model, pi.defaultModel);
       slot = scheduler.session({ requestId: request.id, agentId: rootId, provider: binding.provider,
@@ -351,7 +403,7 @@ export class RequestDispatcher implements WebDispatch {
       // @relation(RF-SW-FLOOR-036, RF-SW-FLOOR-032, scope=line, role=Implementation)
       if (!this.enabled() || (!checkpoint && !db.claim(request.id))) return;
       const options: RunOptions = { db, request, pi, models: runModels, signal, checkpoint, onControl,
-        checkBudget: () => this.checkTimeBound(request.id), configuration: agents,
+        checkBudget: () => this.checkTimeBound(request.id), configuration: checkpoint ? agents : snapshot.agents,
         // @relation(RF-SW-FLOOR-183, scope=line, role=Implementation)
         thinkingLevels: request.thinkingLevels,
         execution: { scheduler, priority: request.priority, initialSlot: slot } };
@@ -412,6 +464,8 @@ export class RequestDispatcher implements WebDispatch {
     }
     // The terminal checkpoint can land just before the old Pi writer closes.
     await this.active.get(context.row.request.id)?.done;
+    if (!this.enabled()) throw new SubmissionError(503, 'FLOOR is not ready to accept replies.');
+    const snapshot = await this.resolveModels(this.runtime!.agents, context.target.agent);
     const duplicate = this.replay('reply', key);
     if (duplicate) return duplicate;
     const current = this.replyContext(marker);
@@ -419,11 +473,11 @@ export class RequestDispatcher implements WebDispatch {
         current.target.sessionFile !== file || current.previous.recovery!.cwd !== cwd) {
       throw new SubmissionError(409, 'This managed session is no longer available for a reply.');
     }
-    const { db, agents } = this.runtime!;
+    const { db } = this.runtime!;
     const { row, previous } = current;
-    const checkpoint = replyCheckpoint(previous, row.request, agents, marker.agentId, operationId, message, row.status);
+    const checkpoint = replyCheckpoint(previous, row.request, snapshot.agents, marker.agentId, operationId, message, row.status);
     const receipt = db.reopenForReply(checkpoint, key);
-    this.launch(db.get(row.request.id)!);
+    this.launch(db.get(row.request.id)!, snapshot);
     return receipt;
   }
 
@@ -527,6 +581,8 @@ export class RequestDispatcher implements WebDispatch {
       await this.reads?.close();
       this.reads = undefined;
       this.runtime?.db.close();
+      this.catalogSnapshot = undefined;
+      this.latest = undefined;
       this.runtime = undefined;
     })();
     return this.shutdown;
