@@ -59,6 +59,12 @@ const [root, ...children] = state.agents;
 assert.equal(root.agent, 'programmer');
 assert.equal(children.length, 2);
 assert.equal(new Set(state.agents.map(a => a.sessionId)).size, 3);
+// Accept either a bare value or the worked expression Gufo sometimes
+// includes. Do not match a later label's value or a substring of a number.
+function hasResult(text, label, value) {
+  const normalized = text.replace(/[*`_]/g, '').replace(/(\d),(?=\d{3}\b)/g, '$1');
+  return new RegExp(`\\b${label}\\b[ \\t:=–—]*(?:[\\d ×x+.-]+=[ \\t]*)?${value}\\b(?!\\.\\d)`, 'i').test(normalized);
+}
 const expected = new Map([['ALPHA', 703], ['BETA', 943]]);
 for (const agent of state.agents) {
   assert.equal(agent.result.status, 'complete');
@@ -72,8 +78,8 @@ for (const agent of state.agents) {
     assert.equal(agent.parentId, root.id);
     assert.equal(agent.agent, 'worker');
     assert.equal(calls.length, 0);
-    const label = [...expected.keys()].find(label => agent.result.report.includes(label));
-    assert(label && agent.result.report.includes(String(expected.get(label))));
+    const label = [...expected.keys()].find(label => hasResult(agent.result.report, label, expected.get(label)));
+    assert(label, 'Missing or incorrect worker calculation');
     expected.delete(label);
     continue;
   }
@@ -87,7 +93,9 @@ for (const agent of state.agents) {
     return data?.event === 'agent_returned' ? data.children ?? [data] : [];
   });
   for (const child of children) assert.equal(reports.filter(r => r.agentInstanceId === child.id && r.report === child.result.report).length, 1);
-  for (const [label, value] of [...expected, ['TOTAL', 1646]]) assert.match(agent.result.report.replaceAll(',', ''), new RegExp(`${label}[^0-9]*${value}\\b`));
+  for (const [label, value] of [...expected, ['TOTAL', 1646]]) {
+    assert(hasResult(agent.result.report, label, value), `Missing or incorrect ${label}`);
+  }
 }
 assert.equal(expected.size, 0);
 // HELM consumes this same session projection. Check the surfaced result,
