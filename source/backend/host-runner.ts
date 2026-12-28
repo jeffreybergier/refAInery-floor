@@ -20,6 +20,7 @@ type BoundAction = (sessionId: string, callId: string, name: string, args: Recor
 interface AgentSessionBinding {
   instanceId: string;
   action: BoundAction;
+  reports: () => unknown;
   yielded: () => boolean;
   resumeFile?: string;
 }
@@ -47,7 +48,7 @@ export class HostAdapter {
     const rootId = this.workflow.rootId ?? 'agent-001';
     const slot = binding.instanceId === rootId
       ? this.execution.initialSlot : this.execution.scheduler.session({ requestId: this.workflow.state.requestId,
-        agentId: binding.instanceId, provider: model.provider, model: model.modelId, priority: this.execution.priority });
+        agentId: binding.instanceId, provider: model.provider, model: model.modelId, priority: 'agent' });
     let tmp: string | undefined;
     const instance = this.workflow.instance(binding.instanceId);
     const sessionId = instance.sessionId ?? `${this.workflow.state.runId}-${name}`;
@@ -86,6 +87,14 @@ export class HostAdapter {
         if (!ready || !worker) throw new Error("Pi worker is not initialized");
         if (["phase", "steering", "steeringContext", "tool"].includes(request.type)) this.checkBudget();
         if (request.type === "phase") return worker.startPhase();
+        if (request.type === 'reports') {
+          worker.assertActive();
+          this.checkBudget();
+          const result = binding.reports();
+          if (result) return { result };
+          if (typeof request.assistantEntryId !== 'string' || !request.assistantEntryId) throw new Error('Missing tool round');
+          return { park: worker.yieldIfBlockingChild(request.assistantEntryId) };
+        }
         // @relation(RF-SW-FLOOR-179, scope=range_start, role=Implementation)
         if (request.type === "steering" || request.type === "steeringContext") {
           worker.assertActive();
@@ -166,7 +175,7 @@ export class UnexpectedPiAbort extends Error {
 
 export class HostConversation {
   private last?: PersistedMessage;
-  private handoff?: { assistantEntryId: string; controlledAbort: boolean };
+  private handoff?: { assistantEntryId: string; controlledAbort: boolean; park?: boolean };
   private settled: readonly PersistedMessage[] = [];
   private aborting?: Promise<void>;
   private phase?: LifecycleInput;
@@ -190,11 +199,20 @@ export class HostConversation {
   }
   get settlementMessages() { return this.settled; }
   get endedWithText() { return this.last?.role === "assistant" && this.last.stopReason === "stop"; }
+  get shouldPark() { return this.handoff?.park === true; }
+  yieldIfBlockingChild(assistantEntryId: string) {
+    if (!this.slot.blocksChild(this.flow.instance(this.binding.instanceId).waitingFor)) return false;
+    // As with mixed spawns, end only after the entire Pi tool round. The
+    // caller verifies this exact turn in native history before parking.
+    this.handoff = { assistantEntryId, controlledAbort: true, park: true };
+    return true;
+  }
   stageHandoff(assistantEntryId: string, controlledAbort: boolean) {
     this.assertActive();
     if (this.handoff || !this.binding.yielded()) throw new Error("Unexpected Pi handoff");
     this.flow.recordHandoff(this.binding.instanceId, assistantEntryId);
-    this.handoff = { assistantEntryId, controlledAbort };
+    this.handoff = { assistantEntryId, controlledAbort,
+      park: this.slot.blocksChild(this.flow.instance(this.binding.instanceId).waitingFor) };
   }
   assertActive() {
     // @relation(RF-SW-FLOOR-082, scope=line, role=Implementation)
@@ -209,7 +227,7 @@ export class HostConversation {
     this.flow.recordInference(this.binding.instanceId);
     const scope = this.flow.configuration;
     const harnessPrompt = phase.harness ? phase.message.text : undefined;
-    const text: string[] = harnessPrompt === undefined ? [] : [harnessPrompt];
+    const text: string[] = harnessPrompt ? [harnessPrompt] : [];
     if (phase.event === 'reply') text.push('The operator has sent a new message in this managed conversation. Address it as the current assignment.');
     if (phase.data !== undefined) text.push(scope.guidance.childResultPrefix + JSON.stringify(phase.data));
     return text.length ? { customType: phase.data !== undefined ? "refainery-child-result" : "refainery-lifecycle",
@@ -305,7 +323,7 @@ export class HostConversation {
         this.flow.budgetPhaseEnd?.();
       } finally {
         // @relation(RF-SW-FLOOR-011, scope=line, role=Implementation)
-        this.slot.release();
+        this.slot.release(this.handoff !== undefined);
       }
     }
   }

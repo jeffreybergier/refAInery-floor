@@ -7,8 +7,8 @@ import { createWorkflowExtension } from '../source/extensions/workflow.ts';
 import { fixtureGuidance } from './helpers/guidance.mjs';
 
 const descriptions = fixtureGuidance.toolDescriptions;
-const names = ['get_goal', 'update_goal', 'spawn_agent', 'list_agents'];
-const contract = ['get_goal', 'list_agents', 'update_goal', 'spawn_agent'];
+const names = ['get_goal', 'update_goal', 'spawn_agent', 'list_agents', 'wait_agent'];
+const contract = ['get_goal', 'list_agents', 'wait_agent', 'update_goal', 'spawn_agent'];
 function register(allowed = names, host = async () => ({ saved: true }), ids = ['worker']) {
   const tools = [];
   createWorkflowExtension(Type, allowed, host, ids, descriptions)({ registerTool: tool => tools.push(tool) });
@@ -28,12 +28,12 @@ test('agents expose only configured workflow tools and delegation choices', () =
 });
 
 // @relation(RF-SWT-FLOOR-029, scope=line, role=Test)
-test('only delegation yields; status submission permits a final answer', async () => {
+test('delegation and waiting yield; status submission permits a final answer', async () => {
   const calls = [];
   const tools = register(names, async (...args) => { calls.push(args); return { saved: true }; });
   for (const tool of tools) {
     const result = await tool.execute('call-1', {});
-    assert.equal(result.terminate, tool.name === 'spawn_agent');
+    assert.equal(result.terminate, ['spawn_agent', 'wait_agent'].includes(tool.name));
     assert.deepEqual(result.details, { saved: true });
     assert.equal(calls.at(-1)[1], tool.name);
   }

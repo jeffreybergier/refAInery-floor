@@ -2,7 +2,7 @@ import type { ToolRegistry } from "./pi-api.ts";
 import type { Type as SchemaType, TSchema } from "typebox";
 
 // Workflow names and descriptions are user-authored. Ask before revising them.
-export const workflowToolNames = ["get_goal", "list_agents", "update_goal", "spawn_agent"] as const;
+export const workflowToolNames = ["get_goal", "list_agents", "wait_agent", "update_goal", "spawn_agent"] as const;
 type Action = typeof workflowToolNames[number];
 type Host = (callId: string, name: Action, args: Record<string, unknown>) => Promise<unknown>;
 
@@ -16,6 +16,7 @@ export function createWorkflowExtension(
   const parameters = {
     get_goal: empty,
     list_agents: empty,
+    wait_agent: empty,
     update_goal: Type.Object({ status: Type.Union([
       Type.Literal("complete"), Type.Literal("failed"), Type.Literal("blocked"),
     ]) }, { additionalProperties: false }),
@@ -34,7 +35,7 @@ export function createWorkflowExtension(
         parameters: parameters[name], executionMode: "sequential",
         async execute(callId, args) {
           const saved = await host(callId, name, args as Record<string, unknown>);
-          return { content: [{ type: "text", text: JSON.stringify(saved) }], details: saved, terminate: name === "spawn_agent" };
+          return { content: [{ type: "text", text: JSON.stringify(saved) }], details: saved, terminate: name === "spawn_agent" || name === "wait_agent" };
         },
       });
     }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ProviderScheduler } from '../source/backend/scheduler.ts';
+import { ProviderScheduler, priorities } from '../source/backend/scheduler.ts';
 
 function fixture() {
   const events = [];
@@ -40,6 +40,25 @@ test('admission uses priority then FIFO, including a resumed parent', async () =
   first.close(); await returned;
   parent.close(); await bg;
   background.close();
+});
+
+// @relation(RF-SWT-FLOOR-003, scope=line, role=Test)
+test('agent is an internal FIFO tier below every request, including a newly waking root', async () => {
+  assert(!priorities.includes('agent'));
+  const { slot } = fixture();
+  const active = slot('running', 'agent'), first = slot('first', 'agent'), second = slot('second', 'agent');
+  const background = slot('background', 'background');
+  await active.acquire();
+  const a = first.acquire(), b = second.acquire();
+  active.release();
+  // Settlement wakes the parent after the child releases its seat.
+  await Promise.resolve();
+  await background.acquire();
+  assert(!first.held && !second.held);
+  background.release(); await a;
+  assert(!second.held);
+  first.close(); await b;
+  second.close(); active.close(); background.close();
 });
 
 test('cancelled waiters leave capacity untouched and stopping keeps active leases until release', async () => {

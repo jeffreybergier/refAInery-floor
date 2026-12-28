@@ -332,10 +332,11 @@ test('per-agent steering reaches only the addressed running child, not the queue
     if (n === 2) return { name: 'bash', args: { command: 'touch child-tool-started; while [ ! -f release-child ]; do sleep .03; done; touch child-tool-done' } };
     if (n === 3) { assert.match(context, new RegExp(marker)); await access(join(f.workspace, 'child-tool-done')); return complete('First branch report'); }
     // The queued sibling and the waiting root never receive the instruction.
-    if (n === 4) { assert.doesNotMatch(context, new RegExp(marker)); assert.match(context, /Assignment: Queued branch/); return complete('Queued branch report'); }
-    if (n === 5) { assert.doesNotMatch(context, new RegExp(marker)); assert.match(context, /First branch report.*Queued branch report/); return [delegate('New branch')]; }
     assert.doesNotMatch(context, new RegExp(marker));
-    return n === 6 ? complete('New branch report') : complete('Root report');
+    if (n === 4) { assert.match(context, /First branch report/); return { text: 'Wait for queued branch.' }; }
+    if (n === 5) { assert.match(context, /Assignment: Queued branch/); return complete('Queued branch report'); }
+    if (n === 6) { assert.match(context, /First branch report.*Queued branch report/); return [delegate('New branch')]; }
+    return n === 7 ? complete('New branch report') : complete('Root report');
   });
   const config = join(f.config, 'agents', 'child.yaml');
   await writeFile(config, (await readFile(config, 'utf8')).replace('  - update_goal', '  - update_goal\n  - bash'));
@@ -358,7 +359,7 @@ test('per-agent steering reaches only the addressed running child, not the queue
   await writeFile(join(f.workspace, 'release-child'), '');
   const finished = await until(async () => { const state = await desk.state(); return state.status === 'completed' && state; });
   assert.deepEqual(finished.steering[0].targets, [{ id: 'agent-002', title: 'First branch', state: 'delivered', skipped: false }]);
-  assert.equal(f.calls.length, 7);
+  assert.equal(f.calls.length, 8);
   assert.deepEqual(f.fixtureErrors, []);
   // A finished request steers nothing again, for any agent.
   assert.equal((await desk.steer('agent-001', 'after', marker)).status, 409);
@@ -1206,7 +1207,8 @@ test('restart resumes a waiting parent and unfinished child without rerunning co
     ];
     const messages = JSON.stringify(call.body.messages);
     if (n === 2) { assert.match(messages, /Finish child A/); return complete('saved child A report'); }
-    if (n === 3) { assert.match(messages, /Hold child B/); await held; }
+    if (n === 3) { assert.match(messages, /saved child A report/); return { text: 'Wait for the other child report.' }; }
+    if (n === 4) { assert.match(messages, /Hold child B/); await held; }
     if (messages.includes('Act as the child fixture')) {
       assert.match(messages, /Hold child B.*FLOOR restarted/);
       return complete('saved child B report');
@@ -1219,7 +1221,7 @@ test('restart resumes a waiting parent and unfinished child without rerunning co
   t.after(release);
   await f.start();
   const { requestId } = await f.submit('Finish both delegated assignments.');
-  await until(() => f.calls.length === 3);
+  await until(() => f.calls.length === 4);
   const { runId } = await f.item(requestId);
   await f.stop(); await f.start();
   const result = await f.settled(requestId);
@@ -1599,6 +1601,98 @@ test('every root outcome stops live workers, releases seats, and never resumes t
   });
 });
 
+async function enableAsyncDelegation(f) {
+  const path = join(f.config, 'agents', 'parent.yaml');
+  await writeFile(path, (await readFile(path, 'utf8')).replace('  - spawn_agent', '  - spawn_agent\n  - wait_agent\n  - list_agents'));
+}
+
+// @relation(RF-SWT-FLOOR-166, scope=line, role=Test)
+for (const explicit of [true, false]) test(`single-seat parent can work after spawn then ${explicit ? 'wait_agent' : 'implicitly wait'}`, { timeout: 25000 }, async t => {
+  const f = await fixture(t, (call, n) => {
+    const text = contextText(call);
+    if (n === 1) return delegate('One');
+    if (n === 2) {
+      assert(toolNames(call).includes('wait_agent'));
+      assert.doesNotMatch(text, /Child done/);
+      return explicit ? { name: 'wait_agent', args: {} } : { text: 'Waiting for One.' };
+    }
+    if (n === 3) { assert.match(text, /Assignment: One/); return { text: 'Child done' }; }
+    assert.equal(n, 4);
+    assert.equal(text.split('Child done').length, 2);
+    return complete('Parent done');
+  });
+  await enableAsyncDelegation(f); await f.start();
+  const { requestId } = await f.submit('Exercise one seat');
+  assert.equal((await f.settled(requestId)).status, 'completed');
+  assert.deepEqual(f.fixtureErrors, []);
+  assert.equal(f.calls.length, 4);
+});
+
+// @relation(RF-SWT-FLOOR-165, scope=line, role=Test)
+test('a parent receives child evidence at a tool boundary while doing independent work', { timeout: 25000 }, async t => {
+  let parentTurns = 0;
+  const f = await fixture(t, async call => {
+    const text = contextText(call);
+    if (text.includes('Act as the child fixture')) return { text: 'Independent evidence' };
+    if (++parentTurns === 1) return delegate('Concurrent');
+    if (parentTurns === 2) {
+      assert.doesNotMatch(text, /Independent evidence/);
+      const db = new DatabaseSync(f.database, { readOnly: true });
+      try { await until(() => db.prepare(`SELECT 1 FROM runs WHERE json_extract(checkpoint, '$.agents[1].status')='completed'`).get()); }
+      finally { db.close(); }
+      return { name: 'get_goal', args: {} };
+    }
+    assert.equal(text.split('Independent evidence').length, 2);
+    return complete('Both done');
+  }, { capacity: 2 });
+  await enableAsyncDelegation(f); await f.start();
+  const { requestId } = await f.submit('Exercise concurrency');
+  assert.equal((await f.settled(requestId)).status, 'completed');
+  assert.deepEqual(f.fixtureErrors, []);
+  assert.equal(parentTurns, 3);
+});
+
+// @relation(RF-SWT-FLOOR-166, scope=line, role=Test)
+for (const explicit of [true, false]) test(`four orchestrators free all four seats before any child finishes (explicit=${explicit})`, { timeout: 45000 }, async t => {
+  const parents = new Set(), workers = new Set();
+  const spawn = Promise.withResolvers(), finish = Promise.withResolvers();
+  const f = await fixture(t, async call => {
+    const text = contextText(call);
+    const label = text.match(/job_[1-4]/)?.[0];
+    assert(label);
+    if (text.includes('Act as the child fixture')) {
+      workers.add(label);
+      await finish.promise;
+      return { text: `Result for ${label}` };
+    }
+    if (!parents.has(label)) {
+      parents.add(label);
+      await spawn.promise;
+      return delegate(label);
+    }
+    if (!text.includes(`Result for ${label}`)) {
+      assert(f.calls.length < 20, 'parents must not spin polling a starved child');
+      return { name: explicit ? 'wait_agent' : 'list_agents', args: {} };
+    }
+    assert.match(text, /agent_returned/);
+    assert(text.includes(`Result for ${label}`));
+    return complete(`Finished ${label}`);
+  }, { capacity: 4 });
+  t.after(() => { spawn.resolve(); finish.resolve(); });
+  await enableAsyncDelegation(f); await f.start();
+  const jobs = await Promise.all([1, 2, 3, 4].map(i => f.submit(`job_${i}`)));
+  await until(() => parents.size === 4);
+  spawn.resolve();
+  await until(() => workers.size === 4);
+  const db = new DatabaseSync(f.database, { readOnly: true });
+  try {
+    assert.equal(db.prepare(`SELECT count(*) AS n FROM runs WHERE json_extract(checkpoint, '$.agents[0].status')='waiting'`).get().n, 4);
+  } finally { db.close(); }
+  finish.resolve();
+  for (const job of jobs) assert.equal((await f.settled(job.requestId)).status, 'completed');
+  assert.deepEqual(f.fixtureErrors, []);
+});
+
 // @relation(RF-SWT-FLOOR-165, RF-SWT-FLOOR-166, RF-SWT-FLOOR-169, RF-SWT-FLOOR-170, scope=line, role=Test)
 test('a woken parent queues normally, coalesces reports at admission, and records its roster read', { timeout: 30_000 }, async t => {
   const first = Promise.withResolvers(), second = Promise.withResolvers(), rival = Promise.withResolvers();
@@ -1616,27 +1710,24 @@ test('a woken parent queues normally, coalesces reports at admission, and record
       return { name: 'list_agents', args: {} };
     }
     return [delegate('First delegate'), delegate('Second delegate')];
-  }, { capacity: 1 });
+  }, { capacity: 2 });
   t.after(() => { first.resolve(); second.resolve(); rival.resolve(); });
   const config = join(f.config, 'agents', 'parent.yaml');
   await writeFile(config, (await readFile(config, 'utf8')).replace('  - update_goal', '  - update_goal\n  - list_agents'));
   await f.start();
   const { requestId } = await f.submit('Schedule wake-ups normally.');
-  await until(() => f.calls.length === 2);
-  // The second child and this same-priority request were queued before
-  // the first child settled, so both run before the root's wake-up.
+  await until(() => f.calls.length === 3);
+  // Both seats are occupied. The earlier root queues before this parent wakes.
   const { requestId: competing } = await f.submit('Earlier competing goal');
   first.resolve();
-  await until(() => f.calls.length === 3);
-  assert.match(contextText(f.calls[2]), /Assignment: Second delegate/);
-  second.resolve();
   await until(() => f.calls.length === 4);
   assert.match(contextText(f.calls[3]), /Earlier competing goal/);
   const { requestId: urgent } = await f.submit('Higher priority goal', 'user-interactive');
   assert.equal(f.calls.length, 4, 'the urgent goal cannot preempt the running rival');
-  rival.resolve();
+  second.resolve();
   await until(() => f.calls.length >= 5);
   assert.match(contextText(f.calls[4]), /Higher priority goal/);
+  rival.resolve();
   assert.equal((await f.settled(competing)).status, 'completed');
   assert.equal((await f.settled(urgent)).status, 'completed');
   assert.equal((await f.settled(requestId)).status, 'completed');

@@ -138,6 +138,9 @@ export default async function hostPi(pi: PiExtension) {
       if (calls.length !== 1 && calls.some(c => c.name === "update_goal")) {
         return { block: true, reason: "Call update_goal separately from all other tools." };
       }
+      if (calls.length !== 1 && calls.some(c => c.name === 'wait_agent')) {
+        return { block: true, reason: 'Call wait_agent separately from all other tools.' };
+      }
       // @relation(RF-SW-FLOOR-016, scope=range_end)
     }
     if (event.toolName === "bash") (event.input as { timeout?: number }).timeout ??= 30;
@@ -152,7 +155,7 @@ export default async function hostPi(pi: PiExtension) {
       }
     }
     if (running && !terminal && !failed && !ctx.signal?.aborted &&
-        event.toolResults.some(result => result.toolName === "spawn_agent" && !result.isError)) {
+        event.toolResults.some(result => ['spawn_agent', 'wait_agent'].includes(result.toolName) && !result.isError)) {
       try {
         const controlledAbort = event.toolResults.length > 1;
         await workerRequest(socket, { type: "handoff", assistantEntryId: event.messageEntryId, controlledAbort });
@@ -162,6 +165,24 @@ export default async function hostPi(pi: PiExtension) {
         if (controlledAbort) ctx.abort();
       } catch { failed = true; ctx.abort(); }
       return;
+    }
+    // Running parents receive reports between tool rounds. A final answer,
+    // explicit wait or spawn handoff is handled by the coordinator instead.
+    if (running && !terminal && !failed && !answering && !ctx.signal?.aborted &&
+        event.toolResults.length && agent.availableTools.includes('wait_agent')) {
+      try {
+        const { result, park } = await workerRequest<{ result?: unknown; park?: boolean }>(socket,
+          { type: 'reports', assistantEntryId: event.messageEntryId });
+        if (park) {
+          terminal = true;
+          ctx.abort();
+          return;
+        }
+        if (result) pi.sendMessage({ customType: 'refainery-child-result', display: true,
+          content: guidance.childResultPrefix + JSON.stringify(result),
+          details: { source: 'harness-event', event: 'agent_returned', caller: options.provenance.agentId, result } },
+        { deliverAs: 'steer' });
+      } catch { failed = true; ctx.abort(); }
     }
   });
 }

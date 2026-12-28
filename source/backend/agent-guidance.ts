@@ -7,7 +7,7 @@ const requiredToolNames = ["get_goal", "update_goal", "spawn_agent"] as const;
 // The roster tool postdates guidance.json files already on disk, so its
 // description is optional: an existing config loads unchanged instead of
 // failing closed, and the tool simply carries no authored text.
-const optionalToolNames = ["list_agents"] as const;
+const optionalToolNames = ["list_agents", "wait_agent"] as const;
 export const toolNames = [...requiredToolNames, ...optionalToolNames] as const;
 const messageNames = ["childResultPrefix"] as const;
 

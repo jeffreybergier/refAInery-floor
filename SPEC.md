@@ -24,7 +24,10 @@ capacity, the agent tree, and durable coordination. There is one runtime.
 
 - A request owns one root. Each delegated instance gets its own Pi session;
   all managed sessions start in the configured working directory. At a delegation handoff, the parent
-  gives up its provider seat and wakes on child answers through the scheduler.
+  gives up its provider seat and, if granted `wait_agent`, can immediately
+  requeue at its original priority. Children queue below background. An
+  explicit `wait_agent({})`, a prose stop with outstanding children, or a
+  saturated parent blocking its own queued child parks without a seat.
 - `spawn_agent({agent_type, task_name, message})` describes allowed roles inline.
   Children become runnable only after the whole round settles and the parent yields.
   A child's final answer is its report. Only the root calls `update_goal({status})`

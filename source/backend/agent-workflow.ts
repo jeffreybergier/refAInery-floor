@@ -38,11 +38,11 @@ interface AgentInstance {
   handoff?: string;
   sessionId: string | null; result: { status: ChildOutcome; report: string } | null;
 }
-interface Receipt { action: "spawn_agent" | "update_goal"; argsHash: string; result: unknown }
+interface Receipt { action: "spawn_agent" | "wait_agent" | "update_goal"; argsHash: string; result: unknown }
 // Checkpoints saved before per-child delivery may still carry `resumeOnCompletion`
 // on an assign batch and `earlyDelivery` on an instance. Both are ignored now;
 // they are never read and are dropped on the next checkpoint write.
-type Pending = { kind: "assign"; children: { childId: string; callId: string }[] } |
+type Pending = { kind: 'wait'; callId: string } | { kind: "assign"; children: { childId: string; callId: string }[] } |
   { kind: "finish"; status: Outcome; report?: string; callId: string };
 
 /** Optional per-branch wall-clock budget. Admission to the conversation starts
@@ -421,7 +421,8 @@ export class AgentWorkflow {
 
   recordHandoff(id: string, assistantEntryId: string) {
     const agent = this.instance(id);
-    if (this.state.pending[id]?.kind !== "assign" || agent.handoff) throw new Error("Unexpected Pi handoff checkpoint");
+    const pending = this.state.pending[id];
+    if (!pending || pending.kind === 'finish' || agent.handoff) throw new Error("Unexpected Pi handoff checkpoint");
     agent.handoff = assistantEntryId;
     this.save();
   }
@@ -457,9 +458,15 @@ export class AgentWorkflow {
     delete agent.handoff;
     delete agent.waitingFor;
     delete agent.delivering;
+    if (pending.kind === 'wait') {
+      agent.waitingFor = outstanding;
+      return this.parkForChildren(id);
+    }
     if (pending.kind === "assign") {
       // @relation(RF-SW-FLOOR-013, scope=line, role=Implementation)
-      agent.status = "waiting";
+      // Frozen catalogs without wait_agent retain their implicit handoff.
+      const canWait = this.configuration.agents.find(role => role.id === agent.agent)?.availableTools.includes('wait_agent');
+      agent.status = canWait ? 'running' : 'waiting';
       const spawned = pending.children.map(({ childId }) => childId);
       // A parent may still owe reports from an earlier round; keep them queued
       // instead of dropping them, and keep the whole queue in spawn order.
@@ -515,7 +522,7 @@ export class AgentWorkflow {
 
   private readyDeliveries(id: string) {
     const parent = this.instance(id);
-    if (this.state.status !== "running" || parent.status !== "waiting") return [];
+    if (this.state.status !== 'running' || !['waiting', 'running'].includes(parent.status) || this.state.pending[id]) return [];
     // Wrap-up skips are visible in the roster immediately, but should not wake
     // a parent before a running branch can return its actual work.
     const owed = parent.waitingFor ?? [];
@@ -626,7 +633,7 @@ export class AgentWorkflow {
       if (Object.keys(args).some(key => !['agent_type', 'task_name', 'message'].includes(key))) throw new Error('Invalid assignment');
       return this.action(id, sessionId, callId, name, { kind: args.agent_type, title: args.task_name, goal: args.message });
     }
-    if (name === 'list_agents') return this.action(id, sessionId, callId, name, args);
+    if (name === 'list_agents' || name === 'wait_agent') return this.action(id, sessionId, callId, name, args);
     if (!this.ownsGoal(id) || !['get_goal', 'update_goal'].includes(name)) throw new Error('Agent tool not authorized');
     if (name === 'get_goal') {
       if (Object.keys(args).length) throw new Error('get_goal takes no arguments');
@@ -652,8 +659,8 @@ export class AgentWorkflow {
     }
     // @relation(RF-SW-FLOOR-015, scope=range_start, role=Implementation)
     const pending = this.state.pending[id];
-    if (this.state.status !== "running" || agent.status !== "running" || pending?.kind === "finish" ||
-        (pending && name === "update_goal") || !definition.availableTools.includes(name)) {
+    if (this.state.status !== "running" || agent.status !== "running" || pending?.kind === "finish" || pending?.kind === 'wait' ||
+        (pending && (name === "update_goal" || name === 'wait_agent')) || !definition.availableTools.includes(name)) {
       throw new Error("Agent tool not authorized");
     }
     // @relation(RF-SW-FLOOR-015, scope=range_end)
@@ -674,7 +681,12 @@ export class AgentWorkflow {
       return this.roster(id);
     }
     let result: unknown;
-    if (name === "spawn_agent") {
+    if (name === 'wait_agent') {
+      if (Object.keys(args).length) throw new Error('wait_agent takes no arguments');
+      if (!agent.waitingFor?.length) throw new Error('No outstanding child reports to wait for');
+      this.state.pending[id] = { kind: 'wait', callId };
+      result = { status: 'waiting', notify: 'agent_returned' };
+    } else if (name === "spawn_agent") {
       this.advanceBranchBudgets();
       if (this.wrappingUp) throw new Error("Wrap up is active; new delegation is disabled.");
       if (agent.budget?.warned) throw new Error("Branch budget is in wrap-up; new delegation is disabled.");

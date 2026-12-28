@@ -152,7 +152,7 @@ test('the probe extension reports the loaded loadout once and executes no workfl
   const { socket, server, frames, respond } = await probeReceiver(t);
   const extension = await probeExtensionFixture(t, { ...options, socket });
   assert.deepEqual(extension.registered.map(({ name }) => name),
-    ['get_goal', 'list_agents', 'update_goal', 'spawn_agent']);
+    ['get_goal', 'list_agents', 'wait_agent', 'update_goal', 'spawn_agent']);
   assert.equal(extension.registered[0].description, 'Read the assigned goal.');
   const spawnTool = extension.registered.find(({ name }) => name === 'spawn_agent');
   assert.deepEqual(spawnTool.parameters.properties.agent_type.anyOf.map(({ const: value }) => value),

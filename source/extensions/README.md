@@ -8,8 +8,9 @@ also load, but are not frozen by refAInery. Extensions are trusted code. See
 `workflow.ts` defines the scoped goal and delegation tools. Backend calls bind
 requests to one run, agent and session. The backend validates grants, schemas,
 terminal-call exclusivity and idempotency, then persists accepted mutations.
-Only delegation yields; a child only starts after its parent's call and
-result are durable. See [agent trees](../../docs/agent-trees.md).
+Delegation and standalone `wait_agent` calls yield after the tool round.
+A saturated parent blocking its child can also yield between rounds. A child
+only starts after its parent's call and result are durable. See [agent trees](../../docs/agent-trees.md).
 
 `pi-catalog-probe.ts` is loaded only by the read-only catalog probe behind the
 settings view. It registers the workflow tools against a host that rejects every

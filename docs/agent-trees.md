@@ -2,7 +2,11 @@
 
 Only the root owns a persistent goal. FLOOR adds a non-interactive notice to Pi. No automatic discovery, planning, tool-count or child-return instructions. An explicit operator time limit remains available; omitted limits are unbound.
 
-`spawn_agent({agent_type, task_name, message})` describes the caller's allowed roles in its schema. Each message starts an independent Pi conversation in the shared workspace. As before, the whole spawn round settles before the parent releases its seat. The parent resumes with structured `agent_returned` evidence in spawn order. `list_agents({})` shows direct children. No mailbox or independent parent scheduling.
+`spawn_agent({agent_type, task_name, message})` describes the caller's allowed roles in its schema. Each message starts an independent Pi conversation in the shared workspace. After the whole spawn round settles, the parent releases its seat. With `wait_agent` granted, parent and children queue independently. Without that grant the parent keeps the older automatic wait. `list_agents({})` shows direct children. Ready reports arrive as structured `agent_returned` evidence in spawn order, on admission or between tool rounds.
+
+`wait_agent({})` is optional. Called alone with outstanding children, it parks the parent until at least one report is available. Waiting uses no provider slot. If a parent keeps polling while its own child is queued in the same full pool, FLOOR parks it at a completed tool boundary. It never interrupts an active inference or tool to free a slot.
+
+Root work retains its intake priority. Spawned agents use an internal `agent` tier below `background`, FIFO among equals. Priority only orders runnable work; a waiting parent re-enters the queue on notification. No slots are reserved. Unrelated higher-priority requests can still delay workers.
 
 A child's nonblank final assistant text is the report, not proof its task succeeded. If children are outstanding, prose instead parks the parent. Aborts, tool calls, thinking and partial responses are not reports.
 

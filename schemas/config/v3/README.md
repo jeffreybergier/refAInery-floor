@@ -111,7 +111,8 @@ source records. Historical readers never resolve current source files. No
 
 ## Root goals and child assignments
 
-See [tool protocol v20](../../../docs/agent-trees.md). `description` is shown
+See [tool protocol v21](../../../docs/agent-trees.md). Grant `wait_agent`
+alongside `spawn_agent` for independent parent scheduling. `description` is shown
 only in the spawning agent's tool schema. Omit `skills` for normal Pi discovery.
 Legacy `prompts` are inert: omit them. `guidance.json` contains tool descriptions
 and the child evidence label; loop reminders and discovery calls are retired.

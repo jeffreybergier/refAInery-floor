@@ -114,7 +114,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
         const verifySession = async () => {
           if (!instance.sessionId || !instance.sessionFile) throw new Error("Missing saved Pi session");
           const pending = workflow.state.pending[id];
-          if (pending?.kind === "assign" && !instance.handoff) throw new Error("Unverified Pi handoff");
+          if (pending && pending.kind !== 'finish' && !instance.handoff) throw new Error("Unverified Pi handoff");
           const persisted = await readPersistedTurn(instance.sessionFile, instance.sessionId, cwd, true,
             instance.handoff, { v: 1, sessionId: instance.sessionId, runId: workflow.state.runId,
               requestId: request.id, agentId: id }, pending?.kind === "finish", instance.delivering,
@@ -154,10 +154,27 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
         // @relation(RF-SW-FLOOR-189, scope=range_start, role=Implementation)
         /** Wake when any report is ready, but take the batch only after the
          * scheduler admits the parent. Reports can accumulate while it queues. */
-        const deliverReports = (ids: string[], restarting: boolean) => {
+        const launchChildren = (ids: string[]) => {
           for (const childId of ids) if (!tasks.has(childId)) {
             tasks.set(childId, runBranch(childId).catch(error => { stop(error); }));
           }
+        };
+        const deliverReports = (ids: string[], restarting: boolean) => {
+          if (instance.status === 'running') {
+            // Queue the parent before its new children, but never await the
+            // next parent inference before starting independent child work.
+            return async () => {
+              const worker = conversation ?? await openConversation();
+              const turn = worker.prompt(() => {
+                const ready = workflow.deliverReady(id);
+                if (ready) return childPrompt(ready, restarting);
+                return { event: 'continue', harness: true, message: { tools: [], text: restarting ? restartAdvice : '' } };
+              }, config.runtime.promptTimeoutMs);
+              launchChildren(ids);
+              return turn;
+            };
+          }
+          launchChildren(ids);
           return async () => {
             for (;;) {
               branchSignal.throwIfAborted();
@@ -181,6 +198,10 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
           const worker = await host.create({ ...definition, availableTools: definition.availableTools.filter(tool =>
             tool !== "agent_type_list" && (workflow.ownsGoal(id) || !["get_goal", "update_goal"].includes(tool))) }, `${id}-001`, {
             instanceId: id, resumeFile,
+            reports: () => {
+              const ready = workflow.deliverReady(id);
+              return ready ? childPrompt(ready).data : undefined;
+            },
             action: (sessionId, callId, name, args) => workflow.modelAction(id, sessionId, callId, name, args),
             yielded: () => !!workflow.state.pending[id],
           }, branchSignal);
@@ -201,7 +222,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
         if (pending?.kind === 'finish') {
           prompt = resumeAnswer;
         } else if (children.length || instance.waitingFor?.length) {
-          workflow.resumeDelivery(id);
+          if (!definition.availableTools.includes('wait_agent')) workflow.resumeDelivery(id);
           delivery = deliverReports(children.length ? children : instance.waitingFor!, true);
         }
         for (;;) {
@@ -247,7 +268,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
             if (!hasPending && (workflow.ownsGoal(id) || instance.waitingFor?.length || !finalAnswer(messages.at(-1)))) {
               prompt = { event: "continue", message: { text: "Please continue", tools: [] } };
               if (instance.waitingFor?.length) {
-                workflow.resumeDelivery(id);
+                if (!definition.availableTools.includes('wait_agent')) workflow.resumeDelivery(id);
                 delivery = deliverReports(instance.waitingFor, false);
               }
               continue;
@@ -255,8 +276,10 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
           }
           options.checkBudget?.();
           branchSignal.throwIfAborted();
-          const children = !workflow.state.pending[id] && conversation?.endedWithText && instance.waitingFor?.length
+          const park = conversation?.shouldPark;
+          const children = !workflow.state.pending[id] && (conversation?.endedWithText || park) && instance.waitingFor?.length
             ? workflow.parkForChildren(id) : workflow.settle(id, messages);
+          if (park && children.length && instance.status === 'running') workflow.parkForChildren(id);
           if (!children.length) { abortRetired(); return; }
           // Every branch acquires its own seat; the waiting parent already released its lease.
           delivery = deliverReports(children, false);

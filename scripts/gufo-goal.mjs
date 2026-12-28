@@ -27,7 +27,7 @@ const db = new DatabaseSync(join(home, '.local/state/refainery/coordinator.sqlit
 let requestId = key;
 if (mode === '--submit-live') {
   const settings = await api('config?refresh=1');
-  assert.equal(settings.toolCatalogVersion, 'refainery-tools-v20');
+  assert.equal(settings.toolCatalogVersion, 'refainery-tools-v21');
   const host = await json('.config/refainery/host.json');
   assert.equal(host.defaultModel.provider, 'gufo');
   const profile = await json('.pi/agent/models.json');
@@ -83,7 +83,7 @@ for (const agent of state.agents) {
     expected.delete(label);
     continue;
   }
-  assert(calls.every(c => ['spawn_agent', 'get_goal', 'list_agents', 'update_goal'].includes(c.name)));
+  assert(calls.every(c => ['spawn_agent', 'get_goal', 'list_agents', 'wait_agent', 'update_goal'].includes(c.name)));
   assert.equal(calls.filter(c => c.name === 'spawn_agent').length, 2);
   const updates = calls.filter(c => c.name === 'update_goal');
   assert.deepEqual(updates.map(c => c.arguments), [{ status: 'complete' }]);

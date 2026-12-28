@@ -1,8 +1,11 @@
 // @relation(RF-SW-FLOOR-009, scope=line, role=Implementation)
 export const priorities = ["user-interactive", "user-initiated", "background"] as const;
 export type Priority = typeof priorities[number];
-export const priorityRank = (priority: Priority) => priorities.indexOf(priority);
-interface SessionIdentity { requestId: string; agentId: string; provider: string; model: string; priority: Priority }
+// Intake validators use priorities, never the internal worker tier.
+const schedulingOrder = [...priorities, 'agent'] as const;
+type SchedulingPriority = typeof schedulingOrder[number];
+export const priorityRank = (priority: SchedulingPriority) => schedulingOrder.indexOf(priority);
+interface SessionIdentity { requestId: string; agentId: string; provider: string; model: string; priority: SchedulingPriority }
 export interface SchedulingEvent extends SessionIdentity { phase: "ready" | "executing" | "finished" }
 interface Pool { limit: number; sessions: Set<ExecutionSlot> }
 interface Waiter { order: number; resolve: () => void; reject: (error: Error) => void; cleanup: () => void }
@@ -34,7 +37,7 @@ export class ProviderScheduler {
     if (this.stopped) throw cancelled();
     // @relation(RF-SW-FLOOR-010, scope=line, role=Implementation)
     const pool = this.pools.get(identity.provider);
-    if (!pool || !priorities.includes(identity.priority)) throw new Error("Unknown provider or priority");
+    if (!pool || !schedulingOrder.includes(identity.priority)) throw new Error("Unknown provider or priority");
     if ([...pool.sessions].some(s => s.identity.requestId === identity.requestId && s.identity.agentId === identity.agentId)) {
       throw new Error("Duplicate scheduled agent instance");
     }
@@ -87,6 +90,14 @@ export class ExecutionSlot {
   constructor(scheduler: ProviderScheduler, pool: Pool, identity: SessionIdentity) {
     this.scheduler = scheduler; this.pool = pool; this.identity = identity;
   }
+  /** A parent must not consume the last capacity needed by its own work.
+   * Only actual waiters in this provider pool count, not running children. */
+  blocksChild(children: readonly string[] | undefined) {
+    if (!this.held || !this.pool.limit || !children?.length) return false;
+    const sessions = [...this.pool.sessions];
+    return sessions.filter(s => s.held).length >= this.pool.limit && sessions.some(s =>
+      s.waiter && s.identity.requestId === this.identity.requestId && children.includes(s.identity.agentId));
+  }
   async acquire(signal?: AbortSignal) {
     if (signal?.aborted || this.scheduler.halted || this.closed) throw cancelled();
     if (this.held) return;
@@ -110,11 +121,14 @@ export class ExecutionSlot {
     this.scheduler.event(this);
     waiter.resolve();
   }
-  release() {
+  release(handoff = false) {
     if (!this.held) return;
     this.held = false;
     this.scheduler.event(this);
-    this.scheduler.drain(this.pool);
+    // A worker settles and wakes its parent just after releasing its seat.
+    // Let that parent join the queue before admitting another sibling.
+    if (handoff || this.identity.priority === 'agent') setImmediate(() => this.scheduler.drain(this.pool));
+    else this.scheduler.drain(this.pool);
   }
   cancelWait() {
     const waiter = this.waiter;
@@ -124,8 +138,9 @@ export class ExecutionSlot {
   close() {
     if (this.closed) return;
     this.closed = true; this.cancelWait();
+    const freedSeat = this.held;
     this.held = false; this.pool.sessions.delete(this);
     this.scheduler.event(this);
-    this.scheduler.drain(this.pool);
+    if (freedSeat) this.scheduler.drain(this.pool);
   }
 }

@@ -41,6 +41,9 @@
         "spawn_agent": {
           "$ref": "#/$defs/text"
         },
+        "wait_agent": {
+          "$ref": "#/$defs/text"
+        },
         "list_agents": {
           "$ref": "#/$defs/text"
         }
