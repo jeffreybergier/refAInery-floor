@@ -28,7 +28,7 @@ async function setup(t, dispatch) {
     await rm(directory, { recursive: true, force: true });
   });
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const headers = { Origin: origin, 'Content-Type': 'application/json', 'X-Refainery-Request': 'submit' };
+  const headers = { Origin: origin, 'Content-Type': 'application/json', 'X-RefAInery-Request': 'submit' };
   return { config, origin, headers, post: (body, extra = {}) => fetch(origin + '/api/requests', {
     method: 'POST', headers: { ...headers, ...extra }, body: JSON.stringify(body),
   }) };
@@ -57,7 +57,7 @@ test('submission accepts only explicit same-origin JSON and preserves prompt', a
   assert.deepEqual(await response.json(), { requestId: 'request-test', runId: 'run-test' });
   assert.deepEqual(prompts, [{ prompt, rootAgent: 'orchestrator' }]);
   for (const headers of [{ Origin: 'https://evil.example' }, { Origin: '' },
-    { 'X-Refainery-Request': '' }, { 'Sec-Fetch-Site': 'cross-site' },
+    { 'X-RefAInery-Request': '' }, { 'Sec-Fetch-Site': 'cross-site' },
     { Host: 'evil.example', Origin: 'http://evil.example' },
     { Host: '192.168.0.118:8000', Origin: 'http://192.168.0.118:8000' }]) {
     assert.equal((await post({ prompt }, headers)).status, 403);
@@ -71,7 +71,7 @@ test('submission accepts only explicit same-origin JSON and preserves prompt', a
   }
   assert.equal((await post({ prompt: 'x'.repeat(600000) })).status, 413);
   const invalid = await fetch(origin + '/api/requests', { method: 'POST', headers: {
-    Origin: origin, 'Content-Type': 'application/json', 'X-Refainery-Request': 'submit' }, body: '{' });
+    Origin: origin, 'Content-Type': 'application/json', 'X-RefAInery-Request': 'submit' }, body: '{' });
   assert.equal(invalid.status, 400);
   assert.deepEqual(prompts, [{ prompt, rootAgent: 'orchestrator' }]);
   assert.equal((await post({ prompt, rootAgent: 'alternate' })).status, 202);

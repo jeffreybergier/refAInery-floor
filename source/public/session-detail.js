@@ -41,7 +41,7 @@ followupForm.addEventListener('submit', async event => {
   renderFollowup();
   try {
     const response = await fetch(`/api/pi-sessions/${key}/prompt`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Refainery-Request': 'submit' },
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-RefAInery-Request': 'submit' },
       body: JSON.stringify({ prompt }),
     });
     if (!response.ok) throw new Error((await response.json()).error);

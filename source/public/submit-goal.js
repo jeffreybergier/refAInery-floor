@@ -74,7 +74,7 @@
     queueStatus.textContent = '';
     try {
       const response = await fetch(`/api/requests/${id}/cancel`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Refainery-Request': 'submit' }, body: '{}',
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-RefAInery-Request': 'submit' }, body: '{}',
       });
       if (!response.ok) throw new Error((await response.json()).error || 'Cancellation was not confirmed.');
       queueStatus.textContent = 'Cancellation accepted.';
@@ -203,7 +203,7 @@
     feedback.textContent = 'Saving your goal to the durable queue…';
     try {
       const response = await fetch('/api/requests', {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Refainery-Request': 'submit' }, body: JSON.stringify(body),
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-RefAInery-Request': 'submit' }, body: JSON.stringify(body),
       });
       const data = await response.json();
       if (!response.ok) { feedback.textContent = data.error || 'Submission was not confirmed.'; return; }

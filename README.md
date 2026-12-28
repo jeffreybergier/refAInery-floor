@@ -1,4 +1,4 @@
-# refAInery
+# refAInery FLOOR
 
 A local coordinator for Pi agents. Submit a goal to a configured root agent,
 cancel active work, and inspect native Pi sessions. Node owns the durable SQLite

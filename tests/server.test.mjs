@@ -152,11 +152,11 @@ test("every response carries the anti-sniffing and no-referrer defaults before a
   await labeled(await fetch(origin, { method: "POST", body: "hello" }), "POST home page");
   // Rejections produced after routing keep the same defaults.
   const submission = await fetch(origin + "/api/requests", { method: "POST",
-    headers: { Origin: origin, "Content-Type": "application/json", "X-Refainery-Request": "submit" }, body: '{"prompt":"x"}' });
+    headers: { Origin: origin, "Content-Type": "application/json", "X-RefAInery-Request": "submit" }, body: '{"prompt":"x"}' });
   assert.equal(submission.status, 503, "a factory without a dispatch refuses submissions");
   await labeled(submission, "POST submission without dispatch");
   const foreign = await fetch(origin + "/api/requests", { method: "POST",
-    headers: { Origin: "http://evil.example", "Content-Type": "application/json", "X-Refainery-Request": "submit" }, body: '{"prompt":"x"}' });
+    headers: { Origin: "http://evil.example", "Content-Type": "application/json", "X-RefAInery-Request": "submit" }, body: '{"prompt":"x"}' });
   assert.equal(foreign.status, 403);
   await labeled(foreign, "POST foreign origin");
 });

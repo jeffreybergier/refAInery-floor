@@ -622,7 +622,7 @@ test('a managed reply to a child uses its own transcript and tool grant without 
   const child = (await list()).find(row => row.managed?.agentId === 'agent-002');
   assert.ok(child);
   const post = (path, body, action) => fetch(f.url + path, { method: 'POST', headers: {
-    origin: f.url, 'Content-Type': 'application/json', 'X-Refainery-Request': action }, body: JSON.stringify(body) });
+    origin: f.url, 'Content-Type': 'application/json', 'X-RefAInery-Request': action }, body: JSON.stringify(body) });
   assert.equal((await post(`/api/requests/${requestId}/resume`, { operationId: 'retired' }, 'submit')).status, 405);
   const path = `/api/pi-sessions/${child.key}`;
   const response = await post(path + '/reply', { operationId: 'child-reply', message: 'Reply just to the child' }, 'reply');
