@@ -10,7 +10,7 @@ import type { HostPi } from "./host-models.ts";
 import type { CoordinatorState, RequestRecord } from "./coordinator-state.ts";
 
 const resumeAnswer: LifecycleInput = { event: 'restart', harness: true,
-  message: { tools: [], text: 'Your goal status was recorded. Provide only your final answer.' } };
+  text: 'Your goal status was recorded. Provide only your final answer.' };
 const restartAdvice = "An unfinished tool may already have had side effects; inspect the current state before repeating it.";
 /** One delivered child report, as shaped by AgentWorkflow.childResult. */
 type ChildReport = NonNullable<ReturnType<AgentWorkflow["deliverReady"]>>[number];
@@ -147,18 +147,17 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
         }
         // @relation(RF-SW-FLOOR-013, scope=range_start, role=Implementation)
         const childPrompt = (results: ChildReport[], restarting = false): LifecycleInput => ({
-          event: childReturnedEvent, harness: true, message: { tools: [], text: restarting ? `FLOOR restarted. ${restartAdvice}` : "" },
+          event: childReturnedEvent, harness: true, text: restarting ? `FLOOR restarted. ${restartAdvice}` : "",
           data: { event: childReturnedEvent, ...(results.length === 1 ? results[0] : { children: results }) },
         });
         // @relation(RF-SW-FLOOR-013, scope=range_end)
         // @relation(RF-SW-FLOOR-189, scope=range_start, role=Implementation)
-        /** Wake when any report is ready, but take the batch only after the
-         * scheduler admits the parent. Reports can accumulate while it queues. */
         const launchChildren = (ids: string[]) => {
           for (const childId of ids) if (!tasks.has(childId)) {
             tasks.set(childId, runBranch(childId).catch(error => { stop(error); }));
           }
         };
+        // Collect reports only after admission; more may arrive while queued.
         const deliverReports = (ids: string[], restarting: boolean) => {
           if (instance.status === 'running') {
             // Queue the parent before its new children, but never await the
@@ -168,7 +167,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
               const turn = worker.prompt(() => {
                 const ready = workflow.deliverReady(id);
                 if (ready) return childPrompt(ready, restarting);
-                return { event: 'continue', harness: true, message: { tools: [], text: restarting ? restartAdvice : '' } };
+                return { event: 'continue', harness: true, text: restarting ? restartAdvice : '' };
               }, config.runtime.promptTimeoutMs);
               launchChildren(ids);
               return turn;
@@ -216,9 +215,9 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
         branch.signal.addEventListener("abort", () => { void conversation?.abort().catch(() => {}); }, { once: true });
         let delivery: (() => Promise<void>) | undefined;
         let prompt: LifecycleInput = sendReply ? { event: 'reply', replyOperationId: sendReply.operationId,
-          message: { text: sendReply.message, tools: [] } } : resumeFile ? { event: "restart", harness: true, message: { tools: [],
-          text: `FLOOR restarted. Continue the current assignment from the saved conversation. ${restartAdvice}` } }
-          : { event: "firstPrompt", message: { text: instance.assignment, tools: [] } };
+          text: sendReply.message } : resumeFile ? { event: "restart", harness: true,
+          text: `FLOOR restarted. Continue the current assignment from the saved conversation. ${restartAdvice}` }
+          : { event: "firstPrompt", text: instance.assignment };
         if (pending?.kind === 'finish') {
           prompt = resumeAnswer;
         } else if (children.length || instance.waitingFor?.length) {
@@ -266,7 +265,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
               continue;
             }
             if (!hasPending && (workflow.ownsGoal(id) || instance.waitingFor?.length || !finalAnswer(messages.at(-1)))) {
-              prompt = { event: "continue", message: { text: "Please continue", tools: [] } };
+              prompt = { event: "continue", text: "Please continue" };
               if (instance.waitingFor?.length) {
                 if (!definition.availableTools.includes('wait_agent')) workflow.resumeDelivery(id);
                 delivery = deliverReports(instance.waitingFor, false);

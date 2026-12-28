@@ -104,7 +104,6 @@ function usageTier(content: unknown): 3 | 4 {
 // interactive-mode.js): the same previous-request tracking, noise floor, and display
 // threshold, so RPC-driven runs surface the notice the TUI would have shown. Pi only
 // detects this in interactive mode; the setting flag alone does nothing over RPC.
-export const CACHE_TTL_MS = 5 * 60 * 1000;
 const MISS_NOISE_FLOOR_TOKENS = 1024;
 const NOTICE_MIN_MISSED_TOKENS = 20_000;
 const NOTICE_MIN_MISSED_COST = 0.1;

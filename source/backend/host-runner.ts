@@ -9,8 +9,8 @@ import { listenForWorker } from "./pi-worker-protocol.ts";
 import { hostResourceFlags, type HostPi } from "./host-models.ts";
 import { listProfileSkills, skillFlags } from "./pi-skills.ts";
 import { modelBinding } from "./models.ts";
-import { childReturnedEvent, type LifecycleInput } from "./lifecycle-tools.ts";
-import type { ExecutionSlot, Priority, ProviderScheduler } from "./scheduler.ts";
+import type { LifecycleInput } from "./lifecycle-tools.ts";
+import type { ExecutionSlot, ProviderScheduler } from "./scheduler.ts";
 import type { AgentDefinition } from "./agent-config.ts";
 import type { AgentWorkflow, PersistedMessage } from "./agent-workflow.ts";
 import type { FrozenModel } from "./models.ts";
@@ -24,7 +24,7 @@ interface AgentSessionBinding {
   yielded: () => boolean;
   resumeFile?: string;
 }
-export interface ScheduledExecution { scheduler: ProviderScheduler; priority: Priority; initialSlot: ExecutionSlot }
+export interface ScheduledExecution { scheduler: ProviderScheduler; initialSlot: ExecutionSlot }
 const extension = fileURLToPath(new URL("../extensions/host-pi.ts", import.meta.url));
 interface SessionState { sessionId: string; sessionFile: string; model?: { provider: string; id: string; contextWindow: number } }
 
@@ -226,7 +226,7 @@ export class HostConversation {
     this.phase = undefined;
     this.flow.recordInference(this.binding.instanceId);
     const scope = this.flow.configuration;
-    const harnessPrompt = phase.harness ? phase.message.text : undefined;
+    const harnessPrompt = phase.harness ? phase.text : undefined;
     const text: string[] = harnessPrompt ? [harnessPrompt] : [];
     if (phase.event === 'reply') text.push('The operator has sent a new message in this managed conversation. Address it as the current assignment.');
     if (phase.data !== undefined) text.push(scope.guidance.childResultPrefix + JSON.stringify(phase.data));
@@ -272,9 +272,7 @@ export class HostConversation {
         this.settled = [];
         // Pi's RPC needs a prompt to start the turn. For harness phases the
         // empty trigger carries no instructions; startPhase injects those as a custom message.
-        const message = phase.harness ? "" : phase.message.text.trim() ? phase.message.text
-          : phase.event === childReturnedEvent ? "A delegated assignment returned. Continue the current goal."
-            : "Continue the current goal using the configured lifecycle context.";
+        const message = phase.harness ? "" : phase.text;
         // @relation(RF-SW-FLOOR-075, scope=range_start, role=Implementation)
         const result = await this.rpc.prompt(message);
         this.assertActive();
@@ -300,15 +298,15 @@ export class HostConversation {
           throw new Error("Host Pi did not settle successfully: response limit reached");
         }
         recoveredLength = true;
-        if (await sendOnce({ event: "responseLimit", harness: true, message: { tools: [],
-          text: "Response limit reached. Please break up your tool calls, replies, and other responses into smaller chunks." } })) {
+        if (await sendOnce({ event: "responseLimit", harness: true,
+          text: "Response limit reached. Please break up your tool calls, replies, and other responses into smaller chunks." })) {
           throw new Error("Host Pi did not settle successfully: response limit reached after retry");
         }
       };
       await send(typeof input === "function" ? input() : input);
       while (!this.binding.yielded() && this.endedWithText && this.flow.ownsGoal(this.binding.instanceId) &&
           !this.flow.instance(this.binding.instanceId).waitingFor?.length) {
-        await send({ event: "continue", harness: true, message: { text: goalContinuation, tools: [] } });
+        await send({ event: "continue", harness: true, text: goalContinuation });
       }
       // @relation(RF-SW-FLOOR-075, scope=range_end)
     } catch (error) {

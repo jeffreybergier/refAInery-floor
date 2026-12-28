@@ -29,8 +29,7 @@ const stubs = () => ({
   flow: { requiresRecovery: false, configuration: { guidance: { childResultPrefix: 'Child result: ' } } },
   binding: {
     instanceId: 'agent-001',
-    lifecycle: { firstReply: { text: '', tools: [] }, finalAnswer: { text: '', tools: [] }, spawnFinished: { text: '', tools: [] } },
-    action: async () => 'ok', injectedAction: async () => 'ok', yielded: () => false,
+    action: async () => 'ok', reports: () => undefined, yielded: () => false,
   },
 });
 
@@ -143,9 +142,9 @@ async function toolgateFixture(t) {
     reasoning: false, input: ['text'] }];
   const dispatched = [];
   const binding = {
-    instanceId: 'agent-001', lifecycle: configuration.agents[0].prompts,
+    instanceId: 'agent-001',
     action: async (sessionId, callId, name) => { dispatched.push([callId, name]); return {}; },
-    injectedAction: async () => ({}), yielded: () => false,
+    reports: () => undefined, yielded: () => false,
   };
   const { dir: fakeDir, executable } = await createFakePi(t, String.raw`
 import { connect } from 'node:net';
@@ -195,7 +194,7 @@ process.exit(0);
     resolve: agents => ({ agents, models }),
   };
   const adapter = new HostAdapter(pi, workflow, workspace,
-    { scheduler, priority: 'user-initiated', initialSlot }, models);
+    { scheduler, initialSlot }, models);
   return { adapter, fakeDir, binding, configuration, dispatched };
 }
 

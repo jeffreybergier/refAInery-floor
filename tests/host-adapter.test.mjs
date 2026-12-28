@@ -143,8 +143,7 @@ async function environment(t, agentFields = {}) {
   const models = [{ id: 'default', provider: 'fixture', modelId: 'm', contextWindow: 65536,
     reasoning: false, input: ['text'] }];
   const binding = {
-    instanceId: 'agent-001', lifecycle: configuration.agents[0].prompts,
-    action: async () => ({}), injectedAction: async () => ({}), yielded: () => false,
+    instanceId: 'agent-001', action: async () => ({}), reports: () => undefined, yielded: () => false,
   };
   return { config, workspace, configuration, workflow, scheduler, initialSlot, models, binding };
 }
@@ -158,7 +157,7 @@ async function runAdapter(t, mode, agentFields = {}) {
     resolve: agents => ({ agents, models: env.models }),
   };
   const adapter = new HostAdapter(pi, env.workflow, env.workspace,
-    { scheduler: env.scheduler, priority: 'user-initiated', initialSlot: env.initialSlot }, env.models);
+    { scheduler: env.scheduler, initialSlot: env.initialSlot }, env.models);
   const sessionId = `${env.workflow.state.runId}-run-1`;
   return { ...env, adapter, fakeDir, sessionId };
 }

@@ -573,16 +573,6 @@ export class AgentWorkflow {
     if (!result || !["completed", "skipped"].includes(child.status)) throw new Error("Child has not submitted a result");
     return { agentInstanceId: child.id, agent: child.agent, title: child.title, objective: child.assignment, ...result };
   }
-  goal(id: string, offset: number, limit: number) {
-    const agent = this.instance(id);
-    const children = this.state.agents.filter(child => child.parentId === id && (child.result || child.status === "skipped")).reverse();
-    const page = children.slice(offset, offset + limit);
-    const reply = this.state.reply?.agentId === id ? this.state.reply.message : undefined;
-    return { instanceId: id, parentId: id === this.rootId ? null : agent.parentId, objective: reply ?? agent.assignment,
-      status: agent.result?.status ?? "active", originalRequest: this.state.objective,
-      completionDestination: id === this.rootId ? "user" : "parent", childResults: page.map(child => this.childResult(child.id)),
-      totalChildResults: children.length, nextChildOffset: offset + page.length < children.length ? offset + page.length : null };
-  }
 
   /** Pending reports and actions of abandoned descendants must not survive their parent. */
   private retireDescendants(id: string) {
@@ -635,11 +625,7 @@ export class AgentWorkflow {
     }
     if (name === 'list_agents' || name === 'wait_agent') return this.action(id, sessionId, callId, name, args);
     if (!this.ownsGoal(id) || !['get_goal', 'update_goal'].includes(name)) throw new Error('Agent tool not authorized');
-    if (name === 'get_goal') {
-      if (Object.keys(args).length) throw new Error('get_goal takes no arguments');
-      const { objective, status } = await this.action(id, sessionId, callId, name, args) as ReturnType<AgentWorkflow['goal']>;
-      return { objective, status };
-    }
+    if (name === 'get_goal') return this.action(id, sessionId, callId, name, args);
     if (Object.keys(args).length !== 1 || !('status' in args)) throw new Error('Expected only status');
     return this.action(id, sessionId, callId, name, args, 'status');
   }
@@ -665,13 +651,9 @@ export class AgentWorkflow {
     }
     // @relation(RF-SW-FLOOR-015, scope=range_end)
     if (name === "get_goal") {
-      const { childOffset = 0, childLimit = 10 } = args;
-      if (Object.keys(args).some(key => !["childOffset", "childLimit"].includes(key)) ||
-          !Number.isSafeInteger(childOffset) || (childOffset as number) < 0 ||
-          !Number.isSafeInteger(childLimit) || (childLimit as number) < 1 || (childLimit as number) > 50) {
-        throw new Error("Invalid child result page");
-      }
-      return this.goal(id, childOffset as number, childLimit as number);
+      if (Object.keys(args).length) throw new Error('get_goal takes no arguments');
+      const reply = this.state.reply?.agentId === id ? this.state.reply.message : undefined;
+      return { objective: reply ?? agent.assignment, status: agent.result?.status ?? 'active' };
     }
     // @relation(RF-SW-FLOOR-013, scope=line, role=Implementation)
     // Read-only roster of the caller's own direct children. Ownership comes from

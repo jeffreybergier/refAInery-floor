@@ -17,7 +17,7 @@ export function validateLifecycleTools(prompts: LifecyclePrompts, source: string
 export const childReturnedEvent = "agent_returned";
 export interface LifecycleInput {
   event: "firstPrompt" | "restart" | "continue" | "responseLimit" | "agent_returned" | "reply";
-  message: LifecycleMessage;
+  text: string;
   data?: unknown;
   replyOperationId?: string;
   harness?: boolean;

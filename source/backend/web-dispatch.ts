@@ -406,7 +406,7 @@ export class RequestDispatcher implements WebDispatch {
         checkBudget: () => this.checkTimeBound(request.id), configuration: checkpoint ? agents : snapshot.agents,
         // @relation(RF-SW-FLOOR-183, scope=line, role=Implementation)
         thinkingLevels: request.thinkingLevels,
-        execution: { scheduler, priority: request.priority, initialSlot: slot } };
+        execution: { scheduler, initialSlot: slot } };
       await runAgentTree(options);
     // @relation(RF-SW-FLOOR-140, scope=range_end)
     // @relation(RF-SW-FLOOR-140, RF-SW-FLOOR-141, scope=range_start, role=Implementation)

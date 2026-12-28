@@ -72,11 +72,10 @@ async function hostFixture(t, { capacity = 1, mode = 'hold' } = {}) {
   const flow = { configuration: { guidance: fixtureGuidance }, requiresRecovery: false, recordInference() {} };
   const binding = {
     instanceId: 'agent-001',
-    lifecycle: { firstReply: { text: '', tools: [] }, finalAnswer: { text: '', tools: [] }, spawnFinished: { text: '', tools: [] } },
-    action: async () => ({}), injectedAction: async () => ({}), yielded: () => true,
+    action: async () => ({}), reports: () => undefined, yielded: () => true,
   };
   worker.current = new HostConversation(flow, workspace, sessionFile, sessionId, binding, rpc, server, tmp, slot);
-  const firstPrompt = { event: 'firstPrompt', message: { text: 'go', tools: [] } };
+  const firstPrompt = { event: 'firstPrompt', text: 'go' };
   return { scheduler, slot, state, events, conversation: worker.current, firstPrompt };
 }
 
