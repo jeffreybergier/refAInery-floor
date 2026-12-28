@@ -355,7 +355,7 @@ async function clients(t, sandbox, hub) {
     headers: { ...headers, Origin: base, 'X-refAInery-Request': type, 'Content-Type': 'application/json' } });
   const submit = params => post('/api/requests', 'submit', params);
   const cancel = (id, operationId) => post(`/api/requests/${id}/cancel`, 'cancel', { operationId });
-  return { base, pat, read, post, submit, cancel, cli };
+  return { read, post, submit, cancel, cli };
 }
 
 // @relation(RF-SWT-FLOOR-083, scope=range_start, role=Test)
@@ -370,7 +370,7 @@ test('NOC serves filtered transcripts, inline media, configuration, and durable 
   let floor = startFloor(t, sandbox, keyFile, hub.port);
   const connected = () => poll('FLOOR readiness', async () => (await hub.status()).enabled);
   await connected();
-  const { read, post, base, pat } = await clients(t, sandbox, hub);
+  const { read, post } = await clients(t, sandbox, hub);
   const list = async () => (await (await read('/api/pi-sessions')).json()).sessions;
   const sessions = await list();
   assert.equal(sessions.length, 2);
