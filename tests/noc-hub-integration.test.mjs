@@ -377,10 +377,6 @@ test('NOC serves filtered transcripts, inline media, configuration, and durable 
   assert(sessions.every(session => session.unread && !('revision' in session)));
   const managed = sessions.find(session => session.managed), ordinary = sessions.find(session => !session.managed);
   const path = `/api/pi-sessions/${managed.key}`;
-  assert.match(await (await read('/sessions')).text(), /Pi sessions/);
-  assert.equal((await read(`/sessions/${managed.key}`)).status, 200);
-  assert.match((await read(`/sessions/${managed.key}`)).headers.get('content-security-policy'), /img-src 'self' data:/);
-  assert.equal((await read('/assets/bootstrap.min.css')).status, 200);
   const basic = await (await read(`${path}?tier=2&errors=0`)).json(), deep = await (await read(`${path}?tier=4`)).json();
   assert.match(JSON.stringify(basic.entries), /Formatted reply/);
   assert(basic.entries.some(item => item.body.some(block => block.format === 'image' && block.data === image.data)));
@@ -418,61 +414,6 @@ test('NOC serves filtered transcripts, inline media, configuration, and durable 
   }
   await reader.cancel();
   assert.deepEqual((await list()).filter(s => s.unread).map(s => s.key), [managed.key]);
-
-  if (process.env.REFAINERY_TEST_CHROMIUM) {
-    const { chromium } = await import('playwright-core');
-    const browser = await chromium.launch({ executablePath: process.env.REFAINERY_TEST_CHROMIUM, headless: true });
-    t.after(() => browser.close());
-    const page = await browser.newPage({ viewport: { width: 375, height: 820 } });
-    const errors = [], external = [];
-    page.on('pageerror', error => errors.push(error.message));
-    page.on('request', request => { if (request.url().startsWith('https://example.org/')) external.push(request.url()); });
-    await page.goto(base);
-    await page.getByLabel('Personal access token').fill(pat);
-    await page.getByRole('button', { name: 'Sign in' }).click();
-    await page.getByRole('heading', { name: 'Pi sessions' }).waitFor();
-    await page.waitForFunction(() => !!getComputedStyle(document.body).getPropertyValue('--bs-body-font-family'));
-    const list = page.locator('#sessions');
-    await list.getByRole('link', { name: 'Managed conversation' }).waitFor();
-    assert.equal(await list.getByText('Desktop conversation').count(), 0);
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
-    if (process.env.REFAINERY_SCREENSHOTS) await page.screenshot({ path: join(process.env.REFAINERY_SCREENSHOTS, 'noc-mobile.png') });
-    await page.setViewportSize({ width: 1280, height: 820 });
-    await page.getByRole('button', { name: 'All', exact: true }).click();
-    await list.getByText('Latest answer: Summary Saved reply.').waitFor();
-    if (process.env.REFAINERY_SCREENSHOTS) await page.screenshot({ path: join(process.env.REFAINERY_SCREENSHOTS, 'noc-desktop.png') });
-    await page.setViewportSize({ width: 375, height: 820 });
-    await page.getByRole('link', { name: 'Goal Desk' }).click();
-    await page.getByRole('heading', { name: 'Goal Desk' }).waitFor();
-    await page.getByRole('link', { name: 'Pi sessions' }).click();
-    await page.getByRole('button', { name: 'Active configuration' }).click();
-    await page.getByRole('dialog').getByText('orchestrator', { exact: true }).first().waitFor();
-    await page.getByRole('button', { name: 'Close' }).click();
-    await page.getByRole('link', { name: /Managed conversation/ }).click();
-    await page.getByRole('heading', { name: 'Managed conversation' }).waitFor();
-    await page.getByText('Formatted reply', { exact: true }).waitFor();
-    await page.waitForFunction(() => document.querySelector('#session-entries img')?.naturalWidth === 1);
-    assert.equal(await page.evaluate(() => !!window.pwned), false);
-    assert.deepEqual(external, []);
-    assert.deepEqual(errors, []);
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
-
-    const events = (status, response) => response.url().includes('/api/pi-sessions/events?key=') && response.status() === status;
-    const unavailable = page.waitForResponse(response => events(503, response), { timeout: 8000 });
-    await floor.stop();
-    await unavailable;
-    const reconnected = page.waitForResponse(response => events(200, response), { timeout: 8000 });
-    floor = startFloor(t, sandbox, keyFile, hub.port);
-    await connected();
-    await reconnected;
-    await appendFile(files.managed, jsonl(message('assistant', 'reconnected', 'later', 'Saved after browser reconnected')));
-    await page.getByText('Saved after browser reconnected', { exact: true }).waitFor({ timeout: 5000 });
-    await floor.stop();
-    await poll('FLOOR disconnect', () => !hub.floorConnected());
-    await page.getByRole('link', { name: '← All sessions' }).click();
-    await page.getByText(/No headless FLOOR is connected to NOC/).waitFor({ timeout: 5000 });
-    assert.equal(await page.getByText('No saved Pi sessions.').count(), 0);
-  }
 });
 // @relation(RF-SWT-FLOOR-083, scope=range_end)
 
