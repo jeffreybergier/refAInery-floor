@@ -32,15 +32,15 @@ if (mode === '--submit-live') {
   assert.equal(host.defaultModel.provider, 'gufo');
   const profile = await json('.pi/agent/models.json');
   assert.equal(new URL(profile.providers.gufo.baseUrl).origin, 'http://127.0.0.1:8080');
-  for (const id of ['programmer', 'worker']) {
+  for (const id of ['gufo', 'gufo-agent']) {
     const role = settings.agents.find(item => item.id === id);
     assert(role && (role.model === null || /^gufo(?:\/|$)/.test(role.model)));
-    assert.deepEqual(role.allowedAgents, id === 'programmer' ? ['worker'] : []);
-    assert.equal(role.availableTools.includes('update_goal'), id === 'programmer');
+    assert.deepEqual(role.allowedAgents, id === 'gufo' ? ['gufo-agent'] : []);
+    assert.equal(role.availableTools.includes('update_goal'), id === 'gufo');
     assert(!role.availableTools.includes('agent_type_list'));
   }
   assert.deepEqual(await api('requests'), [], 'Do not compete with active work');
-  ({ requestId } = await api('requests', { root: 'programmer', goal, operationId: key }));
+  ({ requestId } = await api('requests', { root: 'gufo', goal, operationId: key }));
   console.log('Submitted', requestId);
 }
 const lookup = db.prepare(`SELECT q.status, q.time_bound, r.checkpoint FROM requests q LEFT JOIN runs r ON r.id=q.run_id WHERE q.id=? AND q.prompt=?`);
@@ -56,7 +56,9 @@ assert.equal(row.status, 'completed', 'Inspect this request; the observer never 
 assert.equal(row.time_bound, 'unbound');
 const state = JSON.parse(row.checkpoint);
 const [root, ...children] = state.agents;
-assert.equal(root.agent, 'programmer');
+// The original acceptance run predates the GUFO role names.
+const historical = mode === '--verify' && root.agent === 'programmer';
+if (!historical) assert.equal(root.agent, 'gufo');
 assert.equal(children.length, 2);
 assert.equal(new Set(state.agents.map(a => a.sessionId)).size, 3);
 // Accept either a bare value or the worked expression Gufo sometimes
@@ -76,7 +78,7 @@ for (const agent of state.agents) {
   const calls = replies.flatMap(m => m.content.filter(b => b.type === 'toolCall'));
   if (agent !== root) {
     assert.equal(agent.parentId, root.id);
-    assert.equal(agent.agent, 'worker');
+    assert.equal(agent.agent, historical ? 'worker' : 'gufo-agent');
     assert.equal(calls.length, 0);
     const label = [...expected.keys()].find(label => hasResult(agent.result.report, label, expected.get(label)));
     assert(label, 'Missing or incorrect worker calculation');

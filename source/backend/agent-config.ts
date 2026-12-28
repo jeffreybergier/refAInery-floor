@@ -24,7 +24,7 @@ export interface AgentDefinition extends AgentFields {
 }
 // Every name here is a tool the installed host Pi can load; grants never invent executables.
 export const agentTools = ["get_goal", "update_goal", "spawn_agent", "list_agents", "wait_agent",
-  "read", "write", "edit", "bash", "grep", "find", "ls", "codemode", "tool_search", "web_search", "web_fetch"];
+  "read", "write", "edit", "bash", "powershell", "grep", "find", "ls", "codemode", "tool_search", "web_search", "web_fetch", "gufo_video"];
 // @relation(RF-SW-FLOOR-013, scope=line, role=Implementation)
 // v21 supports asynchronous delegation and explicit waiting.
 export const toolCatalogVersion = "refainery-tools-v21";

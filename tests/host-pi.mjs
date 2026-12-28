@@ -1505,9 +1505,9 @@ test('the catalog probe reads host Pi tools, schemas and profile skills without 
     { allowedAgents: ['child'], descriptions: fixtureGuidance.toolDescriptions });
   const byName = new Map(catalog.tools.map(tool => [tool.name, tool]));
   // Every authorised grant must be a tool the installed Pi really loads, so the allowlist cannot
-  // drift ahead of the host. The two exceptions come from the service user's Pi profile
+  // drift ahead of the host. The exceptions come from the service user's Pi profile
   // extensions, which the isolated fixture profile deliberately does not carry.
-  const profileExtensionTools = new Set(['web_search', 'web_fetch']);
+  const profileExtensionTools = new Set(['web_search', 'web_fetch', 'gufo_video']);
   for (const name of agentTools) {
     if (profileExtensionTools.has(name)) assert.equal(byName.has(name), false, `${name} is not a fixture-profile tool`);
     else assert(byName.has(name), `agent grant ${name} is not loadable by host Pi`);
