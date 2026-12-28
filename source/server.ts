@@ -18,7 +18,8 @@ import { priorities, type Priority } from "./backend/scheduler.ts";
 import { timeBounds, type TimeBound } from "./backend/time-bound.ts";
 // @relation(RF-SW-FLOOR-183, scope=line, role=Implementation)
 import { isThinkingOverrideMap } from "./backend/models.ts";
-import { cursorPattern, PiSessionError, PiSessionIndex, type SessionSummary } from "./backend/pi-session-index.ts";
+import { PiSessionError, PiSessionIndex, type SessionSummary } from "./backend/pi-session-index.ts";
+import { sessionDetailQuery, sessionDetailResponse } from "./backend/session-detail-query.ts";
 import { SessionLive } from "./backend/session-live.ts";
 import { SessionReadState, type SessionRead } from "./backend/session-read-state.ts";
 import { SessionFollowups } from "./backend/session-followup.ts";
@@ -384,29 +385,26 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           // @relation(RF-SW-FLOOR-144, scope=range_start, role=Implementation)
           const key = /^\/api\/pi-sessions\/([a-f0-9]{64})$/.exec(pathname)?.[1];
           if (!key) throw new PiSessionError(404, "Session not found.");
-          const offset = params.get("offset") ?? "0", tip = params.get("tip");
-          const tier = params.get("tier") ?? "2", order = params.get("order") ?? "asc";
-          const errors = params.get("errors") ?? "1", usage = params.get("usage") ?? "0", after = params.get("after");
-          if ([...params.keys()].some(p => !["offset", "tip", "tier", "order", "errors", "usage", "after"].includes(p) || params.getAll(p).length !== 1) ||
-              !/^\d{1,9}$/.test(offset) || (after !== null && (params.has("offset") || !cursorPattern.test(after))) ||
-              (tip !== null && !/^[1-9]\d{0,8}$/.test(tip)) ||
-              !/^[1-4]$/.test(tier) || (order !== "asc" && order !== "desc") || !/^[01]$/.test(errors) || !/^[01]$/.test(usage)) {
-            throw new PiSessionError(400, "Invalid session page.");
+          const { tip, offset, filters, after, locator } = sessionDetailQuery(params);
+          // @relation(RF-SW-FLOOR-DOC-003, scope=range_start, role=Implementation)
+          if (locator) {
+            sendJSON(200, await piSessions.document(key, tip, filters, locator));
+            return;
           }
+          // @relation(RF-SW-FLOOR-DOC-003, scope=range_end)
           // @relation(RF-SW-FLOOR-144, scope=range_end)
           // @relation(RF-SW-FLOOR-021, RF-SW-FLOOR-042, RF-SW-FLOOR-026, scope=range_start, role=Implementation)
-          const detail = await piSessions.detail(key, tip === null ? null : Number(tip), Number(offset),
-            { tier: Number(tier) as 1 | 2 | 3 | 4, order, errors: errors === "1", usage: usage === "1" }, after ?? undefined);
+          const detail = await piSessions.detail(key, tip, offset, filters, after);
           const item = job(detail.summary.managed?.requestId);
           // @relation(RF-SW-FLOOR-021, RF-SW-FLOOR-042, RF-SW-FLOOR-026, scope=range_end)
           // @relation(RF-SW-FLOOR-007, RF-SW-FLOOR-085, scope=line, role=Implementation)
           const runViews = managedRunViews(await piSessions.list(), workflow);
           // @relation(RF-SW-FLOOR-026, RF-SW-FLOOR-042, RF-SW-FLOOR-020, RF-SW-FLOOR-085, scope=range_start, role=Implementation)
-          sendJSON(200, { ...detail, summary: {
+          sendJSON(200, sessionDetailResponse({ ...detail, summary: {
             ...withRunView(withReadState(detail.summary, await reads.get(key)), runViews.get(key)),
             ...(detail.summary.managed && { job: goal(detail.summary.managed.requestId) }) },
             job: item ? { status: item.status, cancelRequested: item.cancelRequested } : null,
-            followup: tip === null && !detail.summary.managed && dispatch?.followupPi?.() ? followups.status(key) : null });
+            followup: tip === null && !detail.summary.managed && dispatch?.followupPi?.() ? followups.status(key) : null }, filters));
         }
       // @relation(RF-SW-FLOOR-026, RF-SW-FLOOR-042, RF-SW-FLOOR-020, RF-SW-FLOOR-085, scope=range_end)
       // @relation(RF-SW-FLOOR-141, scope=range_start, role=Implementation)

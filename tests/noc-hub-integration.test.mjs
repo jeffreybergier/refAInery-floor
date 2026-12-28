@@ -382,6 +382,22 @@ test('NOC serves filtered transcripts, inline media, configuration, and durable 
   assert(basic.entries.some(item => item.body.some(block => block.format === 'image' && block.data === image.data)));
   assert.doesNotMatch(JSON.stringify(basic), /Activity arguments|do-not-display-redacted-text/);
   assert.match(JSON.stringify(deep.entries), /Activity arguments/);
+  // End-to-end companion to RF-SW-TEST-FLOOR-DOC-003 and RF-SW-TEST-FLOOR-DOC-005.
+  const docsPath = `${path}?format=doc-v1&tier=4`;
+  const docs = await read(docsPath);
+  assert.equal(docs.status, 200);
+  const { entries } = await docs.json();
+  const literal = entries.find(item => item.kind === 'call');
+  const { document } = literal.body[0];
+  const card = entries.filter(item => item.line === literal.line).indexOf(literal);
+  const locator = `&line=${literal.line}&card=${card}&piece=0&revision=${document.revision}&offset=0`;
+  const page = await read(docsPath + locator);
+  assert.equal(page.status, 200);
+  assert.deepEqual(await page.json(), { document });
+  assert.match(document.markdown, /^```\n\{\n  "input": "Activity arguments"\n\}\n```$/);
+  assert.equal((await read(`${path}?format=doc-v1&tier=1&errors=0${locator}`)).status, 404);
+  assert(entries.some(item => item.body.some(block => block.format === 'image' && block.alt === '[Image]')));
+  assert.doesNotMatch(JSON.stringify(entries), /iVBORw0KG|do-not-display-redacted-text|"format":"html"/);
   assert.equal((await read(`${path}?after=wrong`)).status, 400);
   assert.equal((await read(`${path}/statistics/responses?offset=0`)).status, 200);
   assert.equal((await post(`${path}/prompt`, 'submit', { prompt: 'managed cannot resume' })).status, 409);

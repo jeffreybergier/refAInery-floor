@@ -163,6 +163,8 @@ npm run test:host
 ```
 
 The host tests use Pi with a disposable profile and a fake loopback provider.
+[Document-read conformance tests](docs/document-read.md) use the sibling SPEC
+fixtures and the doc-v1-enabled NOC relay.
 For browser checks, point `REFAINERY_TEST_CHROMIUM` at an installed Chromium and
 run `node tests/browser-sessions.mjs`.
 

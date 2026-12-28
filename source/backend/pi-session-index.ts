@@ -5,7 +5,8 @@ import { mkdir, open, readdir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { managedEntryType, type ManagedSession } from "../pi-session-marker.ts";
-import { delegationReports, object, terminalResponseStop, transcriptPage, workflowReceipts,
+import { documentPage, type DocumentLocator } from './session-documents.ts';
+import { delegationReports, object, terminalResponseStop, transcriptDocument, transcriptPage, workflowReceipts,
   type Entry, type SessionRecord, type TranscriptFilters } from "./session-transcript.ts";
 import { combineStatistics, sessionStatistics, time } from "./session-statistics.ts";
 import { sessionExcerpt } from "./session-preview.ts";
@@ -519,14 +520,15 @@ export class PiSessionIndex {
   }
 // @relation(RF-SW-FLOOR-129, scope=range_end, role=Implementation)
 
-  async detail(key: string, tip: number | null, offset: number, filters: TranscriptFilters, after?: string,
-    { includeResponseStop = false } = {}) {
+  private async projection(key: string, tip: number | null, offset: number, continuation = false) {
     const { snapshot } = await this.loadTranscript(key);
-    const { summary, name, goal, entries, byId, latest, tips, unreadable } = snapshot;
+    const { summary, entries, byId, latest, tips } = snapshot;
     // @relation(RF-SW-FLOOR-022, scope=range_start, role=Implementation)
     // A pinned tip can become an interior node when a live session appends.
     const selected = tip === null ? latest : entries.find(record => record.line === tip);
-    if (tip !== null && (!selected || (!byId.size && !offset))) throw new PiSessionError(400, "Unknown branch tip.");
+    if (tip !== null && (!selected || (!byId.size && !offset && !continuation))) {
+      throw new PiSessionError(continuation ? 404 : 400, "Unknown branch tip.");
+    }
     const choices = selected && tips.length && !tips.includes(selected) ? [...tips, selected] : tips;
     // Legacy linear sessions are readable without migrating or rewriting them.
     let branch = !byId.size && tip !== null ? entries.filter(record => record.line <= tip) : entries;
@@ -549,6 +551,29 @@ export class PiSessionIndex {
       else groups.at(-1)?.push(child);
     }
     const receipts = workflowReceipts(branch, summary.managed, new Map(groups.map(([child]) => [child.callId, child.id])));
+// @relation(RF-SW-FLOOR-128, scope=range_end)
+    return { snapshot, selected, choices, branch, tree, groups, receipts };
+  }
+
+  // @relation(RF-SW-FLOOR-DOC-001, RF-SW-FLOOR-DOC-003, scope=range_start, role=Implementation)
+  async document(key: string, tip: number | null, filters: TranscriptFilters, locator: DocumentLocator) {
+    const { snapshot, branch, receipts } = await this.projection(key, tip, 0, true);
+    const piece = transcriptDocument(branch, snapshot.summary.managed, snapshot.goal, filters, receipts, locator);
+    if (!piece) throw new PiSessionError(404, 'Document piece not found.');
+    if (piece.descriptor.state === 'ready' && piece.descriptor.revision !== locator.revision) {
+      throw new PiSessionError(409, 'Document revision changed.');
+    }
+    const document = documentPage(piece, locator.offset);
+    if (!document) throw new PiSessionError(400, 'Invalid document offset.');
+    return { document };
+  }
+  // @relation(RF-SW-FLOOR-DOC-001, RF-SW-FLOOR-DOC-003, scope=range_end)
+
+  async detail(key: string, tip: number | null, offset: number, filters: TranscriptFilters, after?: string,
+    { includeResponseStop = false } = {}) {
+    const { snapshot, selected, choices, branch, tree, groups, receipts } = await this.projection(key, tip, offset);
+    const { summary, name, goal, latest, tips, unreadable } = snapshot;
+// @relation(RF-SW-FLOOR-128, scope=range_start, role=Implementation)
     const linked = new Set([...receipts.values()].flatMap(card => card.delegationId ? [card.delegationId] : []));
     const previews = linked.size ? delegationReports(branch, linked) : undefined;
     const delegations = groups.filter(([child]) => linked.has(child.id)).map(([child, ...descendants]) => {
@@ -561,7 +586,7 @@ export class PiSessionIndex {
     // @relation(RF-SW-FLOOR-029, scope=range_start, role=Implementation)
     const { complete, fingerprint } = snapshot;
     const scope = cursorHash(JSON.stringify([key, tip, filters.tier, filters.order, filters.errors, filters.usage, goal,
-      ...(filters.plainText ? ['text'] : [])]));
+      ...(filters.documents ? ['doc-v1'] : filters.plainText ? ['text'] : [])]));
     let cursor = `${complete.length}.${selected?.line ?? 0}.${fingerprint}.${scope}`;
     let delta;
     let deltaMore = false;

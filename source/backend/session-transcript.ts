@@ -1,5 +1,6 @@
 import { managedEntryType, type ManagedSession } from "../pi-session-marker.ts";
 import { renderSessionMarkdown } from "./session-markdown.ts";
+import { documentPage, documentResponseLimit, prepareDocument, type DocumentLocator, type DocumentPiece } from "./session-documents.ts";
 
 export type Entry = Record<string, unknown>;
 export type SessionRecord = { line: number; entry: Entry };
@@ -10,6 +11,7 @@ export interface TranscriptFilters {
   errors: boolean;
   usage: boolean;
   plainText?: boolean;
+  documents?: boolean;
 }
 
 const string = (value: unknown) => typeof value === "string" ? value : undefined;
@@ -303,8 +305,9 @@ function* childReports(custom: Entry): Generator<Card> {
   }
 }
 
-function savedResponseStop(message: Entry) {
-  const reason = string(message.stopReason), detail = string(message.errorMessage)?.trim();
+function savedResponseStop(message: Entry, preserveWhitespace = false) {
+  const reason = string(message.stopReason), raw = string(message.errorMessage);
+  const detail = preserveWhitespace && raw?.trim() ? raw : raw?.trim();
   if (!detail && reason !== "error" && reason !== "aborted" && reason !== "length") return;
   const title = reason === "aborted" ? "Response aborted" : reason === "length" ? "Response limit reached" : "Response failed";
   return { title, detail };
@@ -333,7 +336,7 @@ export function terminalResponseStop(branch: readonly SessionRecord[]) {
 // @relation(RF-SW-NOC-028, scope=range_end)
 
 // @relation(RF-SW-FLOOR-023, scope=range_start, role=Implementation)
-function* assistant(message: Entry, { tier, errors }: TranscriptFilters): Generator<Card> {
+function* assistant(message: Entry, { tier, errors, documents }: TranscriptFilters): Generator<Card> {
   const model = modelLabel(message.provider, message.model);
   const answer = (body: Piece[]): Card => ({ kind: "answer", title: "Agent reply", context: model, body });
   if (tier >= 2 && typeof message.content === "string" && message.content.trim()) yield answer([md(message.content)]);
@@ -359,7 +362,7 @@ function* assistant(message: Entry, { tier, errors }: TranscriptFilters): Genera
     if (pending) yield pending;
   }
   if (!errors && tier < 3) return;
-  const stop = savedResponseStop(message);
+  const stop = savedResponseStop(message, documents);
   if (stop) yield { kind: "error", title: stop.title, context: model, failed: true,
     body: [plain(stop.detail || stop.title + ".")] };
   for (const value of array(message.diagnostics)) {
@@ -463,7 +466,7 @@ function* cards(record: SessionRecord, filters: TranscriptFilters, goal: number 
       if (text?.trim()) yield entry.customType === "refainery-budget"
         ? { kind: "steering", title: "Time budget notice", context: "Harness", body: [plain(text)] }
         : { kind: "steering", title: kind === "wrap-up" ? "GOAL Desk wrap-up" : "Operator steering",
-            context: "Harness", body: [plain(text)] };
+            context: "Harness", body: [(filters.documents ? md : plain)(text)] };
     }
     return;
   }
@@ -504,12 +507,51 @@ function cardBody(piece: Piece, plainText: boolean | undefined) {
   return piece;
 }
 
+const preparePiece = (piece: Exclude<Piece, { format: 'image' }>) => prepareDocument(
+  piece.format === 'json' ? JSON.stringify(piece.value, null, 2) : piece.text, piece.format === 'markdown');
+
+// @relation(RF-SW-FLOOR-DOC-003, scope=range_start, role=Implementation)
+function scopedCards(record: SessionRecord, managed: ManagedSession | null, goal: number | undefined,
+  filters: TranscriptFilters, receipts: ReadonlyMap<number, Card>, miss?: CacheMissView) {
+  // List and continuation must use the same gates and the same within-line order.
+  // @relation(RF-SW-FLOOR-042, scope=line, role=Implementation)
+  const scoped = [...cards(record, filters, goal, managed !== null, receipts.get(record.line))];
+  // @relation(RF-SW-FLOOR-024, scope=range_start, role=Implementation)
+  const usage = usageCard(record, filters, miss);
+  if (usage) {
+    if (filters.order === 'asc') scoped.push(usage);
+    else scoped.unshift(usage);
+  }
+  // @relation(RF-SW-FLOOR-024, scope=range_end)
+  return scoped;
+}
+
+export function transcriptDocument(branch: SessionRecord[], managed: ManagedSession | null, goal: number | undefined,
+  filters: TranscriptFilters, receipts: ReadonlyMap<number, Card>, { line, card, piece }: DocumentLocator) {
+  const record = branch.find(current => current.line === line);
+  const selected = record && scopedCards(record, managed, goal, filters, receipts)[card]?.body[piece];
+  if (selected && selected.format !== 'image') return preparePiece(selected);
+}
+// @relation(RF-SW-FLOOR-DOC-003, scope=range_end)
+
 /** Walk persisted records in the chosen order before slicing. Only render bodies on this page. */
 export function transcriptPage(branch: SessionRecord[], managed: ManagedSession | null, goal: number | undefined,
   filters: TranscriptFilters, offset: number, receipts: ReadonlyMap<number, Card>, afterLine?: number) {
   const entries = [];
   const misses = cacheMissNotices(branch);
-  let seen = 0, nextOffset: number | null = null;
+  let seen = 0, nextOffset: number | null = null, inlineBudget = documentResponseLimit;
+  // @relation(RF-SW-FLOOR-DOC-001, RF-SW-FLOOR-DOC-002, RF-SW-FLOOR-DOC-005, scope=range_start, role=Implementation)
+  const project = (piece: Piece): DocumentPiece | ReturnType<typeof cardBody> => {
+    if (!filters.documents) return cardBody(piece, filters.plainText);
+    if (piece.format === 'image') return { format: 'image', alt: '[Image]' };
+    const prepared = preparePiece(piece);
+    const first = documentPage(prepared, 0)!;
+    const size = Buffer.byteLength(JSON.stringify(first));
+    if (size > inlineBudget) return { format: 'document', document: prepared.descriptor };
+    inlineBudget -= size;
+    return { format: 'document', document: first };
+  };
+  // @relation(RF-SW-FLOOR-DOC-001, RF-SW-FLOOR-DOC-002, RF-SW-FLOOR-DOC-005, scope=range_end)
   // Catch up oldest-first across batches; each batch still displays in the
   // chosen order so it can be prepended to a newest-first view.
   const live = afterLine !== undefined;
@@ -518,15 +560,7 @@ export function transcriptPage(branch: SessionRecord[], managed: ManagedSession 
     const index = live || filters.order === "asc" ? step : branch.length - 1 - step;
     const record = branch[index];
     if (live && record.line <= afterLine) continue;
-    // @relation(RF-SW-FLOOR-042, scope=line, role=Implementation)
-    const scoped = [...cards(record, filters, goal, managed !== null, receipts.get(record.line))];
-    // @relation(RF-SW-FLOOR-024, scope=range_start, role=Implementation)
-    const usage = usageCard(record, filters, misses.get(record.line));
-    if (usage) {
-      if (filters.order === "asc") scoped.push(usage);
-      else scoped.unshift(usage);
-    }
-    // @relation(RF-SW-FLOOR-024, scope=range_end)
+    const scoped = scopedCards(record, managed, goal, filters, receipts, misses.get(record.line));
     // @relation(RF-SW-FLOOR-025, scope=range_start, role=Implementation)
     if (!scoped.length) continue;
     if (seen < offset) { seen += scoped.length; continue; }
@@ -535,7 +569,7 @@ export function transcriptPage(branch: SessionRecord[], managed: ManagedSession 
     seen += scoped.length;
     // @relation(RF-SW-FLOOR-025, scope=range_end)
     // @relation(RF-SW-FLOOR-042, scope=line, role=Implementation)
-    for (const card of scoped) entries.push({ ...card, line: record.line, timestamp: string(record.entry.timestamp), body: card.body.map(piece => cardBody(piece, filters.plainText)) });
+    for (const card of scoped) entries.push({ ...card, line: record.line, timestamp: string(record.entry.timestamp), body: card.body.map(project) });
   }
   if (live && filters.order === "desc") entries.sort((a, b) => b.line - a.line);
   return { entries, nextOffset };

@@ -6,7 +6,8 @@ import { selectableRootCatalog } from './agent-config.ts';
 import { activeStatus } from './coordinator-state.ts';
 import { PiCatalogCache, readPiCatalog } from './pi-catalog.ts';
 import { listProfileSkills } from './pi-skills.ts';
-import { cursorPattern, PiSessionError, PiSessionIndex, type SessionSummary } from './pi-session-index.ts';
+import { PiSessionError, PiSessionIndex, type SessionSummary } from './pi-session-index.ts';
+import { sessionDetailQuery, sessionDetailResponse } from './session-detail-query.ts';
 import { SessionFollowups } from './session-followup.ts';
 import type { SessionRead } from './session-read-state.ts';
 import type { terminalResponseStop } from './session-transcript.ts';
@@ -202,16 +203,11 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     if (op === 'responses' && (!p.size || (p.size === 1 && /^\d{1,9}$/.test(p.get('offset') ?? '')))) {
       return index.responseUsage(key, Number(p.get('offset')));
     }
-    if (op !== 'detail' || [...p.keys()].some(name => !['offset', 'tip', 'tier', 'order', 'errors', 'usage', 'after', 'format'].includes(name))) throw invalid();
-    const offset = p.get('offset') ?? '0', tip = p.get('tip'), tier = p.get('tier') ?? '2', order = p.get('order') ?? 'asc';
-    const errors = p.get('errors') ?? '1', usage = p.get('usage') ?? '0', after = p.get('after'), format = p.get('format');
-    if (!/^\d{1,9}$/.test(offset) || (after !== null && (p.has('offset') || !cursorPattern.test(after))) ||
-        (tip !== null && !/^[1-9]\d{0,8}$/.test(tip)) || !/^[1-4]$/.test(tier) ||
-        (order !== 'asc' && order !== 'desc') || !/^[01]$/.test(errors) || !/^[01]$/.test(usage) ||
-        (format !== null && format !== 'text')) throw invalid();
-    const { responseStop, ...detail } = await index.detail(key, tip === null ? null : Number(tip), Number(offset), {
-      tier: Number(tier) as 1 | 2 | 3 | 4, order, errors: errors === '1', usage: usage === '1', plainText: format === 'text',
-    }, after ?? undefined, { includeResponseStop: true });
+    if (op !== 'detail') throw invalid();
+    const { tip, offset, filters, after, locator } = sessionDetailQuery(p);
+    // @relation(RF-SW-FLOOR-DOC-003, scope=line, role=Implementation)
+    if (locator) return index.document(key, tip, filters, locator);
+    const { responseStop, ...detail } = await index.detail(key, tip, offset, filters, after, { includeResponseStop: true });
     const id = detail.summary.managed?.requestId;
     const item = id ? dispatch.requestStatus(id) : undefined;
     // Detail summaries stay byte-identical to their list rows, including run grouping hints.
@@ -223,11 +219,11 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     const status = runView?.isRoot ? item?.status ?? runView.status : runView?.status;
     const reason = (runView?.isRoot ? item?.error : undefined) || runView?.report;
     const outcome = currentBranch ? terminalOutcome(responseStop, status, reason, followup) : terminalOutcome(responseStop);
-    return { ...detail, summary: view(detail.summary, await reads.get(key), runView, goalContext(item)),
+    return sessionDetailResponse({ ...detail, summary: view(detail.summary, await reads.get(key), runView, goalContext(item)),
       job: item ? { status: item.status, cancelRequested: item.cancelRequested } : null,
       followup: tip === null ? followup : null,
       ...(detail.summary.managed && { canReply: tip === null && !!dispatch.canReply?.(detail.summary.managed) }),
-      ...(outcome && { outcome }) };
+      ...(outcome && { outcome }) }, filters);
   }
     // @relation(RF-SW-FLOOR-106, scope=range_end)
   // @relation(RF-SW-FLOOR-107, scope=range_start, role=Implementation)
