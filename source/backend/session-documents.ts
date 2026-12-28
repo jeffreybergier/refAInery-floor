@@ -61,7 +61,7 @@ function authored(text: string): string {
 }
 // @relation(RF-SW-FLOOR-DOC-004, scope=range_end)
 
-// @relation(RF-SW-FLOOR-DOC-001, RF-SW-FLOOR-DOC-002, RF-SW-FLOOR-DOC-005, scope=range_start, role=Implementation)
+// @relation(RF-SW-FLOOR-DOC-001, RF-SW-FLOOR-DOC-002, RF-SW-FLOOR-DOC-005, RF-SW-DOC-002, scope=range_start, role=Implementation)
 export function prepareDocument(source: string, isAuthored: boolean) {
   const text = normalize(source);
   // Literal fences only grow the original. For authored frames check the
@@ -84,12 +84,12 @@ export function prepareDocument(source: string, isAuthored: boolean) {
   const descriptor: Descriptor = { profile, state: 'ready', revision, bytes: bytes.length, assets };
   return { descriptor, bytes };
 }
-// @relation(RF-SW-FLOOR-DOC-001, RF-SW-FLOOR-DOC-002, RF-SW-FLOOR-DOC-005, scope=range_end)
+// @relation(RF-SW-FLOOR-DOC-001, RF-SW-FLOOR-DOC-002, RF-SW-FLOOR-DOC-005, RF-SW-DOC-002, scope=range_end)
 
 type Prepared = ReturnType<typeof prepareDocument>;
 const withinScalar = (byte: number) => (byte & 0xc0) === 0x80;
 
-// @relation(RF-SW-FLOOR-DOC-003, scope=range_start, role=Implementation)
+// @relation(RF-SW-FLOOR-DOC-003, RF-SW-DOC-007, scope=range_start, role=Implementation)
 export function documentPage({ descriptor, bytes }: Prepared, offset: number): DocumentValue | undefined {
   if (!bytes) return descriptor;
   if (offset > bytes.length || (offset === bytes.length && offset !== 0) || withinScalar(bytes[offset])) return;
@@ -115,4 +115,4 @@ export function boundDocumentDetail<T extends { entries: { body: object[] }[] }>
     }
   }
 }
-// @relation(RF-SW-FLOOR-DOC-003, scope=range_end)
+// @relation(RF-SW-FLOOR-DOC-003, RF-SW-DOC-007, scope=range_end)

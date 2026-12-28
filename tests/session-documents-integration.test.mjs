@@ -146,5 +146,16 @@ test('standalone and module detail serve bounded, scoped document pages without 
   await writeFile(f.managed, before.replace(payload.slice(0, 48), 'b'.repeat(48)) + appended);
   assert.equal((await http({ ...locator, offset: split.expect.firstNextOffset })).status, 409);
   assert.equal((await rpc(locator)).status, 409);
+
+  // A fresh listing may advertise an oversized piece, but that state cannot
+  // satisfy a continuation of the previous ready revision (even at offset 0).
+  await writeFile(f.managed, before.replace(JSON.stringify(payload), JSON.stringify(over.repeatAscii.unit.repeat(over.repeatAscii.count))) + appended);
+  const expected = { profile: 'rf-md-1', state: 'oversized' };
+  for (const read of [http, rpc]) {
+    const detail = await read({ ...query, tip: 3 });
+    assert.equal(detail.status, 200);
+    assert.deepEqual(detail.value.entries.filter(card => card.line === 3)[4].body[2].document, expected);
+  }
+  assert.deepEqual([(await http(locator)).status, (await rpc(locator)).status], [409, 409]);
 });
 // @relation(RF-SW-TEST-FLOOR-DOC-003, RF-SW-TEST-FLOOR-DOC-005, scope=range_end)

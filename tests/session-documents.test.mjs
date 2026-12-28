@@ -47,7 +47,7 @@ test('authored projection preserves saved goal, follow-up, steering, delegation,
 });
 // @relation(RF-SW-TEST-FLOOR-DOC-001, scope=range_end)
 
-// @relation(RF-SW-TEST-FLOOR-DOC-002, RF-SW-TEST-FLOOR-DOC-003, scope=range_start, role=Test)
+// @relation(RF-SW-TEST-FLOOR-DOC-002, RF-SW-TEST-FLOOR-DOC-003, RF-SW-TEST-DOC-002, scope=range_start, role=Test)
 test('ordered cards preserve text, image slots and tool boundaries; literal Markdown copies exactly', () => {
   const [command, output, diff, diagnostic] = source.literal;
   const other = '**A reply**';
@@ -81,7 +81,9 @@ test('ordered cards preserve text, image slots and tool boundaries; literal Mark
   assert.deepEqual(project(saved, { tier: 2, errors: false }).map(card => card.kind), ['answer']);
   assert.doesNotMatch(JSON.stringify(cards), /do-not-(transfer|disclose)/);
 });
+// @relation(RF-SW-TEST-FLOOR-DOC-002, RF-SW-TEST-FLOOR-DOC-003, RF-SW-TEST-DOC-002, scope=range_end)
 
+// @relation(RF-SW-TEST-FLOOR-DOC-002, RF-SW-TEST-FLOOR-DOC-003, RF-SW-TEST-DOC-002, scope=line, role=Test)
 test('wire normalization replaces invalid scalars without losing real emoji or exact literal spacing', () => {
   const text = '  \t日\r\n😀\ud800\0\r' + '`'.repeat(100) + '  \n';
   const normalized = '  \t日\n😀\ufffd\ufffd\n' + '`'.repeat(100) + '  \n';
@@ -92,7 +94,6 @@ test('wire normalization replaces invalid scalars without losing real emoji or e
   assert.equal(code.markup.length, 101);
   assert.equal(code.content, normalized + '\n');
 });
-// @relation(RF-SW-TEST-FLOOR-DOC-002, RF-SW-TEST-FLOOR-DOC-003, scope=range_end)
 
 // @relation(RF-SW-TEST-FLOOR-DOC-004, scope=range_start, role=Test)
 test('only complete aligned prose frames turn into portable pipe tables', () => {

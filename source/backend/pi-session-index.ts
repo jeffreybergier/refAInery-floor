@@ -560,7 +560,7 @@ export class PiSessionIndex {
     const { snapshot, branch, receipts } = await this.projection(key, tip, 0, true);
     const piece = transcriptDocument(branch, snapshot.summary.managed, snapshot.goal, filters, receipts, locator);
     if (!piece) throw new PiSessionError(404, 'Document piece not found.');
-    if (piece.descriptor.state === 'ready' && piece.descriptor.revision !== locator.revision) {
+    if (piece.descriptor.state !== 'ready' || piece.descriptor.revision !== locator.revision) {
       throw new PiSessionError(409, 'Document revision changed.');
     }
     const document = documentPage(piece, locator.offset);
