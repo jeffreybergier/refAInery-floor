@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { identity, localIdentity, requireText } from "./storage.ts";
 // @relation(RF-SW-FLOOR-178, scope=line, role=Implementation)
-import { budgetCheckIntervalMs, budgetElapsedMs, budgetNoticeIntervalMs, budgetWarningMs, defaultTimeBound, expireBudget,
+import { budgetCheckIntervalMs, budgetElapsedMs, budgetNoticeMinute, budgetWarningMs, defaultTimeBound, expireBudget,
   timeBoundMs, type RunBudget } from "./time-bound.ts";
 import type { CommandKey, CommandReceipts, CoordinatorState, RequestRecord } from "./coordinator-state.ts";
 
@@ -326,10 +326,10 @@ export class AgentWorkflow {
       const minutes = Math.max(0, Math.ceil((budget.cancelAt - at) / 60_000));
       return { sequence: `grace:${minutes}`, text: `FLOOR time budget exhausted. Forced cancellation in ${minutes} min. Report what actually finished now.` };
     }
-    const elapsed = budgetElapsedMs(budget, at);
-    const remaining = Math.max(0, budget.limitMs - elapsed);
+    const remaining = Math.max(0, budget.limitMs - budgetElapsedMs(budget, at));
     const warning = remaining <= budgetWarningMs && !this.wrappingUp;
-    return { sequence: `${warning ? "warning" : "running"}:${Math.floor(elapsed / budgetNoticeIntervalMs)}`,
+    return { sequence: `${warning ? "warning" : "running"}:${budgetNoticeMinute(remaining)}m`,
+      oncePerTick: remaining > budgetWarningMs,
       text: `FLOOR goal time budget: ${Math.ceil(remaining / 60_000)} min of shared execution time remaining.` +
         (warning ? " Soft Wrap up: finish what you are working on within the remaining budget, avoid expanding scope, and report what remains." : "") };
   }

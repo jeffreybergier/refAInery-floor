@@ -265,6 +265,24 @@ async function budgetClock(f) {
 }
 
 // @relation(RF-SWT-FLOOR-123, scope=line, role=Test)
+test('early budget reminders reach Pi once per window; final warnings stay in context', { skip: nocSkip, timeout: 30_000 }, async t => {
+  const elapsed = [0, 10, 29, 30, 45, 59, 60, 70, 75, 85, 90, 95, 100, 110];
+  const seen = [];
+  const f = await fixture(t, async (call, n) => {
+    const notices = [...contextText(call).matchAll(/FLOOR goal time budget: (\d+) min/g)];
+    seen.push(notices.map(match => Number(match[1])));
+    if (n >= elapsed.length) return complete('Done');
+    await clock.advance(elapsed[n]);
+    return { name: 'get_goal', args: {} };
+  });
+  const clock = await budgetClock(f);
+  const desk = await steeringDesk(t, f, clock.env, '2h');
+  await until(async () => (await desk.state()).status === 'completed');
+  assert.deepEqual(f.fixtureErrors, []);
+  assert.deepEqual(seen, [[120], [], [], [90], [], [], [60], [], [45], [], [30], [30], [20], [10]]);
+});
+
+// @relation(RF-SWT-FLOOR-123, scope=line, role=Test)
 test('bounded Pi workers see fresh countdown and soft/hard Wrap up, including the resumed root', { skip: nocSkip, timeout: 30_000 }, async t => {
   const firstChild = Promise.withResolvers(), warnedChild = Promise.withResolvers();
   const f = await fixture(t, async (call, n) => {

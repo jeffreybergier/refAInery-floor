@@ -99,11 +99,9 @@ export class HostAdapter {
         if (request.type === "steering" || request.type === "steeringContext") {
           worker.assertActive();
           if (request.type === "steering") {
-            const root = this.workflow.budgetNotice();
-            const branch = this.workflow.branchNotice(binding.instanceId);
-            const budgetNotice = root && branch ? { sequence: `${root.sequence}|${branch.sequence}`, text: `${root.text}\n\n${branch.text}` }
-              : root ?? branch;
-            return { instructions: this.workflow.instructions(binding.instanceId), budgetNotice };
+            // A branch countdown must not advance the shared goal's reminder window.
+            return { instructions: this.workflow.instructions(binding.instanceId),
+              budgetNotice: this.workflow.budgetNotice(), branchNotice: this.workflow.branchNotice(binding.instanceId) };
           }
           if (!Array.isArray(request.operations) || !request.operations.every(id => typeof id === "string")) {
             throw new Error("Invalid steering acknowledgement");

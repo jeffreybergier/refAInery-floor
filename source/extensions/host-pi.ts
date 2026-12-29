@@ -17,7 +17,7 @@ export interface HostWorkerOptions {
 }
 interface HostNotice { customType: string; content: string; display: true; details?: unknown }
 // @relation(RF-SW-FLOOR-178, scope=line, role=Implementation)
-type BudgetNotice = { sequence: string; text: string };
+type BudgetNotice = { sequence: string; text: string; oncePerTick?: boolean };
 
 export default async function hostPi(pi: PiExtension) {
   const path = process.env.REFAINERY_WORKER_FILE;
@@ -67,20 +67,23 @@ export default async function hostPi(pi: PiExtension) {
     steeringContext = [];
     if (!running || failed || terminal || ctx.signal?.aborted) return;
     try {
-      const { instructions, budgetNotice } = await workerRequest<{
+      const { instructions, budgetNotice, branchNotice } = await workerRequest<{
         instructions: { operationId: string; kind: string; message: string }[];
         budgetNotice: BudgetNotice | null;
+        branchNotice: BudgetNotice | null;
       }>(socket, { type: "steering" });
-      // Keep one transient notice in context. Refresh it per budget tick or
-      // stage change; skipped ticks never enqueue extra turns or history.
-      if (budgetContext?.sequence !== budgetNotice?.sequence) budgetContext = budgetNotice;
+      // Early reminders appear only on a new tick or phase. Keep the final
+      // warning and grace countdown visible between refreshes as before.
+      const newTick = budgetContext?.sequence !== budgetNotice?.sequence;
+      if (newTick) budgetContext = budgetNotice;
       steeringContext = instructions.map(item => item.operationId);
       // @relation(RF-SW-FLOOR-179, scope=line, role=Implementation)
       // Per-agent steers arrive addressed to this worker only; the label names
       // the operator entry point (the agent's own timeline page), not the Desk.
       const text = instructions.map(item =>
         `${item.kind === "wrap-up" ? "GOAL Desk wrap-up instruction" : "Operator steering instruction"}:\n${item.message}`);
-      if (budgetContext) text.push(budgetContext.text);
+      if (budgetContext && (newTick || !budgetContext.oncePerTick)) text.push(budgetContext.text);
+      if (branchNotice) text.push(branchNotice.text);
       try {
         if (!noticesSeeded) {
           noticesSeeded = true;
@@ -97,12 +100,12 @@ export default async function hostPi(pi: PiExtension) {
           pi.appendEntry("refainery-steering", { operationId: item.operationId, kind: item.kind, message: item.message });
           persistedNotices.add(key);
         }
-        if (budgetNotice) {
-          const key = `budget:${budgetNotice.sequence}`;
-          if (!persistedNotices.has(key)) {
-            pi.appendEntry("refainery-budget", { sequence: budgetNotice.sequence, text: budgetNotice.text });
-            persistedNotices.add(key);
-          }
+        for (const notice of [budgetNotice, branchNotice]) {
+          if (!notice) continue;
+          const key = `budget:${notice.sequence}`;
+          if (persistedNotices.has(key)) continue;
+          pi.appendEntry("refainery-budget", { sequence: notice.sequence, text: notice.text });
+          persistedNotices.add(key);
         }
       } catch { /* Visibility only: model delivery must never depend on the mirror. */ }
       // An empty RPC prompt is only the transport trigger for a harness turn.

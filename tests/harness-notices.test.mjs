@@ -101,7 +101,7 @@ async function startWorker(t, { steering, budgetNotice, branch = () => [] } = {}
   const acks = [];
   const server = await listenForWorker(join(root, 'worker.sock'), async request => {
     if (request.type === 'phase') return null;
-    if (request.type === 'steering') return { instructions: state.instructions, budgetNotice: state.budgetNotice };
+    if (request.type === 'steering') return state;
     if (request.type === 'steeringContext') { acks.push(request.operations); return undefined; }
     throw new Error('unexpected request');
   });
@@ -156,6 +156,18 @@ test('the context hook mirrors steering and budget notices into history exactly 
   assert.equal(pi.entries.filter(item => item.customType === 'refainery-steering').length, 1);
   // No steer/follow-up delivery was used: the transient injection is the only model path.
   assert.deepEqual(pi.sent, []);
+});
+
+test('a branch countdown does not repeat an early goal reminder, but a resumed phase refreshes it', async t => {
+  const budgetNotice = { sequence: 'running:90m', text: '90 minutes left', oncePerTick: true };
+  const { pi, ctx, state } = await startWorker(t, { budgetNotice });
+  assert.equal(injectedText(await contextTick(pi, ctx)), '90 minutes left');
+  state.budgetNotice = { ...budgetNotice, text: '89 minutes left' };
+  state.branchNotice = { sequence: 'branch:wrap-up:2', text: 'Branch wrap-up' };
+  assert.equal(injectedText(await contextTick(pi, ctx)), 'Branch wrap-up');
+  await pi.hooks.get('before_agent_start')({}, ctx);
+  assert.equal(injectedText(await contextTick(pi, ctx)), '89 minutes left\n\nBranch wrap-up');
+  assert.equal(pi.entries.length, 2);
 });
 
 test('a resumed worker does not duplicate mirrors already present on the branch', async t => {

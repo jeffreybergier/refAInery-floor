@@ -84,15 +84,35 @@ test('the run budget starts at the first prompted phase, pauses without a seat, 
   assert.equal(budgetElapsedMs(workflow.state.budget, start + hours(24) + mins(30)), hours(2));
 });
 
+test('notice windows tighten at exactly 60 and 30 minutes remaining for every bound', () => {
+  for (const timeBound of ['2h', '4h', '8h']) {
+    const workflow = running(CoordinatorState.memory(), { timeBound });
+    workflow.budgetPhaseBegin(start);
+    const limit = timeBoundMs(timeBound);
+    const ticks = [];
+    let previous;
+    for (let elapsed = 0; elapsed < limit; elapsed += mins(1)) {
+      const notice = workflow.budgetNotice(start + elapsed);
+      if (notice.sequence === previous) continue;
+      if (elapsed) assert.equal(workflow.budgetNotice(start + elapsed - 1).sequence, previous);
+      ticks.push((limit - elapsed) / mins(1));
+      previous = notice.sequence;
+    }
+    const expected = [];
+    for (let left = limit / mins(1); left > 60; left -= 30) expected.push(left);
+    assert.deepEqual(ticks, [...expected, 60, 45, 30, 20, 10], timeBound);
+  }
+});
+
 test('budget ticks coalesce and the 30-minute warning is advisory', () => {
   const db = CoordinatorState.memory(), dispatcher = new RequestDispatcher();
   const workflow = running(db, { timeBound: '2h' });
   const task = manage(dispatcher, workflow);
   workflow.budgetPhaseBegin(start);
   assert.match(workflow.budgetNotice(start).text, /120 min/);
-  assert.equal(workflow.budgetNotice(start + mins(9)).sequence, 'running:0');
-  assert.equal(workflow.budgetNotice(start + mins(10)).sequence, 'running:1');
-  assert.match(workflow.budgetNotice(start + mins(85)).text, /35 min/);
+  const late = workflow.budgetNotice(start + mins(85));
+  assert.equal(late.sequence, workflow.budgetNotice(start + mins(75)).sequence);
+  assert.match(late.text, /35 min/);
   dispatcher.checkTimeBounds(start + mins(90));
   assert.match(workflow.budgetNotice(start + mins(90)).text, /30 min.*Soft Wrap up/);
   assert.match(workflow.budgetNotice(start + mins(100)).text, /20 min.*Soft Wrap up/);

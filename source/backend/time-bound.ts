@@ -22,9 +22,16 @@ export interface RunBudget {
 }
 const minute = 60_000;
 export const budgetCheckIntervalMs = 5_000;
-export const budgetNoticeIntervalMs = 10 * minute;
 export const budgetWarningMs = 30 * minute;
 export const budgetGraceMs = 15 * minute;
+
+/** Label a window by the minutes remaining at its start. A late decision gets
+ * the actual countdown, not the label or a backlog of missed reminders. */
+export function budgetNoticeMinute(remainingMs: number) {
+  const interval = remainingMs > 60 * minute ? 30 : remainingMs > budgetWarningMs ? 15 : 10;
+  return Math.ceil(remainingMs / (interval * minute)) * interval;
+}
+
 export const budgetElapsedMs = (budget: RunBudget, now = Date.now()) =>
   budget.accumulatedMs + (budget.activeSince ? Math.max(0, now - Date.parse(budget.activeSince)) : 0);
 
