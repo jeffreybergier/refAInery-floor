@@ -115,12 +115,12 @@
     return item;
   }
 
-  async function load(refresh) {
+  async function load() {
     dialog.showModal();
     body.replaceChildren();
     status.textContent = 'Loading the active configuration…';
     try {
-      const config = await read(`/api/config${refresh ? '?refresh=1' : ''}`);
+      const config = await read('/api/config');
       const catalog = config.pi?.catalog;
       status.textContent = `Default root: ${config.rootAgent} · Tool catalog ${config.toolCatalogVersion}` +
         (config.pi?.version ? ` · Pi ${config.pi.version}` : '') +
@@ -130,9 +130,6 @@
       body.append(element('h3', 'Agents', 'h5 mt-3'), agents);
 
       const tools = element('h3', 'Tools', 'h5'), toolList = element('ul', null, 'list-group mb-4');
-      const reload = element('button', 'Re-probe', 'btn btn-sm btn-outline-secondary ms-2');
-      reload.addEventListener('click', () => load(true));
-      tools.append(reload);
       if (!config.tools) {
         toolList.append(element('li', 'Host Pi is unavailable, so its tool catalog could not be probed.',
           'list-group-item text-body-secondary'));
@@ -156,6 +153,6 @@
     }
   }
 
-  byId('open-config').addEventListener('click', () => load(false));
+  byId('open-config').addEventListener('click', load);
   byId('close-config').addEventListener('click', () => dialog.close());
 }

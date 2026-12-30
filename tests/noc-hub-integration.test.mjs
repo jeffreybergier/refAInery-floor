@@ -401,7 +401,8 @@ test('NOC serves filtered transcripts, inline media, configuration, and durable 
   assert.equal((await read(`${path}?after=wrong`)).status, 400);
   assert.equal((await read(`${path}/statistics/responses?offset=0`)).status, 200);
   assert.equal((await post(`${path}/prompt`, 'submit', { prompt: 'managed cannot resume' })).status, 409);
-  const config = await (await read('/api/config?refresh=1')).json();
+  assert.equal((await read('/api/config?refresh=1')).status, 401); // NOC rejects unknown query keys.
+  const config = await (await read('/api/config')).json();
   assert.equal(config.rootAgent, 'orchestrator');
   assert.equal(config.pi.version, '1.7.3');
   assert.equal(config.tools[0].name, 'fixture_tool');

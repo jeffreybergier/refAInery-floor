@@ -449,13 +449,17 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
     }
     // @relation(RF-SW-FLOOR-145, scope=range_start, role=Implementation)
     if (pathname === "/api/config") {
+      if (new URL(request.url ?? "/", "http://localhost").searchParams.size) {
+        sendJSON(400, { error: "Invalid configuration query." });
+        return;
+      }
       // Read-only settings view: resolved agents and profile skills, never instructions, prompts or credentials.
       try {
         const configuration = dispatch?.agents?.() ?? await loadAgentConfiguration(configurationRoot);
         const roots = new Set(selectableRootCatalog(configuration).agents.map(agent => agent.id));
         // A HEAD probe answers headers only, so it never costs a Pi process.
         const host = request.method === "HEAD" ? undefined : dispatch?.pi?.();
-        const catalog = host ? await catalogs.read(new URL(request.url ?? "/", "http://localhost").searchParams.has("refresh")) : undefined;
+        const catalog = host ? await catalogs.read() : undefined;
         // Without a live catalog, the profile skill scan is the only source of truth left.
         const skills = catalog?.skills.length ? catalog.skills : (await listProfileSkills().catch(() => []))
           .map(skill => ({ name: skill.name, description: skill.description, invocation: `/skill:${skill.name}`,

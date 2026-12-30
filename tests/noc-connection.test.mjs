@@ -868,7 +868,7 @@ test('the active configuration is shaped for the settings view', async t => {
   let config = await sessions.operate({ op: 'config' });
   for (let attempt = 0; !config.pi.catalog && attempt < 5; attempt += 1) {
     await delay(200);
-    config = await sessions.operate({ op: 'config', query: 'refresh=1' });
+    config = await sessions.operate({ op: 'config' });
   }
   assert.equal(config.rootAgent, 'orchestrator');
   assert.equal(config.toolCatalogVersion, 'refainery-tools-v21');
@@ -893,11 +893,9 @@ test('the active configuration is shaped for the settings view', async t => {
   assert.deepEqual(config.skills.map(skill => skill.invocation), ['/skill:fixture-skill']);
   assert.deepEqual(config.skills[0].grantedBy, ['grantee']);
 
-  const refreshed = await sessions.operate({ op: 'config', query: 'refresh=1' });
-  assert(refreshed.pi.catalog.probedAt >= config.pi.catalog.probedAt, 'refresh re-probes Pi');
-  assert.deepEqual(refreshed.agents, config.agents);
-  assert.deepEqual((await sessions.operate({ op: 'config', query: 'refresh=' })).tools, refreshed.tools,
-    'an empty refresh flag is still a refresh request');
+  for (const query of ['refresh=1','refresh='])
+    await assert.rejects(sessions.operate({ op: 'config', query }), { status: 400 });
+  assert.deepEqual((await sessions.operate({ op: 'config' })).pi.catalog, config.pi.catalog);
 });
 // @relation(RF-SWT-FLOOR-084, scope=range_end)
 

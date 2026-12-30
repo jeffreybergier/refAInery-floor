@@ -208,11 +208,14 @@ test('the catalog cache probes once per window, shares one probe, and keeps the 
   assert.equal(opens, 1, 'the fresh catalog is reused without another probe');
 
   sequence = 1;
-  assert.equal((await cache.read(true)).tools[0].name, 'tool-0', 'a failed probe serves the last good catalog');
+  await cache.read(true); // Even an obsolete caller cannot force a probe.
+  assert.equal(opens, 1);
+  cache.value.probedAt -= 60_000;
+  assert.equal((await cache.read()).tools[0].name, 'tool-0', 'a failed probe serves the last good catalog');
   assert.equal(opens, 2);
 
   sequence = 2;
-  const [first, second] = await Promise.all([cache.read(true), cache.read(true)]);
+  const [first, second] = await Promise.all([cache.read(), cache.read()]);
   assert.equal(first.tools[0].name, 'tool-2');
   assert.equal(second.tools[0].name, 'tool-2');
   assert.equal(opens, 3, 'concurrent readers share one probe');

@@ -26,7 +26,7 @@ assert(['--submit-live', '--verify'].includes(mode) && /^[a-zA-Z0-9-]+$/.test(ke
 const db = new DatabaseSync(join(home, '.local/state/refainery/coordinator.sqlite'), { readOnly: true });
 let requestId = key;
 if (mode === '--submit-live') {
-  const settings = await api('config?refresh=1');
+  const settings = await api('config');
   assert.equal(settings.toolCatalogVersion, 'refainery-tools-v21');
   const host = await json('.config/refainery/host.json');
   assert.equal(host.defaultModel.provider, 'gufo');

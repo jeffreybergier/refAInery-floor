@@ -149,11 +149,11 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     if ([...p.keys()].some(name => p.getAll(name).length !== 1)) throw invalid();
   // @relation(RF-SW-FLOOR-106, scope=range_end)
     // @relation(RF-SW-FLOOR-105, scope=range_start, role=Implementation)
-    if (op === 'config' && !key && [...p.keys()].every(name => name === 'refresh')) {
+    if (op === 'config' && !key && !p.size) {
       const configuration = dispatch.agents(), host = dispatch.pi();
       if (!configuration || !host) throw unavailable();
       const roots = new Set(selectableRootCatalog(configuration).agents.map(agent => agent.id));
-      const catalog = await catalogs.read(p.has('refresh'));
+      const catalog = await catalogs.read();
       const skills = catalog?.skills.length ? catalog.skills : (await listProfileSkills().catch(() => []))
         .map(skill => ({ name: skill.name, description: skill.description, invocation: `/skill:${skill.name}`,
           source: 'profile', scope: 'unknown', origin: 'unknown' }));

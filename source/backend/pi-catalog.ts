@@ -133,8 +133,8 @@ export class PiCatalogCache {
 
   get value() { return this.current; }
 
-  async read(refresh = false): Promise<PiCatalog | undefined> {
-    if (this.current && !refresh && Date.now() - this.current.probedAt < this.ttl) return this.current;
+  async read(): Promise<PiCatalog | undefined> {
+    if (this.current && Date.now() - this.current.probedAt < this.ttl) return this.current;
     // One probe at a time, shared by every settings request.
     this.pending ??= (async () => {
       try { return this.current = await this.open(); }
