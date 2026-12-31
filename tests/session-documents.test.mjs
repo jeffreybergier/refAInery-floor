@@ -41,11 +41,28 @@ test('authored projection preserves saved goal, follow-up, steering, delegation,
   assert.deepEqual(cards.flatMap(bodies), [goal, followup, steer, report, report]);
   assert.equal(cards[3].delegationId, 'agent-002');
   assert.equal(cards[4].failed, true);
+  assert.equal(cards[4].returnedBy, 'agent-002');
+  assert.equal(cards[4].actor, 'agent');
+  assert.equal(cards[2].actor, 'user');
+  assert.equal(cards[3].actor, 'harness');
   assert.deepEqual(bodies(project(saved).at(-1)), [summary]);
   assert.deepEqual(project(saved, { tier: 1, errors: false }).flatMap(bodies), [goal, report, report]);
   assert.deepEqual(saved, original);
 });
 // @relation(RF-SW-TEST-FLOOR-DOC-001, scope=range_end)
+
+test('managed documents carry stable part keys and never carry private thinking', () => {
+  const saved = [entry('message', 'mixed', null, { message: { role: 'assistant', usage: { input: 1 }, content: [
+    { type: 'thinking', thinking: 'SECRET' }, { type: 'text', text: 'public' }] } }),
+    entry('custom', 'notice', 'mixed', { customType: 'refainery-budget', data: { text: 'Operator steering' } })];
+  const all = project(saved, { order: 'desc' });
+  assert.doesNotMatch(JSON.stringify(all), /SECRET/);
+  assert.equal(all.find(c => c.kind === 'steering').actor, 'harness');
+  assert.equal(all.find(c => c.kind === 'thinking').characters, 6);
+  const answer = all.find(c => c.kind === 'answer');
+  assert.ok(answer.partKey);
+  assert.equal(answer.partKey, project(saved, { tier: 2 })[0].partKey);
+});
 
 // @relation(RF-SW-TEST-FLOOR-DOC-002, RF-SW-TEST-FLOOR-DOC-003, RF-SW-TEST-DOC-002, scope=range_start, role=Test)
 test('ordered cards preserve text, image slots and tool boundaries; literal Markdown copies exactly', () => {

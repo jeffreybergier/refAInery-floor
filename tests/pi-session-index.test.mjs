@@ -237,7 +237,7 @@ test('statistics account for saved branches and background usage without assumin
   const unmanaged = await index.statistics(desktop.key);
   assert.deepEqual(unmanaged.byModel.map(({ provider, model, usage }) => [provider, model, usage.metrics.totalTokens.value]),
     [['one', 'first', 88], ['two', 'second', 5], [null, null, 15]]);
-  assert.deepEqual(unmanaged.byTool, [{ name: 'read', calls: 2 }, { name: 'update_goal', calls: 1 }, { name: 'search', calls: 1 }]);
+  assert.deepEqual(unmanaged.byTool, [{ name: 'read', calls: 2, errors: 0 }, { name: 'update_goal', calls: 1, errors: 0 }, { name: 'search', calls: 1, errors: 0 }]);
   const responses = await index.responseUsage(desktop.key, 0);
   assert.deepEqual(responses.responses.map(({ model, usage, timestamp }) => [model, usage?.tokens.totalTokens ?? null, timestamp]),
     [['first', 88, at('01')], ['second', 5, at('04')], [null, null, at('02')]]);
@@ -723,7 +723,15 @@ test('reconciles delegated transcript revisions and refuses unsafe follow-up tar
   await appendFile(childFile, jsonl(message('assistant', 'late', 'child-goal', 'Child persisted more work')));
   const appended = await tree.statistics(rootKey);
   assert.notEqual(appended.revision, withChild.revision);
-  assert.equal((await tree.statistics(childKey)).assistantResponses, 1);
+  // @relation(RF-SWT-FLOOR-184, scope=range_start, role=Test)
+  const own = await tree.statistics(childKey);
+  assert.equal(own.assistantResponses, 1);
+  for (const field of ['firstActivity', 'spanMs', 'toolCalls', 'toolErrors', 'assistantResponses']) {
+    assert.equal(withoutChild.rollup.agents[1][field], null);
+    assert.equal(appended.rollup.agents[0][field], appended[field]);
+    assert.equal(appended.rollup.agents[1][field], own[field]);
+  }
+  // @relation(RF-SWT-FLOOR-184, scope=range_end)
   await rm(childFile);
   const vanished = await tree.statistics(rootKey);
   assert.equal(vanished.rollup.missing, 1);

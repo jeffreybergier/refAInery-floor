@@ -86,6 +86,20 @@ interface ResponseUsage {
 // @relation(RF-SW-FLOOR-092, scope=range_end)
 
 // @relation(RF-SW-FLOOR-089, scope=range_start, role=Implementation)
+// @relation(RF-SW-FLOOR-200, scope=range_start, role=Implementation)
+class ToolCounts extends Map<string | null, { name: string | null; calls: number; errors: number }> {
+  errors = 0;
+  add(name: string | null, calls: number, errors: number) {
+    const row = this.get(name) ?? { name, calls: 0, errors: 0 };
+    row.calls += calls;
+    row.errors += errors;
+    this.errors += errors;
+    this.set(name, row);
+  }
+  rows() { return [...this.values()].sort((a, b) => b.calls - a.calls); }
+}
+// @relation(RF-SW-FLOOR-200, scope=range_end)
+
 const activityCounts = () => ({ responses: 0, toolCalls: 0, toolErrors: 0, compactions: 0, subagentSpawns: 0, subagentReturns: 0 });
 export type Activity = [timestamp: number | undefined, kind: keyof ReturnType<typeof activityCounts>, count: number];
 // @relation(RF-SW-FLOOR-089, scope=range_end)
@@ -128,7 +142,7 @@ export function sessionStatistics(header: Entry, entries: SessionRecord[], unrea
   const events: Activity[] = [];
   const delegations = new Map<string, DelegationSpan>();
   const models = new Map<string, ModelUsage>();
-  const tools = new Map<string | null, number>();
+  const tools = new ToolCounts();
 // @relation(RF-SW-FLOOR-086, RF-SW-FLOOR-088, RF-SW-FLOOR-089, RF-SW-FLOOR-090, RF-SW-FLOOR-091, RF-SW-FLOOR-092, scope=range_end)
 // @relation(RF-SW-FLOOR-088, scope=range_start, role=Implementation)
   for (const { line, entry } of entries) {
@@ -151,7 +165,7 @@ export function sessionStatistics(header: Entry, entries: SessionRecord[], unrea
         const call = object(item);
         if (call?.type !== "toolCall") continue;
         const name = attribution(call.name);
-        tools.set(name, (tools.get(name) ?? 0) + 1);
+        tools.add(name, 1, 0);
         calls++;
       }
     }
@@ -162,7 +176,10 @@ export function sessionStatistics(header: Entry, entries: SessionRecord[], unrea
       if (calls) events.push([timestamp, 'toolCalls', calls]);
       toolCalls += calls;
     }
-    if (message?.role === "toolResult" && message.isError === true) events.push([timestamp, 'toolErrors', 1]);
+    if (message?.role === "toolResult" && message.isError === true) {
+      events.push([timestamp, 'toolErrors', 1]);
+      tools.add(attribution(message.toolName), 0, 1);
+    }
     if (entry.type === "compaction" || message?.role === "compactionSummary") events.push([timestamp, 'compactions', 1]);
 // @relation(RF-SW-FLOOR-088, RF-SW-FLOOR-089, RF-SW-FLOOR-091, scope=range_end)
 // @relation(RF-SW-FLOOR-089, RF-SW-FLOOR-090, scope=range_start, role=Implementation)
@@ -207,7 +224,7 @@ export function sessionStatistics(header: Entry, entries: SessionRecord[], unrea
     assistantResponses: responses.length, toolCalls, unreadable, usage, assistantUsage, otherUsage,
     activity: { ...activityBuckets(first, last, events), delegations: [...delegations.values()] },
     byModel: [...models.values()],
-    byTool: [...tools].map(([name, calls]) => ({ name, calls })).sort((a, b) => b.calls - a.calls),
+    byTool: tools.rows(), toolErrors: tools.errors,
   } };
 }
 // @relation(RF-SW-FLOOR-086, RF-SW-FLOOR-087, RF-SW-FLOOR-088, RF-SW-FLOOR-089, RF-SW-FLOOR-090, RF-SW-FLOOR-091, RF-SW-FLOOR-092, scope=range_end)
@@ -237,7 +254,7 @@ export function combineStatistics(sessions: SessionStatistics[]) {
   let first: number | undefined, last: number | undefined;
   let assistantResponses = 0, toolCalls = 0, unreadable = 0;
   const usage = usageTotals(), assistantUsage = usageTotals(), otherUsage = usageTotals();
-  const models = new Map<string, ModelUsage>(), tools = new Map<string | null, number>();
+  const models = new Map<string, ModelUsage>(), tools = new ToolCounts();
   for (const { summary } of sessions) {
     const start = time(summary.firstActivity), end = time(summary.lastActivity);
     if (start !== undefined) first = Math.min(first ?? start, start);
@@ -254,7 +271,7 @@ export function combineStatistics(sessions: SessionStatistics[]) {
       if (!group) models.set(key, group = { provider, model, usage: usageTotals() });
       mergeUsage(group.usage, usage);
     }
-    for (const { name, calls } of summary.byTool) tools.set(name, (tools.get(name) ?? 0) + calls);
+    for (const { name, calls, errors } of summary.byTool) tools.add(name, calls, errors);
   }
   return {
     firstActivity: first === undefined ? null : new Date(first).toISOString(),
@@ -264,7 +281,7 @@ export function combineStatistics(sessions: SessionStatistics[]) {
     activity: { ...activityBuckets(first, last, sessions.flatMap(session => session.events)),
       delegations: sessions.flatMap(session => session.summary.activity.delegations) },
     byModel: [...models.values()],
-    byTool: [...tools].map(([name, calls]) => ({ name, calls })).sort((a, b) => b.calls - a.calls),
+    byTool: tools.rows(), toolErrors: tools.errors,
   };
 }
 // @relation(RF-SW-FLOOR-093, scope=range_end)

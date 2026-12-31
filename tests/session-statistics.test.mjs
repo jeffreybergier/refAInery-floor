@@ -136,7 +136,7 @@ test('tool calls and usage are broken down by their recorded name, provider and 
   ] } } }, { line: 2, entry: { id: 'r2', type: 'message', message: { role: 'user', content: [
     { type: 'toolCall', name: 'read_file' },
   ] } } }], 0, false);
-  assert.deepEqual(tallies.summary.byTool, [{ name: 'read_file', calls: 2 }, { name: null, calls: 2 }]);
+  assert.deepEqual(tallies.summary.byTool, [{ name: 'read_file', calls: 2, errors: 0 }, { name: null, calls: 2, errors: 0 }]);
   assert.equal(tallies.summary.toolCalls, 4);
 
   const stats = sessionStatistics({}, [
@@ -190,11 +190,27 @@ test('combining sessions spans the members and never invents missing coverage', 
   assert.equal(combined.assistantResponses, 2);
   assert.equal(combined.toolCalls, 2);
   assert.deepEqual(combined.byModel.map(group => [group.provider, group.model, group.usage.records]), [['p', 'm', 2]]);
-  assert.deepEqual(combined.byTool, [{ name: 'read_file', calls: 2 }]);
+  assert.deepEqual(combined.byTool, [{ name: 'read_file', calls: 2, errors: 0 }]);
   // Nothing recorded stays missing rather than becoming a zero total.
   assert.deepEqual(combined.usage.metrics.cost, { value: null, recorded: 0 });
   assert.deepEqual(combined.usage.metrics.totalTokens, { value: null, recorded: 0 });
   assert.equal(combineStatistics([]).spanMs, null);
   assert.deepEqual(combineStatistics([]).byTool, []);
 });
+
+// @relation(RF-SWT-FLOOR-184, scope=range_start, role=Test)
+test('failed results count once, independent of requested calls and recorded time', () => {
+  const record = (id, message) => ({ line: 1, entry: { type: 'message', id, message } });
+  const failed = { role: 'toolResult', isError: true, toolName: 'read' };
+  const a = sessionStatistics({}, [record('a', { role: 'assistant', content: [
+    { type: 'toolCall', name: 'read' }, { type: 'toolCall', name: 'write' }] }),
+    record('b', failed), record('b', failed), record('c', { ...failed, toolName: ' ' })], 0, true);
+  const b = sessionStatistics({}, [record('b', failed), record('d', { ...failed, isError: false })], 0, true);
+  const total = combineStatistics([a, b]);
+  assert.equal(total.toolErrors, 3);
+  assert.equal(total.activity.undated.toolErrors, 3);
+  assert.deepEqual(total.byTool, [{ name: 'read', calls: 1, errors: 2 },
+    { name: 'write', calls: 1, errors: 0 }, { name: null, calls: 0, errors: 1 }]);
+});
+// @relation(RF-SWT-FLOOR-184, scope=range_end)
 // @relation(RF-SWT-FLOOR-074, scope=range_end)

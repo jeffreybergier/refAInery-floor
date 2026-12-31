@@ -481,9 +481,14 @@ export class PiSessionIndex {
 // @relation(RF-SW-FLOOR-130, scope=range_start, role=Implementation)
     const included = [root];
     const keys = new Set([key]);
-    const agents: { id: string; title: string; agent: string; depth: number; key: string | null;
-      status: string; usage: typeof root.summary.usage | null }[] = [{ id: tree.root.id, title: tree.root.title,
-      agent: tree.root.agent, depth: 0, key, status: tree.rootStatus, usage: root.summary.usage }];
+    // @relation(RF-SW-FLOOR-200, scope=range_start, role=Implementation)
+    const metrics = (s?: typeof root.summary) => ({ usage: s?.usage ?? null, firstActivity: s?.firstActivity ?? null,
+      spanMs: s?.spanMs ?? null, assistantResponses: s?.assistantResponses ?? null,
+      toolCalls: s?.toolCalls ?? null, toolErrors: s?.toolErrors ?? null });
+    const agents: ({ id: string; title: string; agent: string; depth: number; key: string | null;
+      status: string } & ReturnType<typeof metrics>)[] = [{ id: tree.root.id, title: tree.root.title,
+      agent: tree.root.agent, depth: 0, key, status: tree.rootStatus, ...metrics(root.summary) }];
+    // @relation(RF-SW-FLOOR-200, scope=range_end)
     let missing = 0;
     for (const child of tree.delegations) {
       const childKey = child.transcript?.key;
@@ -502,7 +507,7 @@ export class PiSessionIndex {
       }
       if (child.sessionId && !stats) missing++;
       agents.push({ id: child.id, title: child.title, agent: child.agent, depth: child.depth,
-        key: stats ? childKey! : null, status: child.status, usage: stats?.summary.usage ?? null });
+        key: stats ? childKey! : null, status: child.status, ...metrics(stats?.summary) });
     }
     const combined = combineStatistics(included);
     return { revision, ...root.summary, baseline, rollup: { ...combined, agents, missing,

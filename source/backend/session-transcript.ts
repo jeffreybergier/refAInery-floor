@@ -47,6 +47,10 @@ interface Card {
   usage?: UsageView;
   cacheMiss?: CacheMissView;
   delegationId?: string;
+  returnedBy?: string;
+  actor?: 'harness' | 'user' | 'agent';
+  characters?: number;
+  partKey?: string;
   body: Piece[];
 }
 
@@ -299,8 +303,8 @@ function rosterCard(value: unknown): Card | undefined {
 }
 
 function* childReports(custom: Entry): Generator<Card> {
-  for (const { report, status, title, agent } of returnedAgents(custom)) {
-    yield { kind: "report", title: "Agent returned", context: `${title} · ${agent} · ${status}`,
+  for (const { report, status, title, agent, agentId } of returnedAgents(custom)) {
+    yield { kind: "report", returnedBy: agentId, title: "Agent returned", context: `${title} · ${agent} · ${status}`,
       failed: failedStatus(status), body: [md(report)] };
   }
 }
@@ -443,7 +447,7 @@ function* cards(record: SessionRecord, filters: TranscriptFilters, goal: number 
     }
     const lifecycle = object(details?.lifecycle) ?? details;
     const harnessPrompt = managed && lifecycle?.source === "harness-event" ? string(lifecycle.harnessPrompt) : undefined;
-    if (tier >= 3 || (tier >= 2 && harnessPrompt)) yield { kind: "activity", title: "Harness message", context,
+    if (tier >= 3 || (tier >= 2 && harnessPrompt)) yield { kind: "activity", actor: 'harness', title: "Harness message", context,
       body: visibleContent(tier >= 3 ? custom.content : harnessPrompt, true) };
     if (tier >= 3 || errors) {
       const body = harnessErrors(details, !results.length);
@@ -464,7 +468,7 @@ function* cards(record: SessionRecord, filters: TranscriptFilters, goal: number 
       const kind = string(data?.kind);
       const text = string(data?.text) ?? string(data?.message);
       if (text?.trim()) yield entry.customType === "refainery-budget"
-        ? { kind: "steering", title: "Time budget notice", context: "Harness", body: [plain(text)] }
+        ? { kind: "steering", actor: 'harness', title: "Time budget notice", context: "Harness", body: [plain(text)] }
         : { kind: "steering", title: kind === "wrap-up" ? "GOAL Desk wrap-up" : "Operator steering",
             context: "Harness", body: [(filters.documents ? md : plain)(text)] };
     }
@@ -523,6 +527,22 @@ function scopedCards(record: SessionRecord, managed: ManagedSession | null, goal
     else scoped.unshift(usage);
   }
   // @relation(RF-SW-FLOOR-024, scope=range_end)
+  if (managed && filters.documents) {
+    const parts = new Map<Kind, number>();
+    for (const card of scoped) {
+      // Within-line position changes when usage and previously hidden parts appear.
+      const index = parts.get(card.kind) ?? 0;
+      parts.set(card.kind, index + 1);
+      card.partKey = `${card.kind}:${index}`;
+      card.actor ??= card.kind === 'spawn' ? 'harness' :
+        ['goal', 'prompt', 'steering'].includes(card.kind) ? 'user' : 'agent';
+      if (card.kind === 'thinking') {
+        const count = card.body.reduce((n, p) => n + (p.format === 'markdown' ? p.text.length : 0), 0);
+        if (count) card.characters = count;
+        card.body = [plain(count ? `${count} characters · text omitted` : 'No visible text')];
+      }
+    }
+  }
   return scoped;
 }
 
