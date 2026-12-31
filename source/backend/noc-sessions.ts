@@ -9,6 +9,7 @@ import { listProfileSkills } from './pi-skills.ts';
 import { PiSessionError, PiSessionIndex, type SessionSummary } from './pi-session-index.ts';
 import { sessionDetailQuery, sessionDetailResponse } from './session-detail-query.ts';
 import { SessionFollowups } from './session-followup.ts';
+import { maintainHistory } from './history-retention.ts';
 import type { SessionRead } from './session-read-state.ts';
 import type { terminalResponseStop } from './session-transcript.ts';
 import { requireText } from './storage.ts';
@@ -71,6 +72,8 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
   if (!receiptsStore) throw unavailable();
   const reads = receiptsStore;
   const followups = new SessionFollowups(invalidate);
+  const history = dispatch.history?.();
+  const stopHistory = history && maintainHistory(dispatch,index,followups,invalidate);
 // @relation(RF-SW-FLOOR-103, scope=range_end)
   // @relation(RF-SW-FLOOR-105, scope=range_start, role=Implementation)
   const catalogs = new PiCatalogCache(async () => {
@@ -125,12 +128,17 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     const runRevisions = new Map([...runs].map(([id, rows]) => [id, createHash('sha256')
       .update(JSON.stringify([rows, workflows.get(id)])).digest('hex')]));
     const runViews = managedRunViews(sessions, id => workflows.get(id));
+    // @relation(RF-SW-FLOOR-203, scope=range_start, role=Implementation)
+    // Observe all members before publishing any member of a managed goal.
+    if (history) for (const s of sessions) history.observe(s,s.managed?.requestId ? goals.get(s.managed.requestId)?.updatedAt : undefined);
     return { rows: sessions.map(session => {
       const receipt = receipts.get(session.key), managed = session.managed;
       const context = managed?.requestId ? goals.get(managed.requestId) : undefined;
-      return { session: view(session, receipt, runViews.get(session.key), context), revision: createHash('sha256').update(JSON.stringify([
-        session.revision, receipt, followups.revision(session.key), managed && runRevisions.get(managed.runId), context,
+      const retention = history?.view(session);
+      return { session: { ...view(session, receipt, runViews.get(session.key), context), ...retention }, revision: createHash('sha256').update(JSON.stringify([
+        session.revision, receipt, followups.revision(session.key), managed && runRevisions.get(managed.runId), context, retention,
       ])).digest('hex') };
+      // @relation(RF-SW-FLOOR-203, scope=range_end)
     }), requests: requests.filter(item => activeStatus(item.status)).map(item => {
       const { id, prompt, rootAgent, priority } = item.request;
       const { status, runId, cancelRequested } = item;
@@ -186,6 +194,17 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
       return { marked: 1, readAt };
     }
     if (!key) throw invalid();
+    if (op === 'retention' && !p.size) {
+      const { keepForever } = params as { keepForever?: unknown };
+      if (typeof keepForever !== 'boolean' || Object.keys(params as object).some(name => !['op','key','keepForever'].includes(name))) throw invalid();
+      const row = (await index.list()).find(s => s.key === key);
+      if (!row) throw new PiSessionError(404, 'Session not found.');
+      if (await index.revision(key) !== row.revision) throw new PiSessionError(409, 'Session changed.');
+      const result = history?.protect(row,keepForever);
+      if (!result) throw new PiSessionError(409, 'Retention unavailable.');
+      invalidate();
+      return result;
+    }
     if (op === 'reply' && !p.size) {
       const { operationId, message } = params as { operationId?: unknown; message?: unknown };
       if (Object.keys(params as object).some(name => !['op', 'key', 'query', 'operationId', 'message'].includes(name))) throw invalid();
@@ -219,7 +238,8 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     const status = runView?.isRoot ? item?.status ?? runView.status : runView?.status;
     const reason = (runView?.isRoot ? item?.error : undefined) || runView?.report;
     const outcome = currentBranch ? terminalOutcome(responseStop, status, reason, followup) : terminalOutcome(responseStop);
-    return sessionDetailResponse({ ...detail, summary: view(detail.summary, await reads.get(key), runView, goalContext(item)),
+    history?.observe(detail.summary,item?.updatedAt);
+    return sessionDetailResponse({ ...detail, summary: { ...view(detail.summary, await reads.get(key), runView, goalContext(item)), ...history?.view(detail.summary) },
       job: item ? { status: item.status, cancelRequested: item.cancelRequested } : null,
       followup: tip === null ? followup : null,
       ...(detail.summary.managed && { canReply: tip === null && !!dispatch.canReply?.(detail.summary.managed) }),
@@ -240,6 +260,7 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
   return { snapshot, operate, monitor, async close() {
     closed = true;
     monitor(false);
+    await stopHistory?.();
     await Promise.all([followups.close(), index.close()]);
   } };
 }

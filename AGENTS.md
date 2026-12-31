@@ -26,11 +26,10 @@
   the drift columns stay honest; this config is applied only on the
   `amd-workstation` profile, never on the laptop. Pi history is the transcript
   source; a private SQLite database owns the queue and workflow receipts. The
-  separate session index is disposable. Do not rewrite Pi history or modify
-  the offline `../storage` archive.
-  Pi history is the transcript source; a private SQLite database owns the queue
-  and workflow receipts. The separate session index is disposable. Do not
-  rewrite Pi history or modify the offline `../storage` archive.
+  separate session index is disposable. Do not rewrite Pi history. Only the
+  retention worker may permanently remove verified, expired units under the
+  configured native session root (RF-SW-FLOOR-201–205). Test with isolated
+  synthetic history only. Never modify the offline `../storage` archive.
 
 ## Runtime invariants
 

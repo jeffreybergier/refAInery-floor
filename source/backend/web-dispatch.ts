@@ -50,6 +50,8 @@ export interface WebDispatch {
   pi?(): InstalledPi | undefined;
   /** Durable read receipts, stored beside the queue instead of in a database per feature. */
   sessionReads?(): SessionReadState | undefined;
+  history?(): CoordinatorState['history'] | undefined;
+  historyBusy?(id: string): boolean;
   followupPi?(): InstalledPi | undefined;
 }
 export class SubmissionError extends Error {
@@ -143,6 +145,8 @@ export class RequestDispatcher implements WebDispatch {
   halted() { return this.failed; }
   // @relation(RF-SW-FLOOR-136, scope=range_start, role=Implementation)
   followupPi() { return this.enabled() ? this.runtime?.pi : undefined; }
+  history() { return this.runtime?.db.history; }
+  historyBusy(id: string) { return this.active.has(id); }
   sessionReads() {
     const file = this.runtime?.db.stateFile;
     if (!file) return undefined;

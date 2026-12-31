@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { HistoryRetention, retryDigest } from './history-retention.ts';
 import { promisify } from "node:util";
 import { constants } from "node:fs";
 import { unlinkSync } from "node:fs";
@@ -158,6 +159,7 @@ async function claimOwnerLock(root: string) {
 
 export class CoordinatorState {
   private db: DatabaseSync;
+  readonly history: HistoryRetention;
   private lock?: FileHandle;
   private onFailure: () => void;
   private file?: string;
@@ -167,6 +169,7 @@ export class CoordinatorState {
 
   private constructor(db: DatabaseSync, lock?: FileHandle, onFailure = () => {}, file?: string, lockPath?: string) {
     this.db = db; this.lock = lock; this.onFailure = onFailure; this.file = file; this.lockPath = lockPath;
+    this.history = new HistoryRetention(db, op => this.transaction(op));
   }
 
   static memory() {
@@ -333,7 +336,7 @@ export class CoordinatorState {
     }
     // A pre-ledger submission may have succeeded. Its exact wire input is not
     // recoverable; reserve the old ID rather than risk applying it again.
-    if (this.db.prepare("SELECT 1 FROM requests WHERE source IN ('web', 'cli') AND source_key = ?").get(key.id)) {
+    if (this.db.prepare("SELECT 1 FROM requests WHERE source IN ('web', 'cli') AND source_key = ? UNION ALL SELECT 1 FROM retired_submissions WHERE source IN ('web', 'cli') AND source_key = ?").get(key.id,key.id)) {
       throw new IntakeConflict("Operation ID belongs to an earlier submission without a durable receipt");
     }
   }
@@ -379,6 +382,17 @@ export class CoordinatorState {
       return existing;
     }
     // @relation(RF-SW-FLOOR-006, scope=range_end)
+    // @relation(RF-SW-FLOOR-205, scope=range_start, role=Implementation)
+    const retired = input.sourceRequestId && this.db.prepare('SELECT * FROM retired_submissions WHERE source=? AND source_key=?')
+      .get(input.source,input.sourceRequestId);
+    if (retired) {
+      if (retired.fingerprint !== retryDigest(prompt,input.rootAgent,priority,timeBound,overrideColumn)) {
+        throw new IntakeConflict('Source request ID was already used for different work');
+      }
+      return { request: { ...input, id: String(retired.id), prompt, priority, timeBound, receivedAt: '' },
+        status: retired.status as QueueStatus, runId: null, updatedAt: '', error: null, cancelRequested: false };
+    }
+    // @relation(RF-SW-FLOOR-205, scope=range_end)
     const at = now(), id = requestIdentity();
     // @relation(RF-SW-FLOOR-004, RF-SW-FLOOR-030, scope=range_start, role=Implementation)
     this.transaction(() => {
@@ -398,7 +412,7 @@ export class CoordinatorState {
   // @relation(RF-SW-FLOOR-197, scope=range_start, role=Implementation)
   reopenForReply(run: WorkflowCheckpoint, key: CommandKey): CommandReceipts['reply'] {
     const receipt = { requestId: run.requestId, runId: run.runId, replyAccepted: true as const };
-    return this.transaction(() => {
+    return this.history.acceptReply(run.requestId, () => {
       if (this.db.prepare(`UPDATE requests SET status = 'running', cancel_requested = 0, error = NULL, updated_at = ?
         WHERE id = ? AND run_id = ? AND status NOT IN ('queued', 'starting', 'running')`)
         .run(now(), run.requestId, run.runId).changes !== 1 || this.db.prepare(`UPDATE runs

@@ -23,6 +23,7 @@ import { sessionDetailQuery, sessionDetailResponse } from "./backend/session-det
 import { SessionLive } from "./backend/session-live.ts";
 import { SessionReadState, type SessionRead } from "./backend/session-read-state.ts";
 import { SessionFollowups } from "./backend/session-followup.ts";
+import { maintainHistory } from './backend/history-retention.ts';
 import { managedRunViews, rollupRevision, workflowTree, type ManagedRunView, type ManagedTranscript } from "./backend/session-rollup.ts";
 import { goalContext } from "./backend/noc-sessions.ts";
 // @relation(RF-SW-FLOOR-143, RF-SW-FLOOR-144, scope=range_end)
@@ -97,6 +98,7 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
   const goal = (requestId?: string) => goalContext(job(requestId));
   // @relation(RF-SW-FLOOR-020, RF-SW-FLOOR-143, scope=line, role=Implementation)
   const followups = new SessionFollowups(() => live?.invalidate());
+  const retention = (session: SessionSummary) => dispatch?.history?.()?.view(session);
   // @relation(RF-SW-FLOOR-143, scope=range_start, role=Implementation)
   const live: SessionLive | undefined = piSessions && reads && piSessionsDirectory ? new SessionLive({
     directory: piSessionsDirectory,
@@ -105,10 +107,10 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
       const receipts = await reads.all();
       const runViews = managedRunViews(sessions, workflow);
       return sessions.map(session => {
-        const view = { ...withRunView(withReadState(session, receipts.get(session.key)), runViews.get(session.key)),
+        const view = { ...withRunView(withReadState(session, receipts.get(session.key)), runViews.get(session.key)), ...retention(session),
           ...(session.managed && { job: goal(session.managed.requestId) }) };
         return { key: session.key, view, revision: JSON.stringify([session.revision, view.readAt, view.unread,
-          view.managed, view.job]),
+          view.managed, view.job, view.expiringSince, view.keepForever]),
           requestId: session.managed?.requestId, transcript: session.managed ? session : undefined };
       });
     },
@@ -366,7 +368,7 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           const runViews = managedRunViews(sessions, workflow);
           // @relation(RF-SW-FLOOR-085, scope=line, role=Implementation)
           sendJSON(200, { sessions: sessions.map(session => ({
-            ...withRunView(withReadState(session, receipts.get(session.key)), runViews.get(session.key)),
+            ...withRunView(withReadState(session, receipts.get(session.key)), runViews.get(session.key)), ...retention(session),
             ...(session.managed && { job: goal(session.managed.requestId) }) })) });
         // @relation(RF-SW-FLOOR-021, scope=range_end)
         // @relation(RF-SW-FLOOR-144, scope=range_start, role=Implementation)
@@ -401,7 +403,7 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
           const runViews = managedRunViews(await piSessions.list(), workflow);
           // @relation(RF-SW-FLOOR-026, RF-SW-FLOOR-042, RF-SW-FLOOR-020, RF-SW-FLOOR-085, scope=range_start, role=Implementation)
           sendJSON(200, sessionDetailResponse({ ...detail, summary: {
-            ...withRunView(withReadState(detail.summary, await reads.get(key)), runViews.get(key)),
+            ...withRunView(withReadState(detail.summary, await reads.get(key)), runViews.get(key)), ...retention(detail.summary),
             ...(detail.summary.managed && { job: goal(detail.summary.managed.requestId) }) },
             job: item ? { status: item.status, cancelRequested: item.cancelRequested } : null,
             followup: tip === null && !detail.summary.managed && dispatch?.followupPi?.() ? followups.status(key) : null }, filters));
@@ -502,14 +504,18 @@ export function createAppServer(dispatch?: WebDispatch, configurationRoot = conf
   });
   // @relation(RF-SW-FLOOR-019, RF-SW-FLOOR-028, RF-SW-FLOOR-045, RF-SW-FLOOR-143, scope=range_start, role=Implementation)
   let unsubscribe: (() => void) | undefined;
-  server.on("listening", () => { if (live) unsubscribe = dispatch?.onQueueChange?.(() => live.queueChanged()); });
+  let stopHistory: (() => Promise<void>) | undefined;
+  server.on("listening", () => {
+    if (live) unsubscribe = dispatch?.onQueueChange?.(() => live.queueChanged());
+    if (dispatch?.history?.() && piSessions) stopHistory = maintainHistory(dispatch,piSessions,followups,() => live?.invalidate());
+  });
   server.on("close", () => {
     unsubscribe?.();
     live?.close();
     void followups.close();
-    void piSessions?.close().catch(() => {});
+    void Promise.resolve(stopHistory?.()).then(() => piSessions?.close()).catch(() => {});
     void reads?.close().catch(() => {});
   });
-  return Object.assign(server, { closeLive: () => live?.close(), closeFollowups: () => followups.close() });
+  return Object.assign(server, { closeLive: () => live?.close(), closeFollowups: async () => { await stopHistory?.(); await followups.close(); } });
 }
 // @relation(RF-SW-FLOOR-019, RF-SW-FLOOR-028, RF-SW-FLOOR-045, RF-SW-FLOOR-143, scope=range_end)

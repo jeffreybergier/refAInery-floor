@@ -229,7 +229,7 @@ export class PiSessionIndex {
   private rollupScanAt = -Infinity;
   // One bounded, fingerprint-checked snapshot amortizes reads across filter and page changes.
   private snapshot?: ReturnType<typeof parseTranscript>;
-  private root: string;
+  readonly root: string;
   private cacheDirectory?: string;
   private workflow?: WorkflowLookup;
   private readonly pricing?: OpenRouterPricing;
@@ -287,6 +287,46 @@ export class PiSessionIndex {
   list(): Promise<SessionSummary[]> {
     return this.scanning ??= this.refresh().finally(() => { this.scanning = undefined; });
   }
+
+  // @relation(RF-SW-FLOOR-204, scope=range_start, role=Implementation)
+  async freshList() {
+    if (this.scanning) await this.scanning;
+    return this.list();
+  }
+
+  /** Only expose a relative name for the exact indexed revision. Never trust cache paths for deletion. */
+  retentionPath(session: SessionSummary) {
+    const path = this.lookup(session.key)?.path;
+    if (!path || !/^(?:[^/]+\/)?[^/]+\.jsonl$/.test(path) || path.split('/').some(p => p === '.' || p === '..') ||
+        keyFor(this.root, path) !== session.key) return;
+    return path;
+  }
+
+  async verifyRetention(session: SessionSummary) {
+    const path = this.retentionPath(session);
+    if (!path || await realpath(this.root) !== this.root) return false;
+    const found = await this.read(this.root, path);
+    if (!found?.content?.endsWith('\n') || found.current !== session.revision) return false;
+    const lines = records(found.content);
+    const header = headerEntry(lines.next().value?.entry);
+    if (!header || !header.id || header.id !== session.sessionId || !isAbsolute(header.cwd)) return false;
+    let markers = 0;
+    for (const { entry } of lines) {
+      if (!entry || entry.type === 'session') return false;
+      if (entry.type === 'custom' && entry.customType === managedEntryType) {
+        const data = object(entry.data), expected = session.managed;
+        if (!expected || data?.v !== 1 || data.sessionId !== header.id || data.runId !== expected.runId ||
+            data.agentId !== expected.agentId || data.requestId !== expected.requestId || ++markers > 1) return false;
+      }
+    }
+    return markers === Number(!!session.managed);
+  }
+
+  forget(keys: string[]) {
+    if (this.snapshot && keys.includes(this.snapshot.summary.key)) this.snapshot = undefined;
+    this.db?.prepare('DELETE FROM sessions WHERE key IN (SELECT value FROM json_each(?))').run(JSON.stringify(keys));
+  }
+  // @relation(RF-SW-FLOOR-204, scope=range_end)
 
   private lookup(key: string) {
     return this.db?.prepare("SELECT path FROM sessions WHERE key = ?").get(key) as { path: string } | undefined;

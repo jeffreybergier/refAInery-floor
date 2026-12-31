@@ -269,6 +269,17 @@ test('the headless entry point wires the coordinator to the NOC module channel',
   const snapshot = await hub.call('floor.sessionSnapshot');
   assert.deepEqual(snapshot.result.rows.map(row => row.session.sessionId).sort(), ['desktop', 'managed']);
   assert(snapshot.result.rows.every(row => row.session.unread));
+  // @relation(RF-SWT-FLOOR-186, scope=range_start, role=Test)
+  const ordinary = snapshot.result.rows.find(row => !row.session.managed);
+  const protect = {op:'retention', key:ordinary.session.key, keepForever:true};
+  assert.equal((await hub.call('floor.sessionOperation',protect)).result?.keepForever,true);
+  const kept = (await hub.call('floor.sessionSnapshot')).result.rows.find(row=>row.session.key===protect.key);
+  assert.notEqual(kept.revision,ordinary.revision);
+  assert.equal(kept.session.keepForever,true);
+  assert.equal(kept.session.unread,true);
+  assert.equal((await hub.call('floor.sessionOperation',{op:'detail',key:protect.key})).result.summary.keepForever,true);
+  assert.equal((await hub.call('floor.sessionOperation',{...protect,keepForever:false})).result.expiringSince,null);
+  // @relation(RF-SWT-FLOOR-186, scope=range_end)
   const managed = snapshot.result.rows.find(row => row.session.managed).session.key;
   const html = (await hub.call('floor.sessionOperation', { op: 'detail', key: managed, query: 'tier=2' })).result;
   assert.match(JSON.stringify(html.entries), /Latest reply/);

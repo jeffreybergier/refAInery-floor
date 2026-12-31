@@ -20,13 +20,32 @@ priority, or retry a lost acknowledgment without duplicating a submission.
 Use **Active Goals** on the same page to cancel queued or running work. Queued
 goals are not Pi sessions. Work claimed before an interruption is not replayed.
 
-The session browser reads `~/.pi/agent/sessions` without changing it. It honors
+Browsing is read-only. The separate retention worker can **permanently delete**
+expired history under `~/.pi/agent/sessions`. Both honor
 `PI_CODING_AGENT_DIR` or `PI_CODING_AGENT_SESSION_DIR`; it does not discover
 per-project or one-off Pi session locations. The home page lists session titles,
 working directories, last-modified times, and whether Pi saved anything since you
 last opened them. Opening a session, or using **Mark read** on its row, records
 that you have caught up. **Mark all read** and an **Unread only** filter help you
 clear the list.
+
+### Automatic history retention
+
+At startup and hourly, FLOOR marks ordinary Pi sessions and whole managed goals
+(including blocked goals) after 20 days of inactivity. The 10-day warning starts
+when FLOOR sees the inactivity, not when it first became eligible. Downtime counts
+after marking. A newer transcript write or workflow update cancels the warning
+for the whole goal. Reading and syncing don't count. In HELM, select **Keep
+Forever** in the conversation actions to protect the session or goal. Releasing
+protection never restores an old deadline.
+
+The coordinator keeps the warning and protection outside the rebuildable index.
+Only the retention worker may remove verified expired transcripts. It never edits
+transcript content. It rechecks current files and coordinator state, defers active
+or ambiguous units, and uses a durable removal intent to recover after a crash.
+On Linux an interactive Pi with no identifiable session may defer deletion in its
+working directory. Deletion removes local history, not backups or offline archives.
+Use temporary state **and a temporary Pi session root** for testing.
 
 Session rows and the active queue update live. An open session adds newly saved
 messages without reloading the page; while reading older entries, use **New
