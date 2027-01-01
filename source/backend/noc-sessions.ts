@@ -126,7 +126,7 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     const { requests, workflows } = source;
     const goals = new Map(requests.map(row => [row.request.id, goalContext(row)]));
     const runRevisions = new Map([...runs].map(([id, rows]) => [id, createHash('sha256')
-      .update(JSON.stringify([rows, workflows.get(id)])).digest('hex')]));
+      .update(JSON.stringify([rows, workflows.get(id), source.delivery?.get(id)])).digest('hex')]));
     const runViews = managedRunViews(sessions, id => workflows.get(id));
     // @relation(RF-SW-FLOOR-203, scope=range_start, role=Implementation)
     // Observe all members before publishing any member of a managed goal.
@@ -180,16 +180,22 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     }
     // @relation(RF-SW-FLOOR-105, scope=range_end)
     // @relation(RF-SW-FLOOR-106, scope=range_start, role=Implementation)
-    if (op === 'read' && !p.size) {
+    if (op === 'read' && (!p.size || (key && p.size === 1 && /^[\w-]{43}$/.test(p.get('at') ?? '')))) {
       if (!key) {
         const sessions = await index.list();
-        for (const session of sessions) await reads.record(session.key, session.revision);
+        for (const session of sessions) {
+          const position = await index.readPosition(session.key).catch((error:unknown) => {
+            if (error instanceof PiSessionError) return undefined;
+            throw error;
+          });
+          await reads.record(session.key, session.revision, Date.now(),
+            position?.revision === session.revision ? position.anchor : undefined);
+        }
         invalidate();
         return { marked: sessions.length };
       }
-      const revision = await index.revision(key);
-      if (revision === null) throw new PiSessionError(404, 'Session not found.');
-      const { readAt } = await reads.record(key, revision);
+      const { revision, anchor } = await index.readPosition(key, p.get('at') ?? undefined);
+      const { readAt } = await reads.record(key, revision, Date.now(), anchor);
       invalidate();
       return { marked: 1, readAt };
     }
@@ -226,7 +232,9 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     const { tip, offset, filters, after, locator } = sessionDetailQuery(p);
     // @relation(RF-SW-FLOOR-DOC-003, scope=line, role=Implementation)
     if (locator) return index.document(key, tip, filters, locator);
-    const { responseStop, ...detail } = await index.detail(key, tip, offset, filters, after, { includeResponseStop: true });
+    const receipt = await reads.get(key);
+    const { responseStop, steering = [], ...detail } = await index.detail(key, tip, offset, filters, after,
+      { includeResponseStop: true, seen:receipt?.anchor });
     const id = detail.summary.managed?.requestId;
     const item = id ? dispatch.requestStatus(id) : undefined;
     // Detail summaries stay byte-identical to their list rows, including run grouping hints.
@@ -239,7 +247,18 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     const reason = (runView?.isRoot ? item?.error : undefined) || runView?.report;
     const outcome = currentBranch ? terminalOutcome(responseStop, status, reason, followup) : terminalOutcome(responseStop);
     history?.observe(detail.summary,item?.updatedAt);
-    return sessionDetailResponse({ ...detail, summary: { ...view(detail.summary, await reads.get(key), runView, goalContext(item)), ...history?.view(detail.summary) },
+    const managed = detail.summary.managed;
+    const operations = steering.length && item && managed && item.runId === managed.runId
+      ? dispatch.steeringStatus(item).steering : [];
+    const confirmations = steering.flatMap(({line,operationId,kind}) => {
+      const matching = operations.filter(op => op.operationId === operationId && op.kind === kind);
+      if (matching.length !== 1 || steering.filter(row => row.operationId === operationId).length !== 1) return [];
+      const {targets} = matching[0]!;
+      if (!targets.some(t => t.id === managed?.agentId && t.state === 'delivered' && !t.skipped)) return [];
+      return [{line,requestId:id,operationId,multiple:targets.length>1,
+        targets:targets.filter(t => t.state === 'delivered' && !t.skipped).map(({id,title}) => ({id,title}))}];
+    });
+    return sessionDetailResponse({ ...detail, confirmations, summary: { ...view(detail.summary, receipt, runView, goalContext(item)), ...history?.view(detail.summary) },
       job: item ? { status: item.status, cancelRequested: item.cancelRequested } : null,
       followup: tip === null ? followup : null,
       ...(detail.summary.managed && { canReply: tip === null && !!dispatch.canReply?.(detail.summary.managed) }),

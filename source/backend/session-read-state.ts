@@ -3,11 +3,12 @@ import { access, mkdir, open, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-interface Row { key: string; revision: string; read_at: number }
+interface Row { key: string; revision: string; read_at: number; anchor: string | null }
 
 export interface SessionRead {
   readAt: number;
   revision: string;
+  anchor?: string;
 }
 
 /** Where receipts lived before they joined the coordinator database. */
@@ -55,13 +56,15 @@ export class SessionReadState {
     try {
       db.exec("PRAGMA busy_timeout = 5000");
       db.exec("CREATE TABLE IF NOT EXISTS session_reads (key TEXT PRIMARY KEY, revision TEXT NOT NULL, read_at INTEGER NOT NULL)");
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('session_reads') WHERE name='anchor'").get())
+        db.exec('ALTER TABLE session_reads ADD COLUMN anchor TEXT');
       // @relation(RF-SW-FLOOR-080, scope=range_start, role=Implementation)
       if (this.legacy && await SessionReadState.hasLegacyFile(dirname(this.legacy))) {
         db.exec("BEGIN IMMEDIATE");
         try {
           db.exec(`ATTACH DATABASE ${JSON.stringify(this.legacy)} AS legacy`);
           const copied = db.prepare("SELECT name FROM legacy.sqlite_master WHERE type = 'table' AND name = 'session_reads'").get();
-          if (copied) db.exec("INSERT OR IGNORE INTO session_reads SELECT key, revision, read_at FROM legacy.session_reads");
+          if (copied) db.exec("INSERT OR IGNORE INTO session_reads(key,revision,read_at) SELECT key, revision, read_at FROM legacy.session_reads");
           db.exec("COMMIT");
         } catch (error) { try { db.exec("ROLLBACK"); } catch { /* Already rolled back. */ } throw error; }
         try { db.exec("DETACH DATABASE legacy"); } catch { /* An attached file is released when this connection closes. */ }
@@ -77,20 +80,21 @@ export class SessionReadState {
 
   async get(key: string): Promise<SessionRead | undefined> {
     const db = await this.initialize();
-    const row = db.prepare("SELECT revision, read_at FROM session_reads WHERE key = ?").get(key) as Omit<Row, "key"> | undefined;
-    return row && { readAt: row.read_at, revision: row.revision };
+    const row = db.prepare("SELECT revision, read_at, anchor FROM session_reads WHERE key = ?").get(key) as Omit<Row, "key"> | undefined;
+    return row && { readAt: row.read_at, revision: row.revision, ...(row.anchor && {anchor:row.anchor}) };
   }
 
   async all() {
     const db = await this.initialize();
-    const rows = db.prepare("SELECT key, revision, read_at FROM session_reads").all() as unknown as Row[];
-    return new Map(rows.map(row => [row.key, { readAt: row.read_at, revision: row.revision }] as const));
+    const rows = db.prepare("SELECT key, revision, read_at, anchor FROM session_reads").all() as unknown as Row[];
+    return new Map(rows.map(row => [row.key, { readAt: row.read_at, revision: row.revision, ...(row.anchor && {anchor:row.anchor}) }] as const));
   }
 
-  async record(key: string, revision: string, readAt = Date.now()) {
+  async record(key: string, revision: string, readAt = Date.now(), anchor?: string) {
     const db = await this.initialize();
-    db.prepare("INSERT INTO session_reads VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET revision = excluded.revision, read_at = excluded.read_at")
-      .run(key, revision, readAt);
+    db.prepare(`INSERT INTO session_reads(key,revision,read_at,anchor) VALUES (?, ?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET revision=excluded.revision, read_at=excluded.read_at, anchor=excluded.anchor`)
+      .run(key, revision, readAt, anchor ?? null);
     return { readAt, revision };
   }
 

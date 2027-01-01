@@ -37,7 +37,10 @@ test('indexes native sessions, pins branch snapshots, and projects unknown recor
   assert.equal(latest.tip, latest.latest);
   assert.deepEqual(latest.entries.map(item => item.kind), ['activity', 'goal', 'activity', 'answer']);
   assert.deepEqual(JSON.parse(latest.entries[2].body[0].text), entry('unexpected_new_type', 'next', 'ask', { futureField: 'Keep me verbatim' }));
-  const alternate = await index.detail(managed.key, latest.tips[0].line, 0, activity);
+  const marked = await index.readPosition(managed.key);
+  const alternate = await index.detail(managed.key, latest.tips[0].line, 0, activity, undefined,
+    {includeResponseStop:true, seen:marked.anchor});
+  assert.equal(alternate.seenLine, undefined, 'do not move a flag to a different branch');
   assert.deepEqual(alternate.entries.map(item => item.kind), ['activity', 'goal', 'answer']);
   assert.match(alternate.entries.at(-1).body[0].html, /Alternative reply/);
   await assert.rejects(index.detail(managed.key, 100, 0, activity), { status: 400 });
@@ -47,7 +50,9 @@ test('indexes native sessions, pins branch snapshots, and projects unknown recor
   const pending = jsonl(entry('session_info', 'final-name', 'a54', { name: 'Renamed session' }));
   await appendFile(f.managed, appended + pending.slice(0, -1));
   assert.equal(byId(await index.list(), 'managed').title, 'Managed conversation');
-  const page = await index.detail(managed.key, null, 0, activity);
+  const page = await index.detail(managed.key, null, 0, activity, undefined, {includeResponseStop:true, seen:marked.anchor});
+  assert.equal(page.seenLine, latest.entries.at(-1).line, 'appends preserve the exact prior position');
+  assert.equal(page.seenKind, 'answer');
   assert.equal(page.entries.length, 50);
   assert.equal(page.nextOffset, 50);
   assert.match((await index.detail(managed.key, page.tip, page.nextOffset, activity)).entries.at(-1).body[0].html, /Text 54/);

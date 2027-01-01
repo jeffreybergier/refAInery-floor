@@ -418,7 +418,11 @@ test('NOC serves filtered transcripts, inline media, configuration, and durable 
   assert.equal(config.pi.version, '1.7.3');
   assert.equal(config.tools[0].name, 'fixture_tool');
   assert.equal((await post(`${path}/read`, 'wrong')).status, 403);
-  assert.equal((await post(`${path}/read`, 'read')).status, 200);
+  assert.match(basic.readToken, /^[\w-]{43}$/);
+  assert.equal((await post(`${path}/read?at=${'x'.repeat(43)}`, 'read')).status, 409);
+  assert.equal((await post(`${path}/read?at=${basic.readToken}`, 'read')).status, 200);
+  const seen = await (await read(`${path}?tier=2&errors=0`)).json();
+  assert.ok(seen.entries.some(e => e.line === seen.seenLine));
   assert.equal((await list()).find(s => s.key === ordinary.key).unread, true);
   assert.equal((await post('/api/pi-sessions/read', 'read')).status, 200);
   assert((await list()).every(s => !s.unread));

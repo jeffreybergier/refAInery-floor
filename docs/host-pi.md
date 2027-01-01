@@ -55,7 +55,10 @@ working directory; a parent resumes its original session when a child returns.
 - One durable database, `coordinator.sqlite`, under
   `${XDG_STATE_HOME:-$HOME/.local/state}/refainery` (override: `REFAINERY_STATE_DIR`)
   holds the queue, workflow receipts, and per-session read receipts (timestamp plus
-  opaque transcript revision) that drive the unread badges; clearing `session_reads`
+  opaque transcript revision) that drive the unread badges. NOC session marks
+  also store a chat card reference and saved prefix fingerprint where available.
+  The marker is only resolved on a matching branch; earlier revision-only
+  marks remain valid without a divider. Clearing `session_reads`
   marks every session unread again. Do not delete the file as a cache. One
   coordinator may own this private directory at a time; the claim is `owner.pid`,
   a plain PID file held open for the process lifetime and reclaimed if that PID is

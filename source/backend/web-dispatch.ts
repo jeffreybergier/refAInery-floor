@@ -128,8 +128,13 @@ export class RequestDispatcher implements WebDispatch {
   // @relation(RF-SW-FLOOR-103, scope=range_start, role=Implementation)
   sessionContext(requestIds: ReadonlySet<string>, runIds: ReadonlySet<string>) {
     const context = this.runtime?.db.sessionContext(requestIds, runIds);
-    if (context) for (const checkpoint of context.workflows.values()) this.readerWorkflow(checkpoint);
-    return context;
+    if (!context) return;
+    const delivery = new Map<string, unknown>();
+    for (const [id, checkpoint] of context.workflows) {
+      delivery.set(id, checkpoint.steering?.map(({operationId,targets}) => [operationId,targets]));
+      this.readerWorkflow(checkpoint);
+    }
+    return { ...context, delivery };
   }
   // @relation(RF-SW-FLOOR-103, scope=range_end)
 

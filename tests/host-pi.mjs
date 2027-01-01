@@ -244,7 +244,7 @@ async function steeringDesk(t, f, extraEnv = {}, timeBound) {
     assert.equal(response.status, 200);
     return response.json();
   };
-  return { start, action, steer, state };
+  return { start, action, steer, state, web };
 }
 
 const delegate = (title) => ({ name: 'spawn_agent', args: { agent_type: 'child', task_name: title, message: `Assignment: ${title}` } });
@@ -377,6 +377,12 @@ test('per-agent steering reaches only the addressed running child, not the queue
   await writeFile(join(f.workspace, 'release-child'), '');
   const finished = await until(async () => { const state = await desk.state(); return state.status === 'completed' && state; });
   assert.deepEqual(finished.steering[0].targets, [{ id: 'agent-002', title: 'First branch', state: 'delivered', skipped: false }]);
+  const sessions = await desk.web.get('/api/pi-sessions').then(r => r.json());
+  const child = sessions.sessions.find(s => s.managed?.agentId === 'agent-002');
+  const detail = await desk.web.get(`/api/pi-sessions/${child.key}?tier=2&format=doc-v1`).then(r => r.json());
+  const card = detail.entries.find(e => e.kind === 'steering' && e.actor === 'user');
+  assert.deepEqual(detail.confirmations, [{line:card.line, requestId:accepted.requestId, operationId:'change',
+    multiple:false, targets:[{id:'agent-002',title:'First branch'}]}]);
   assert.equal(f.calls.length, 8);
   assert.deepEqual(f.fixtureErrors, []);
   // A finished request steers nothing again, for any agent.

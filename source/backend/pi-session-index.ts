@@ -614,8 +614,21 @@ export class PiSessionIndex {
   }
   // @relation(RF-SW-FLOOR-DOC-001, RF-SW-FLOOR-DOC-003, scope=range_end)
 
+  async readPosition(key: string, expected?: string) {
+    const { snapshot, branch, receipts } = await this.projection(key, null, 0);
+    const { summary, goal, complete, fingerprint } = snapshot;
+    const { revision } = summary;
+    if ((expected && expected !== fingerprint) || await this.revision(key) !== revision)
+      throw new PiSessionError(409, 'Session changed. Refresh before marking it seen.');
+    const page = transcriptPage(branch, summary.managed, goal,
+      {tier:2,order:'desc',errors:true,usage:false}, 0, receipts);
+    const card = page.entries.find(e => e.kind !== 'usage');
+    // Bind the anchor to the exact saved prefix, not a reusable line number.
+    return { revision, anchor: card ? `${card.line}.${complete.length}.${fingerprint}.${card.kind}` : undefined };
+  }
+
   async detail(key: string, tip: number | null, offset: number, filters: TranscriptFilters, after?: string,
-    { includeResponseStop = false } = {}) {
+    { includeResponseStop = false, seen = '' } = {}) {
     const { snapshot, selected, choices, branch, tree, groups, receipts } = await this.projection(key, tip, offset);
     const { summary, name, goal, latest, tips, unreadable } = snapshot;
 // @relation(RF-SW-FLOOR-128, scope=range_start, role=Implementation)
@@ -630,6 +643,14 @@ export class PiSessionIndex {
 // @relation(RF-SW-FLOOR-128, scope=range_end, role=Implementation)
     // @relation(RF-SW-FLOOR-029, scope=range_start, role=Implementation)
     const { complete, fingerprint } = snapshot;
+    const [seenRow, size, hash, seenKind] = seen.split('.');
+    const seenLine = Number(seenRow), length = Number(size);
+    const anchored = seenLine && length <= complete.length && branch.some(r => r.line === seenLine) &&
+      hash === (length === complete.length ? fingerprint : cursorHash(complete.slice(0,length)));
+    const steering = includeResponseStop && summary.managed && filters.tier >= 2 ? branch.flatMap(({line,entry}) => {
+      const data = entry.type === 'custom' && entry.customType === 'refainery-steering' ? object(entry.data) : undefined;
+      return typeof data?.operationId === 'string' ? [{line,operationId:data.operationId,kind:data.kind}] : [];
+    }) : [];
     const scope = cursorHash(JSON.stringify([key, tip, filters.tier, filters.order, filters.errors, filters.usage, goal,
       ...(filters.documents ? ['doc-v1'] : filters.plainText ? ['text'] : [])]));
     let cursor = `${complete.length}.${selected?.line ?? 0}.${fingerprint}.${scope}`;
@@ -661,7 +682,8 @@ export class PiSessionIndex {
     // @relation(RF-SW-FLOOR-042, scope=line, role=Implementation)
     return { summary: filters.tier === 1 ? { ...withoutPreviews, title: name || "Untitled session" }
       : tip === null ? summary : withoutPreviews,
-      ...(includeResponseStop ? { responseStop: terminalResponseStop(branch) } : {}),
+      ...(includeResponseStop ? { responseStop: terminalResponseStop(branch), steering,
+        ...(tip === null && !deltaMore && { readToken:fingerprint }), ...(anchored && {seenLine,seenKind}) } : {}),
 // @relation(RF-SW-FLOOR-127, RF-SW-FLOOR-128, scope=range_start, role=Implementation)
       statisticsRevision: this.statisticsRevision(fingerprint, tree),
       ...(delegations.length ? { delegations } : {}),
