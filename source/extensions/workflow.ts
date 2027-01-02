@@ -3,6 +3,15 @@ import type { Type as SchemaType, TSchema } from "typebox";
 
 // Workflow names and descriptions are user-authored. Ask before revising them.
 export const workflowToolNames = ["get_goal", "list_agents", "wait_agent", "update_goal", "spawn_agent"] as const;
+// Attach the output contract at registration so resumed runs keep their configured
+// description but also see the vocabulary used by the current host.
+const rosterStatuses = `Statuses:
+queued: Awaiting execution capacity, including after a restart.
+running: Actively executing.
+waiting: Waiting for child agents to return.
+completed: Finished. Read the report for the outcome.
+interrupted: Stopped before finishing. Partial work may exist.
+cancelled: Cancelled before execution began. No work was performed.`;
 type Action = typeof workflowToolNames[number];
 type Host = (callId: string, name: Action, args: Record<string, unknown>) => Promise<unknown>;
 
@@ -31,7 +40,9 @@ export function createWorkflowExtension(
   return pi => {
     for (const name of workflowToolNames) {
       if (!availableTools.includes(name)) continue;
-      pi.registerTool<TSchema>({ name, label: name, description: descriptions[name] ?? "",
+      const configured = descriptions[name] ?? "";
+      const description = name === 'list_agents' ? [configured, rosterStatuses].filter(Boolean).join('\n') : configured;
+      pi.registerTool<TSchema>({ name, label: name, description,
         parameters: parameters[name], executionMode: "sequential",
         async execute(callId, args) {
           const saved = await host(callId, name, args as Record<string, unknown>);
