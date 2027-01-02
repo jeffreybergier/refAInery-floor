@@ -43,7 +43,7 @@ const maxSocketPath = 107;
 const socketBudget = root => [join(tmpdir(), 'refainery-pi-xxxxxx', 'worker.sock'),
   join(tmpdir(), 'refainery-probe-xxxxxx', 'probe.sock'), join(root, 'noc', 'control.sock')];
 
-/** A Pi that answers discovery only, so no run and no provider request is possible. */
+/** A Pi that answers discovery and startup probes, but never prompts a model. */
 async function fakePi(t) {
   const dir = await mkdtemp(join(tmpdir(), 'refainery-noc-pi-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -64,12 +64,22 @@ const argv = process.argv.slice(2);
 if (argv.includes('--version') && !argv.includes('rpc')) { console.log('1.7.3'); process.exit(0); }
 if (argv[0] !== '--mode' || argv[1] !== 'rpc') process.exit(1);
 const model = ${JSON.stringify(model)};
+const sessionDir = argv.includes('--session-dir') ? argv[argv.indexOf('--session-dir') + 1] : undefined;
+const sessionId = argv[argv.indexOf('--session-id') + 1];
+if (sessionDir) {
+  const { socket, agent } = JSON.parse(readFileSync(process.env.REFAINERY_WORKER_FILE));
+  await new Promise((resolve, reject) => {
+    const client = createConnection(socket, () => client.end(JSON.stringify({ type: 'ready',
+      sessionId, activeTools: agent.availableTools }) + '\\n'));
+    client.resume().on('end', resolve).on('error', reject);
+  });
+}
 createInterface({ input: process.stdin }).on('line', line => {
   const record = JSON.parse(line);
-  // Hold worker startup (and therefore its seat) without contacting any model.
-  if (argv.includes('--session-id')) return;
+  // Hold actual worker startup (and therefore its seat) without contacting any model.
+  if (argv.includes('--session-id') && !sessionDir) return;
   const data = record.type === 'get_available_models' ? { models: [model] }
-    : record.type === 'get_state' ? { model } : undefined;
+    : record.type === 'get_state' ? (sessionDir ? { model, sessionId, sessionFile: sessionDir + '/fixture.jsonl' } : { model }) : undefined;
   process.stdout.write(JSON.stringify({ type: 'response', id: record.id, success: true, data }) + '\\n');
 });
 `, { mode: 0o755 });

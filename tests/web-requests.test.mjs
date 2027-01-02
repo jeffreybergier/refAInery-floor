@@ -356,7 +356,7 @@ async function liveCoordinator(t, agents, capacity = 1, stateDirectory) {
   const { CoordinatorState } = await import('../source/backend/coordinator-state.ts');
   const { ProviderScheduler } = await import('../source/backend/scheduler.ts');
   const { RequestDispatcher } = await import('../source/backend/web-dispatch.ts');
-  const dispatcher = new RequestDispatcher();
+  const dispatcher = new RequestDispatcher(async () => {});
   // A file-backed store lets a test reopen the queue after the dispatcher closed it.
   const db = stateDirectory ? await CoordinatorState.open(stateDirectory) : CoordinatorState.memory();
   const scheduler = new ProviderScheduler({ acme: capacity });

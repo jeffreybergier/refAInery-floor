@@ -152,7 +152,8 @@ test('recovery preserves admission order when the first model probe finishes las
 test('an accepted record launches one task that waits for its provider seat, claims the record, and retires when the run settles', async t => {
   const workspace = await mkdtemp(join(tmpdir(), 'refainery-dispatch-run-'));
   t.after(() => rm(workspace, { recursive: true, force: true }));
-  const dispatcher = new RequestDispatcher();
+  // This fixture exercises failures after admission, not the startup probe.
+  const dispatcher = new RequestDispatcher(async () => {});
   const scheduler = new ProviderScheduler({ fixture: 1 });
   const db = CoordinatorState.memory();
   const agents = await loadAgentConfiguration(config);
@@ -188,7 +189,7 @@ test('an accepted record launches one task that waits for its provider seat, cla
 // @relation(RF-SWT-FLOOR-151, scope=range_end)
 // @relation(RF-SWT-FLOOR-157, scope=range_start, role=Test)
 test('intake thinking overrides are validated against the reachable tree and model levels, persisted, and part of retry identity', async t => {
-  const dispatcher = new RequestDispatcher();
+  const dispatcher = new RequestDispatcher(async () => {});
   const db = CoordinatorState.memory();
   const agents = await loadAgentConfiguration(config);
   // The non-default root and its descendants appear after the default root.

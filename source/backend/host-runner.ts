@@ -1,6 +1,6 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { goalContinuation } from "./agent-prompts.ts";
 import { readPersistedTurn } from "./pi-persistence.ts";
@@ -28,6 +28,19 @@ export interface ScheduledExecution { scheduler: ProviderScheduler; initialSlot:
 const extension = fileURLToPath(new URL("../extensions/host-pi.ts", import.meta.url));
 interface SessionState { sessionId: string; sessionFile: string; model?: { provider: string; id: string; contextWindow: number } }
 
+export function workerDefinition(agent: AgentDefinition, ownsGoal: boolean): AgentDefinition {
+  return { ...agent, availableTools: agent.availableTools.filter(tool =>
+    tool !== 'agent_type_list' && (ownsGoal || !['get_goal', 'update_goal'].includes(tool))) };
+}
+
+export class WorkerConfigurationError extends Error {
+  readonly diagnostic: string;
+  constructor(diagnostic: string) {
+    super('Host Pi did not load the expected session, tools, or model');
+    this.diagnostic = diagnostic;
+  }
+}
+
 /** Pi owns the session file; the coordinator only verifies persisted results. */
 export class HostAdapter {
   private pi: HostPi;
@@ -41,7 +54,7 @@ export class HostAdapter {
     this.pi = pi; this.workflow = workflow; this.workspace = workspace; this.execution = execution; this.models = models;
     this.checkBudget = checkBudget;
   }
-  async create(agent: AgentDefinition, name: string, binding: AgentSessionBinding, signal?: AbortSignal) {
+  async create(agent: AgentDefinition, name: string, binding: AgentSessionBinding, signal?: AbortSignal, preflight = false) {
     // @relation(RF-SW-FLOOR-073, scope=range_start, role=Implementation)
     const chosen = modelBinding(agent.model, this.pi.defaultModel);
     const model = this.models.find(m => m.provider === chosen.provider && m.modelId === chosen.model)!;
@@ -53,6 +66,7 @@ export class HostAdapter {
     const instance = this.workflow.instance(binding.instanceId);
     const sessionId = instance.sessionId ?? `${this.workflow.state.runId}-${name}`;
     let ready = false;
+    let configurationError: WorkerConfigurationError | undefined;
     let worker: HostConversation | undefined;
     let server: Awaited<ReturnType<typeof listenForWorker>> | undefined;
     let rpc: PiRpc | undefined;
@@ -79,12 +93,18 @@ export class HostAdapter {
       const expected = JSON.stringify([...agent.availableTools].sort());
       server = await listenForWorker(socket, async request => {
         if (request.type === "ready" && !ready) {
-          if (request.sessionId !== sessionId || !Array.isArray(request.activeTools) ||
-              JSON.stringify([...request.activeTools].sort()) !== expected) throw new Error("Unexpected host Pi worker loadout");
+          const tools = request.activeTools;
+          if (request.sessionId !== sessionId || !Array.isArray(tools) || JSON.stringify([...tools].sort()) !== expected) {
+            const missing = Array.isArray(tools) ? agent.availableTools.filter(tool => !tools.includes(tool)) : [];
+            configurationError = new WorkerConfigurationError(missing.length
+              ? `unavailable configured tool${missing.length === 1 ? '' : 's'}: ${missing.join(', ')}`
+              : 'Pi reported an unexpected worker session or tool set');
+            throw configurationError;
+          }
           ready = true; return;
         }
         // @relation(RF-SW-FLOOR-082, scope=range_start, role=Implementation)
-        if (!ready || !worker) throw new Error("Pi worker is not initialized");
+        if (preflight || !ready || !worker) throw new Error("Pi worker is not initialized for execution");
         if (["phase", "steering", "steeringContext", "tool"].includes(request.type)) this.checkBudget();
         if (request.type === "phase") return worker.startPhase();
         if (request.type === 'reports') {
@@ -141,13 +161,17 @@ export class HostAdapter {
           "--name", `refAInery · ${agent.name} · ${this.workflow.state.requestId} · ${name}`]),
         "--append-system-prompt", instructions,
         ...(agent.availableTools.length ? ["--tools", agent.availableTools.join(",")] : ["--no-tools"]),
+        ...(preflight ? ['--session-dir', tmp] : []),
         "-e", extension], this.workspace, { ...this.pi.env, REFAINERY_FLOOR: "1", REFAINERY_WORKER_FILE: file }, this.workflow.workerLock);
       const state = await rpc.command<SessionState>("get_state");
       signal?.throwIfAborted();
-      if (!ready || state.sessionId !== sessionId || typeof state.sessionFile !== "string" || !isAbsolute(state.sessionFile) ||
+      if (configurationError) throw configurationError;
+      if (!ready) throw new Error('Host Pi did not load the expected session, tools, or model');
+      if (state.sessionId !== sessionId || typeof state.sessionFile !== "string" || !isAbsolute(state.sessionFile) ||
+          (preflight && dirname(state.sessionFile) !== tmp) ||
           (binding.resumeFile !== undefined && state.sessionFile !== binding.resumeFile) ||
           state.model?.provider !== model.provider || state.model.id !== model.modelId || state.model.contextWindow !== model.contextWindow) {
-        throw new Error("Host Pi did not load the expected session, tools, or model");
+        throw new WorkerConfigurationError('Pi reported an unexpected worker session or model');
       }
       await rpc.command("set_auto_retry", { enabled: false });
       signal?.throwIfAborted();
@@ -162,7 +186,7 @@ export class HostAdapter {
       await server?.close();
       if (tmp) await rm(tmp, { recursive: true, force: true });
       // @relation(RF-SW-FLOOR-072, scope=range_end)
-      throw error;
+      throw configurationError ?? error;
     } finally { signal?.removeEventListener("abort", abortStartup); }
   }
 }

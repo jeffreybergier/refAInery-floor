@@ -10,6 +10,7 @@ import { ProviderScheduler, priorityRank, type Priority } from "./scheduler.ts";
 import { isThinkingLevel, isThinkingOverrideMap, modelBinding, type FrozenModel } from "./models.ts";
 import { loadAgentConfiguration, selectableRootCatalog, type AgentConfiguration } from "./agent-config.ts";
 import { runAgentTree, type RunOptions } from "./agent-runner.ts";
+import { IntakePreflightError, probeIntakeWorkers } from './intake-preflight.ts';
 import { configRoot, stateRoot, controlDirectory } from "../environment.ts";
 import { prepareHostPi, type HostPi, type InstalledPi } from "./host-models.ts";
 import { setTimeout as delay } from 'node:timers/promises';
@@ -58,6 +59,7 @@ export class SubmissionError extends Error {
   readonly status: number;
   constructor(status: number, message: string) { super(message); this.status = status; }
 }
+export class WorkerPreflightSubmissionError extends SubmissionError {}
 // @relation(RF-SW-FLOOR-134, scope=range_end)
 
 // @relation(RF-SW-FLOOR-135, scope=range_start, role=Implementation)
@@ -88,6 +90,11 @@ export class RequestDispatcher implements WebDispatch {
   private recoveryOrder = Promise.resolve();
   private catalogSnapshot?: Snapshot;
   private latest?: HostPi;
+  private intakeShutdown = new AbortController();
+  private intakeProbes = new Set<Promise<void>>();
+
+  private readonly probeWorkers: typeof probeIntakeWorkers;
+  constructor(probeWorkers = probeIntakeWorkers) { this.probeWorkers = probeWorkers; }
 // @relation(RF-SW-FLOOR-135, scope=range_end)
 
   // @relation(RF-SW-FLOOR-036, scope=line, role=Implementation)
@@ -298,10 +305,33 @@ export class RequestDispatcher implements WebDispatch {
       throw new SubmissionError(400, "Choose a selectable root agent from the current catalog.");
     }
     // @relation(RF-SW-FLOOR-005, scope=range_end)
+    const input = { prompt, rootAgent, source: options.source ?? 'web', priority: options.priority,
+      sourceRequestId: options.sourceRequestId, timeBound: options.timeBound, thinkingLevels: options.thinkingLevels };
+    const { db } = this.runtime!;
+    const acceptance = (item: QueueItem) => ({ requestId: item.request.id, runId: item.runId,
+      status: item.status, timeBound: item.request.timeBound });
+    try {
+      const replay = db.replaySourceSubmission(input);
+      if (replay) return acceptance(replay);
+    } catch (error) {
+      if (error instanceof IntakeConflict) throw new SubmissionError(409, error.message);
+      throw new SubmissionError(400, 'Invalid request, priority, or source request ID.');
+    }
     // @relation(RF-SW-FLOOR-183, scope=range_start, role=Implementation)
     // Every override must name an agent reachable from the selected root and a level
     // its bound model actually offers; anything else is rejected before durable intake.
-    const snapshot = await this.resolveModels(this.runtime!.agents, rootAgent);
+    const deadline = AbortSignal.timeout(10_000);
+    const timeoutError = () => new WorkerPreflightSubmissionError(503, 'FLOOR worker preflight timed out; no goal was accepted.');
+    const signal = AbortSignal.any([deadline, this.intakeShutdown.signal]);
+    const waiting = new AbortController();
+    const stopped = () => new SubmissionError(503, 'Coordinator stopped.');
+    let snapshot: Snapshot;
+    try {
+      snapshot = await Promise.race([
+        this.resolveModels(this.runtime!.agents, rootAgent),
+        once(signal, 'abort', { signal: waiting.signal }).then(() => { throw deadline.aborted ? timeoutError() : stopped(); }),
+      ]);
+    } finally { waiting.abort(); }
     if (options.thinkingLevels !== undefined) {
       const { agents: definitions, models } = snapshot;
       for (const [kind, level] of Object.entries(options.thinkingLevels)) {
@@ -317,20 +347,30 @@ export class RequestDispatcher implements WebDispatch {
       }
     }
     // @relation(RF-SW-FLOOR-183, scope=range_end)
-    // @relation(RF-SW-FLOOR-135, scope=line, role=Implementation)
-    const { db } = this.runtime!;
+    if (!this.enabled() || this.runtime?.db !== db) throw stopped();
+    const probe = this.probeWorkers(snapshot, rootAgent, options.thinkingLevels, signal);
+    this.intakeProbes.add(probe);
+    try { await probe; }
+    catch (error) {
+      if (deadline.aborted) throw timeoutError();
+      if (signal.aborted) throw stopped();
+      if (error instanceof IntakePreflightError) throw new WorkerPreflightSubmissionError(error.status, error.message);
+      throw error;
+    } finally { this.intakeProbes.delete(probe); }
+    if (deadline.aborted) throw timeoutError();
+    if (!this.enabled() || this.runtime?.db !== db) throw stopped();
     // @relation(RF-SW-FLOOR-030, scope=line, role=Implementation)
     try {
       // @relation(RF-SW-FLOOR-004, RF-SW-FLOOR-030, scope=range_start, role=Implementation)
-      const item = db.submit({ prompt, rootAgent, source: options.source ?? "web",
-        // @relation(RF-SW-FLOOR-177, RF-SW-FLOOR-183, scope=line, role=Implementation)
-        priority: options.priority, sourceRequestId: options.sourceRequestId, timeBound: options.timeBound,
-        thinkingLevels: options.thinkingLevels }, command);
+      const replay = command && this.replay('submit', command);
+      if (replay) return replay;
+      // @relation(RF-SW-FLOOR-177, RF-SW-FLOOR-183, scope=line, role=Implementation)
+      const item = db.submit(input, command);
       // @relation(RF-SW-FLOOR-004, RF-SW-FLOOR-030, scope=range_end)
       // @relation(RF-SW-FLOOR-140, scope=line, role=Implementation)
       if (item.status === "queued") this.launch(item, snapshot);
       // @relation(RF-SW-FLOOR-030, RF-SW-FLOOR-177, scope=line, role=Implementation)
-      return { requestId: item.request.id, runId: item.runId, status: item.status, timeBound: item.request.timeBound };
+      return acceptance(item);
     // @relation(RF-SW-FLOOR-141, scope=range_start, role=Implementation)
     } catch (error) {
       // @relation(RF-SW-FLOOR-006, scope=line, role=Implementation)
@@ -584,9 +624,10 @@ export class RequestDispatcher implements WebDispatch {
     if (this.budgetCheck) clearInterval(this.budgetCheck);
     this.budgetCheck = undefined;
     this.shutdown = (async () => {
+      this.intakeShutdown.abort();
       for (const task of this.active.values()) task.controller.abort(coordinatorShutdown);
       this.runtime?.scheduler.stop();
-      await Promise.allSettled([...this.active.values()].map(t => t.done));
+      await Promise.allSettled([...this.intakeProbes, ...[...this.active.values()].map(t => t.done)]);
       await this.reads?.close();
       this.reads = undefined;
       this.runtime?.db.close();

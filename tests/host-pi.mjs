@@ -247,6 +247,119 @@ async function steeringDesk(t, f, extraEnv = {}, timeBound) {
   return { start, action, steer, state, web };
 }
 
+// @relation(RF-SWT-FLOOR-188, scope=range_start, role=Test)
+test('intake rejects a missing transitive worker tool before saving work or prompting Pi', { timeout: 30_000 }, async t => {
+  const f = await fixture(t, () => complete('Healthy root'));
+  const agents = join(f.config, 'agents');
+  const manifest = join(f.config, 'agents.json');
+  await writeFile(manifest, JSON.stringify({ schemaVersion: 3, rootAgent: 'parent',
+    rootAgents: ['parent', 'child', 'other', 'broken'], agents: ['parent', 'child', 'broken', 'other'] }));
+  for (const [id, tools, children] of [
+    ['child', ['get_goal', 'update_goal', 'spawn_agent'], ['broken']],
+    ['broken', ['get_goal', 'update_goal', 'gufo_video'], []],
+    ['other', ['get_goal', 'update_goal'], []],
+  ]) {
+    await writeFile(join(agents, `${id}.yaml`), stringify({ schemaVersion: 3, id, name: id,
+      extends: 'builtin:agent', availableTools: tools, allowedAgents: children }));
+  }
+  await f.start();
+  const rejected = await f.post('/api/requests', { prompt: 'No writes', sourceRequestId: 'can-retry' });
+  const rejection = await rejected.json();
+  assert.equal(rejected.status, 400, rejection.error);
+  assert.match(rejection.error, /broken: unavailable configured tool.*gufo_video/);
+  assert.match(await f.control({ type: 'submit', prompt: 'No writes', rootAgent: 'child' }),
+    /^rejected: broken: unavailable configured tool.*gufo_video/);
+  assert.match(await f.control({ type: 'submit', prompt: 'No writes', rootAgent: 'broken' }),
+    /^rejected: broken: unavailable configured tool.*gufo_video/);
+  const db = new DatabaseSync(f.database, { readOnly: true });
+  try {
+    for (const table of ['requests', 'runs', 'command_receipts']) {
+      assert.equal(db.prepare(`SELECT count(*) AS count FROM ${table}`).get().count, 0);
+    }
+    assert.equal(f.calls.length, 0);
+    assert.ok(!(await readdir(f.env.TMPDIR)).some(name => name.startsWith('refainery-pi-')));
+    assert.deepEqual(await readdir(join(f.profile, 'sessions')).catch(error => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    }), []);
+    const unrelated = { prompt: 'Unrelated valid root', rootAgent: 'other', sourceRequestId: 'accepted-root' };
+    const accepted = await f.post('/api/requests', unrelated);
+    assert.equal(accepted.status, 202);
+    const { requestId } = await accepted.json();
+    await f.settled(requestId);
+    await f.stop();
+    const other = join(agents, 'other.yaml');
+    const drift = parse(await readFile(other, 'utf8'));
+    drift.availableTools.push('gufo_video');
+    await writeFile(other, stringify(drift));
+    await f.start();
+    assert.equal((await f.post('/api/requests', { ...unrelated, sourceRequestId: 'fresh' })).status, 400);
+    const replay = await f.post('/api/requests', unrelated);
+    assert.equal(replay.status, 202);
+    assert.equal((await replay.json()).requestId, requestId);
+    await f.stop();
+    const path = join(agents, 'broken.yaml'), repaired = parse(await readFile(path, 'utf8'));
+    repaired.availableTools = repaired.availableTools.filter(name => name !== 'gufo_video');
+    await writeFile(path, stringify(repaired));
+    await f.start();
+    const retry = await f.post('/api/requests', { prompt: 'No writes', sourceRequestId: 'can-retry' });
+    assert.equal(retry.status, 202);
+    assert.equal(db.prepare('SELECT count(*) AS count FROM requests').get().count, 2);
+  } finally { db.close(); }
+});
+
+test('a stalled intake Pi is terminated and leaves no request, inference call, or probe directory', { timeout: 25_000 }, async t => {
+  const f = await fixture(t, () => complete('Unexpected prompt'));
+  const wrapper = join(f.root, 'stall-probe');
+  await writeFile(wrapper, `#!/bin/sh
+for arg do
+  if [ "$arg" = --session-dir ]; then
+    printf '%s\\n' "$$" > "$TMPDIR/stalled-pid"
+    echo isolated-stderr-sentinel >&2
+    exec /usr/bin/sleep 60
+  fi
+done
+exec "$REFAINERY_WRAPPED_PI" "$@"
+`, { mode: 0o700 });
+  await f.start({ REFAINERY_PI_BIN: wrapper, REFAINERY_WRAPPED_PI: f.env.REFAINERY_PI_BIN });
+  const response = await f.post('/api/requests', { prompt: 'Probe never gets this' });
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: 'FLOOR worker preflight timed out; no goal was accepted.' });
+  const pid = Number(await readFile(join(f.env.TMPDIR, 'stalled-pid'), 'utf8'));
+  assert.ok(pid > 1);
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  assert.ok(!(await readdir(f.env.TMPDIR)).some(name => name.startsWith('refainery-pi-')));
+  const db = new DatabaseSync(f.database, { readOnly: true });
+  try { assert.equal(db.prepare('SELECT count(*) AS count FROM requests').get().count, 0); }
+  finally { db.close(); }
+  assert.equal(f.calls.length, 0);
+});
+
+test('NOC reports Pi configuration rejection without saving an operation receipt', { skip: nocSkip, timeout: 25_000 }, async t => {
+  const f = await fixture(t, () => complete('Unexpected prompt'));
+  const path = join(f.config, 'agents', 'parent.yaml');
+  const parent = parse(await readFile(path, 'utf8'));
+  parent.availableTools.push('gufo_video');
+  await writeFile(path, stringify(parent));
+  const { listenForFloor } = await import(nocHubPath);
+  const key = 'b'.repeat(64), keyFile = join(f.root, 'module.key');
+  await writeFile(keyFile, `${key}\n`, { mode: 0o600 });
+  const hub = await listenForFloor({ port: 0, key });
+  t.after(() => hub.close());
+  const web = await nocWeb(t, hub);
+  await f.start({ REFAINERY_NOC_MODULE_PORT: String(hub.port), REFAINERY_FLOOR_MODULE_KEY_FILE: keyFile }, hub);
+  const response = await web.post('/api/requests', { goal: 'Do not save or prompt', operationId: 'preflight-reject' });
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: 'parent: unavailable configured tool: gufo_video.' });
+  const db = new DatabaseSync(f.database, { readOnly: true });
+  try {
+    assert.equal(db.prepare('SELECT count(*) AS count FROM requests').get().count, 0);
+    assert.equal(db.prepare('SELECT count(*) AS count FROM command_receipts').get().count, 0);
+  } finally { db.close(); }
+  assert.equal(f.calls.length, 0);
+});
+// @relation(RF-SWT-FLOOR-188, scope=range_end)
+
 const delegate = (title) => ({ name: 'spawn_agent', args: { agent_type: 'child', task_name: title, message: `Assignment: ${title}` } });
 const contextText = ({ body }) => JSON.stringify(body.messages);
 

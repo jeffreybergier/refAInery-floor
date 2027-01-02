@@ -346,8 +346,16 @@ export class CoordinatorState {
       .run(key.id, method, key.fingerprint, JSON.stringify(receipt));
   }
 
-  submit(input: { prompt: string; rootAgent: string; source: string; priority?: Priority; sourceRequestId?: string;
-    timeBound?: TimeBound; thinkingLevels?: Record<string, string> }, command?: CommandKey): QueueItem {
+  submit(input: Parameters<CoordinatorState['queueSubmission']>[0], command?: CommandKey): QueueItem {
+    return this.queueSubmission(input, false, command)!;
+  }
+
+  replaySourceSubmission(input: Parameters<CoordinatorState['queueSubmission']>[0]): QueueItem | undefined {
+    return this.queueSubmission(input, true);
+  }
+
+  private queueSubmission(input: { prompt: string; rootAgent: string; source: string; priority?: Priority; sourceRequestId?: string;
+    timeBound?: TimeBound; thinkingLevels?: Record<string, string> }, replayOnly: boolean, command?: CommandKey): QueueItem | undefined {
     // @relation(RF-SW-FLOOR-050, scope=line, role=Implementation)
     const prompt = requireText(input.prompt), priority = input.priority ?? "user-initiated";
     // @relation(RF-SW-FLOOR-177, scope=line, role=Implementation)
@@ -393,6 +401,7 @@ export class CoordinatorState {
         status: retired.status as QueueStatus, runId: null, updatedAt: '', error: null, cancelRequested: false };
     }
     // @relation(RF-SW-FLOOR-205, scope=range_end)
+    if (replayOnly) return undefined;
     const at = now(), id = requestIdentity();
     // @relation(RF-SW-FLOOR-004, RF-SW-FLOOR-030, scope=range_start, role=Implementation)
     this.transaction(() => {

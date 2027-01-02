@@ -2,7 +2,7 @@ import { setMaxListeners } from "node:events";
 import { AgentWorkflow, coordinatorShutdown, finalAnswer, type WorkflowCheckpoint } from "./agent-workflow.ts";
 import { readPersistedTurn } from "./pi-persistence.ts";
 import { resolveWorkingDirectoryInstructions } from "./agent-prompts.ts";
-import { HostAdapter, UnexpectedPiAbort, type HostConversation, type ScheduledExecution } from "./host-runner.ts";
+import { HostAdapter, UnexpectedPiAbort, workerDefinition, type HostConversation, type ScheduledExecution } from "./host-runner.ts";
 import { childReturnedEvent, type LifecycleInput } from "./lifecycle-tools.ts";
 import type { AgentConfiguration } from "./agent-config.ts";
 import type { FrozenModel } from "./models.ts";
@@ -194,8 +194,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
         // @relation(RF-SW-FLOOR-013, scope=range_start, role=Implementation)
         const openConversation = async () => {
           if (id === rootId) await options.execution.initialSlot.acquire(branchSignal);
-          const worker = await host.create({ ...definition, availableTools: definition.availableTools.filter(tool =>
-            tool !== "agent_type_list" && (workflow.ownsGoal(id) || !["get_goal", "update_goal"].includes(tool))) }, `${id}-001`, {
+          const worker = await host.create(workerDefinition(definition, workflow.ownsGoal(id)), `${id}-001`, {
             instanceId: id, resumeFile,
             reports: () => {
               const ready = workflow.deliverReady(id);

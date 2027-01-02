@@ -112,7 +112,8 @@ test('Gufo discovery is demand-driven, isolated by root and retryable without re
   const alternate = join(config, 'agents/alternate.yaml');
   await writeFile(alternate, await readFile(alternate, 'utf8') + '\nmodel: {provider: other, model: local}\n');
   const { RequestDispatcher } = await import('../source/backend/web-dispatch.ts');
-  const dispatcher = new RequestDispatcher();
+  // This fake Pi answers model discovery only; worker startup is tested in host-pi.mjs.
+  const dispatcher = new RequestDispatcher(async () => {});
   await dispatcher.start();
   t.after(() => dispatcher.stop());
   assert.equal(calls, 0);
@@ -135,7 +136,7 @@ test('Gufo discovery is demand-driven, isolated by root and retryable without re
   assert.ok(calls > before);
   assert.equal(dispatcher.requestStatus(saved.request.id).status, 'queued');
   await dispatcher.stop();
-  const resumed = new RequestDispatcher();
+  const resumed = new RequestDispatcher(async () => {});
   await resumed.start();
   t.after(() => resumed.stop());
   assert.equal(resumed.requestStatus(saved.request.id).status, 'queued');

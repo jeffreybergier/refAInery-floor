@@ -2,7 +2,7 @@ import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import WebSocket from 'ws';
 import { PiSessionError } from './backend/pi-session-index.ts';
-import { SubmissionError } from './backend/web-dispatch.ts';
+import { SubmissionError, WorkerPreflightSubmissionError } from './backend/web-dispatch.ts';
 
 const protocol = 'refainery.module.v2';
 
@@ -125,8 +125,9 @@ export function connectToNoc({ key, port }: Awaited<ReturnType<typeof loadNocCon
         const operation = operations[message.method]!;
         void Promise.resolve().then(() => operation(message.params)).then(result => send({ result }), (error: unknown) => {
           const status = typeof error === 'object' && error && 'status' in error ? error.status : 500;
-          const detail = message.method === 'floor.sessionOperation' &&
-            (error instanceof PiSessionError || error instanceof SubmissionError) ? error.message : undefined;
+          const detail = (message.method === 'floor.sessionOperation' &&
+            (error instanceof PiSessionError || error instanceof SubmissionError)) ||
+            (message.method === 'floor.submit' && error instanceof WorkerPreflightSubmissionError) ? error.message : undefined;
           send({ error: { code: status === 400 ? -32602 : -32000, message: 'FLOOR operation failed',
             data: { status: [400, 404, 409, 503, 504].includes(Number(status)) ? status : 500, detail } } });
         });
