@@ -65,12 +65,42 @@ test('authored projection preserves saved goal, follow-up, steering, delegation,
       details: { saved: true, instanceId: 'agent-001', status: 'complete' } } }), { ...outcome, parentId: 'saved' }];
   for (const errors of [false, true]) {
     const entries = project(goalView, { tier: 1, errors });
-    assert.deepEqual(entries.map(c => c.kind), ['goal', 'prompt', 'steering', 'report']);
+    assert.deepEqual(entries.map(c => c.kind), ['goal', 'prompt', 'steering', 'agent-activity', 'report']);
+    assert.equal(entries[3].context, '1 Delegated · 1 Failed');
+    assert.equal(entries[3].line, cards[3].line);
     assert.deepEqual(entries.flatMap(bodies), [goal, followup, steer, 'Final report']);
   }
   assert.deepEqual(saved, original);
 });
 // @relation(RF-SW-TEST-FLOOR-DOC-001, scope=range_end)
+
+test('Goal summarizes direct delegations once in either order, excluding unlinked outcomes', () => {
+  const saved = [message('user', 'goal', null, 'Goal')];
+  const summarize = (order, outcomes) => {
+    const branch = saved.map((entry, i) => ({ entry, line: i + 2 }));
+    const receipts = workflowReceipts(branch, managed, undefined, outcomes);
+    return transcriptPage(branch, managed, 2, { ...filters, tier: 1, order }, 0, receipts).entries
+      .filter(c => c.kind === 'agent-activity');
+  };
+  assert.deepEqual(summarize('asc'), []);
+  const outcomes = new Map([['unrelated', 'failed']]);
+  for (let i = 0; i < 88; i++) {
+    const id = `child${i}`;
+    outcomes.set(id, i < 85 ? 'complete' : 'interrupted');
+    saved.push(entry('message', id, saved.at(-1).id, { message: { role: 'assistant', content: [
+      { type: 'toolCall', name: 'spawn_agent', id, arguments: { message: 'Task', agent_type: 'reader' } }] } }),
+    entry('message', `ack${i}`, id, { message: { role: 'toolResult', toolName: 'spawn_agent', toolCallId: id,
+      details: { status: 'staged', title: 'Review', agentID: id } } }));
+  }
+  for (const order of ['asc', 'desc']) {
+    const summary = summarize(order, outcomes);
+    assert.equal(summary.length, 1);
+    assert.equal(summary[0].line, 4);
+    assert.equal(summary[0].context, '88 Delegated · 85 Completed\n3 Interrupted');
+  }
+  outcomes.set('child87', 'running');
+  assert.match(summarize('asc', outcomes)[0].context, /2 Interrupted · 1 Active/);
+});
 
 test('managed documents carry stable part keys and never carry private thinking', () => {
   const saved = [entry('message', 'mixed', null, { message: { role: 'assistant', usage: { input: 1 }, content: [

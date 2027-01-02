@@ -595,7 +595,9 @@ export class PiSessionIndex {
       if (child.depth === 1) groups.push([child]);
       else groups.at(-1)?.push(child);
     }
-    const receipts = workflowReceipts(branch, summary.managed, new Map(groups.map(([child]) => [child.callId, child.id])));
+    // Historical branches must never borrow later outcomes from the live checkpoint.
+    const receipts = workflowReceipts(branch, summary.managed, new Map(groups.map(([child]) => [child.callId, child.id])),
+      tip === null ? new Map(groups.map(([child]) => [child.id, child.status])) : undefined);
 // @relation(RF-SW-FLOOR-128, scope=range_end)
     return { snapshot, selected, choices, branch, tree, groups, receipts };
   }
@@ -652,8 +654,9 @@ export class PiSessionIndex {
       return typeof data?.operationId === 'string' ? [{line,operationId:data.operationId,kind:data.kind}] : [];
     }) : [];
     const scope = cursorHash(JSON.stringify([key, tip, filters.tier, filters.order, filters.errors, filters.usage, goal,
-      // Changing Goal membership requires a fresh page, not an append to the old projection.
-      ...(filters.documents ? [!summary.managed ? 'doc-v1' : filters.tier === 1 ? 'doc-v1-goal' : 'doc-v1-delegations'] : filters.plainText ? ['text'] : [])]));
+      // Counts change on an earlier line. Rebase instead of appending a second summary.
+      ...(filters.documents && summary.managed && filters.tier === 1 ? ['doc-v1-activity', receipts.activity] :
+        filters.documents ? [summary.managed ? 'doc-v1-delegations' : 'doc-v1'] : filters.plainText ? ['text'] : [])]));
     let cursor = `${complete.length}.${selected?.line ?? 0}.${fingerprint}.${scope}`;
     let delta;
     let deltaMore = false;

@@ -38,7 +38,7 @@ export interface UsageView {
   stopReason?: string;
 }
 
-type Kind = "goal" | "report" | "spawn" | "prompt" | "answer" | "thinking" | "call" | "result" | "activity" | "error" | "usage" | "steering";
+type Kind = "goal" | "agent-activity" | "report" | "spawn" | "prompt" | "answer" | "thinking" | "call" | "result" | "activity" | "error" | "usage" | "steering";
 interface Card {
   kind: Kind;
   title: string;
@@ -204,19 +204,49 @@ export function stagedSpawn(message: Entry) {
 
 class WorkflowReceipts extends Map<number, Card> {
   readonly delegated = new Set<string>();
+  activity?: { line: number; context: string };
+}
+
+// Group the selected parent's recorded spawns, not every descendant in the run.
+// The first receipt supplies the same stable line in Goal and Chat, in either order.
+function activitySummary(children: Map<string, number>, outcomes: ReadonlyMap<string, string>) {
+  const line = children.values().next().value;
+  if (line === undefined) return;
+  const counts = new Map<string, number>();
+  for (const id of children.keys()) {
+    const status = outcomes.get(id);
+    if (!status) continue;
+    const label = status === 'complete' ? 'Completed' : status === 'failed' ? 'Failed' :
+      status === 'blocked' ? 'Blocked' : status === 'skipped' ? 'Skipped' :
+      status === 'interrupted' || status === 'timed_out' ? 'Interrupted' :
+      ['staged', 'ready', 'running', 'waiting', 'queued'].includes(status) ? 'Active' : undefined;
+    if (label) counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  const labels = [`${children.size} Delegated`];
+  for (const label of ['Completed', 'Failed', 'Blocked', 'Interrupted', 'Skipped', 'Active']) {
+    if (counts.has(label)) labels.push(`${counts.get(label)} ${label}`);
+  }
+  const lines = [];
+  while (labels.length) lines.push(labels.splice(0, 2).join(' · '));
+  return { line, context: lines.join('\n') };
 }
 
 // Project successful workflow receipts, not attempted, rejected or off-branch tool calls.
 export function workflowReceipts(branch: SessionRecord[], managed: ManagedSession | null,
-  delegations?: ReadonlyMap<string, string>) {
+  delegations?: ReadonlyMap<string, string>, statuses?: ReadonlyMap<string, string>) {
   const receipts = new WorkflowReceipts();
   if (!managed) return receipts;
   let answering: string | undefined;
   let childAnswer: number | undefined;
+  const children = new Map<string, number>(), outcomes = new Map(statuses);
   const calls = new Map<string, Entry>();
   for (const { line, entry } of branch) {
-    if (entry.type !== "message") continue;
-    const message = object(entry.message);
+    const message = entry.type === 'message' ? object(entry.message) : null;
+    const custom = entry.type === 'custom_message' ? entry : message?.role === 'custom' ? message : null;
+    if (custom) {
+      for (const child of returnedAgents(custom)) if (child.agentId) outcomes.set(child.agentId, child.status);
+    }
+    if (!message) continue;
     if (message?.role === 'user') answering = undefined;
     if (message?.role === 'assistant') {
       // Until the child stops, text before a later delegation is not its report.
@@ -256,9 +286,11 @@ export function workflowReceipts(branch: SessionRecord[], managed: ManagedSessio
       const { agentId, title } = spawn;
       const delegationId = delegations?.get(message.toolCallId) === agentId ? agentId : undefined;
       receipts.delegated.add(message.toolCallId);
+      if (!children.has(agentId)) children.set(agentId, line);
       receipts.set(line, { kind: "spawn", title: "Agent spawned", context: `${title} · ${kind}`, body: [md(goal)], delegationId });
     }
   }
+  receipts.activity = activitySummary(children, outcomes);
   return receipts;
 }
 
@@ -531,6 +563,9 @@ function scopedCards(record: SessionRecord, managed: ManagedSession | null, goal
   // @relation(RF-SW-FLOOR-042, scope=line, role=Implementation)
   const delegated = filters.documents && receipts instanceof WorkflowReceipts ? receipts.delegated : undefined;
   const scoped = [...cards(record, filters, goal, managed !== null, receipts.get(record.line), delegated)];
+  if (filters.documents && filters.tier === 1 && receipts instanceof WorkflowReceipts && receipts.activity?.line === record.line) {
+    scoped.unshift({ kind: 'agent-activity', title: 'Agent Activity', context: receipts.activity.context, body: [] });
+  }
   // @relation(RF-SW-FLOOR-024, scope=range_start, role=Implementation)
   const usage = usageCard(record, filters, miss);
   if (usage) {
