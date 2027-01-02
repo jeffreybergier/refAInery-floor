@@ -754,18 +754,12 @@ test('NOC replies in place through a managed worker', { skip: nocSkip, timeout: 
 });
 
 // @relation(RF-SWT-FLOOR-181, scope=line, role=Test)
-test('a managed reply to a child uses its own transcript and tool grant without waking the old parent', { timeout: 30_000 }, async t => {
+test('a completed child cannot reopen its managed job by reply', { timeout: 30_000 }, async t => {
   const f = await fixture(t, (call, n) => {
     if (n === 1) return delegate('First child');
     if (n === 2) return complete('saved child result');
     if (n === 3) return complete('saved parent result');
-    assert.equal(n, 4);
-    assert.deepEqual(toolNames(call), toolNames(f.calls[1]));
-    assert.ok(!toolNames(call).includes('bash'));
-    assert.match(contextText(call), /saved child result/);
-    assert.doesNotMatch(contextText(call), /saved parent result/);
-    assert.match(contextText(call), /Reply just to the child/);
-    return complete('new child result');
+    assert.fail('child reply must not launch a worker');
   });
   await f.start();
   const { requestId } = await f.submit('Run the parent and child');
@@ -779,14 +773,14 @@ test('a managed reply to a child uses its own transcript and tool grant without 
   assert.equal((await post(`/api/requests/${requestId}/resume`, { operationId: 'retired' }, 'submit')).status, 405);
   const path = `/api/pi-sessions/${child.key}`;
   const response = await post(path + '/reply', { operationId: 'child-reply', message: 'Reply just to the child' }, 'reply');
-  assert.equal(response.status, 202);
+  assert.equal(response.status, 409);
   const settled = await f.settled(requestId);
   assert.equal(settled.status, 'completed');
   assert.equal(settled.runId, original.runId);
   assert.deepEqual((await list()).map(row => row.key).sort(), originalKeys);
   const childDetail = await fetch(f.url + path).then(r => r.json());
-  assert.match(JSON.stringify(childDetail.entries), /new child result/);
-  assert.equal(f.calls.length, 4);
+  assert.doesNotMatch(JSON.stringify(childDetail.entries), /Reply just to the child/);
+  assert.equal(f.calls.length, 3);
   assert.deepEqual(f.fixtureErrors, []);
 });
 

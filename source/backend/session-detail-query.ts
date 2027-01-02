@@ -23,7 +23,7 @@ export function sessionDetailQuery(p: URLSearchParams) {
     locator = { line: Number(line), card: Number(card), piece: Number(piece), revision, offset: Number(offset) };
   }
   const filters: TranscriptFilters = { tier: Number(tier) as TranscriptFilters['tier'], order,
-    errors: errors === '1', usage: usage === '1', plainText: format === 'text', documents };
+    errors: errors === '1', ...(!p.has('errors') && { defaultErrors: true }), usage: usage === '1', plainText: format === 'text', documents };
   return { tip: tip === null ? null : Number(tip), offset: Number(offset), after: after ?? undefined, filters, locator };
 }
 

@@ -334,7 +334,15 @@ test('HTTP projects cumulative tiers without leaking other parts of mixed Pi rec
   assert.match(activityPage.raw, /System scaffolding/);
   assert.match(activityPage.raw, /Harness guidance/);
   assert.match(activityPage.raw, /Successful tool output/);
-  assert.match(activityPage.raw, /Report was rejected/);
+  for (const tier of [1, 2, 3, 4]) {
+    for (const suffix of ['', '&errors=0', '&errors=1']) {
+      const page = await view(`tier=${tier}${suffix}`);
+      assert.equal(page.entries.some(card => card.failed && card.kind !== 'report'), suffix === '&errors=1');
+      assert.equal(page.unreadable, suffix === '&errors=1' ? 1 : 0);
+    }
+  }
+  assert.doesNotMatch(activityPage.raw, /Report was rejected/);
+  assert.ok(activityPage.entries.some(card => card.kind === 'report' && card.failed));
   assert.doesNotMatch(activityPage.raw, /opaque-signature|Thinking with|Thinking before failure/);
   const full = await view('tier=4&order=desc');
   const mixedLine = full.entries.find(card => card.context === 'fixture_tool' && card.kind === 'call').line;

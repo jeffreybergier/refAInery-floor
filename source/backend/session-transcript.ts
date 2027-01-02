@@ -9,6 +9,7 @@ export interface TranscriptFilters {
   tier: 1 | 2 | 3 | 4;
   order: "asc" | "desc";
   errors: boolean;
+  defaultErrors?: boolean; // Legacy ordinary Pi links default to showing failures.
   usage: boolean;
   plainText?: boolean;
   documents?: boolean;
@@ -590,7 +591,8 @@ function scopedCards(record: SessionRecord, managed: ManagedSession | null, goal
       }
     }
   }
-  return scoped;
+  // Assign stable part keys before filtering; document reads use this same projection.
+  return managed && !filters.errors ? scoped.filter(card => !card.failed || card.kind === 'report') : scoped;
 }
 
 export function transcriptDocument(branch: SessionRecord[], managed: ManagedSession | null, goal: number | undefined,

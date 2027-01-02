@@ -607,6 +607,7 @@ export class PiSessionIndex {
   // @relation(RF-SW-FLOOR-DOC-001, RF-SW-FLOOR-DOC-003, scope=range_start, role=Implementation)
   async document(key: string, tip: number | null, filters: TranscriptFilters, locator: DocumentLocator) {
     const { snapshot, branch, receipts } = await this.projection(key, tip, 0, true);
+    if (snapshot.summary.managed && filters.defaultErrors) filters = { ...filters, errors: false };
     const piece = transcriptDocument(branch, snapshot.summary.managed, snapshot.goal, filters, receipts, locator);
     if (!piece) throw new PiSessionError(404, 'Document piece not found.');
     if (piece.descriptor.state !== 'ready' || piece.descriptor.revision !== locator.revision) {
@@ -635,6 +636,7 @@ export class PiSessionIndex {
     { includeResponseStop = false, seen = '' } = {}) {
     const { snapshot, selected, choices, branch, tree, groups, receipts } = await this.projection(key, tip, offset);
     const { summary, name, goal, latest, tips, unreadable } = snapshot;
+    if (summary.managed && filters.defaultErrors) filters = { ...filters, errors: false };
 // @relation(RF-SW-FLOOR-128, scope=range_start, role=Implementation)
     const linked = new Set([...receipts.values()].flatMap(card => card.delegationId ? [card.delegationId] : []));
     const previews = linked.size ? delegationReports(branch, linked) : undefined;
@@ -695,7 +697,7 @@ export class PiSessionIndex {
       statisticsRevision: this.statisticsRevision(fingerprint, tree),
       ...(delegations.length ? { delegations } : {}),
 // @relation(RF-SW-FLOOR-127, RF-SW-FLOOR-128, scope=range_end, role=Implementation)
-      unreadable: filters.errors || filters.tier >= 3 ? unreadable : 0,
+      unreadable: filters.errors || (!summary.managed && filters.tier >= 3) ? unreadable : 0,
       // @relation(RF-SW-FLOOR-125, RF-SW-FLOOR-029, scope=range_start, role=Implementation)
       tip: tips.length ? selected?.line ?? null : null, latest: tips.length ? latest?.line ?? null : null,
       pageTip: selected?.line ?? null,

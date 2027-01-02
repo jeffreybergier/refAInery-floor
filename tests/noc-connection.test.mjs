@@ -880,7 +880,8 @@ test('detail keeps a terminal outcome outside transcript tiers without promoting
   const active = await detail(root);
   assert.equal(active.outcome, undefined, 'a response error while the run is active is not a terminal outcome');
   assert.doesNotMatch(JSON.stringify(active.entries), /Recoverable tool failure|Response invalid|Hidden failure reasoning/);
-  assert.match(JSON.stringify((await detail(root, 'tier=3&errors=0')).entries), /Recoverable tool failure/);
+  assert.doesNotMatch(JSON.stringify((await detail(root, 'tier=3&errors=0')).entries), /Recoverable tool failure/);
+  assert.match(JSON.stringify((await detail(root, 'tier=3&errors=1')).entries), /Recoverable tool failure/);
   surface.state.requests[0].status = 'failed';
   const failed = await detail(root, `tier=1&errors=0&after=${active.cursor}`);
   assert.deepEqual(failed.entries, [], 'a status-only delta needs no new transcript cards');

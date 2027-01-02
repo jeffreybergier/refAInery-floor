@@ -498,7 +498,7 @@ export class RequestDispatcher implements WebDispatch {
     const previous = db.workflow(marker.runId);
     const target = previous?.agents.find(agent => agent.id === marker.agentId && agent.sessionId === marker.sessionId);
     if (!previous?.recovery || previous.status === 'running' || previous.requestId !== row.request.id ||
-        !target?.sessionFile || !agents.agents.some(agent => agent.id === target.agent)) return;
+        !target?.sessionFile || target.parentId || target.id !== 'agent-001' || !agents.agents.some(agent => agent.id === target.agent)) return;
     return { row, previous, target };
   }
 
