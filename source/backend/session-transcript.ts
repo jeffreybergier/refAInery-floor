@@ -403,14 +403,15 @@ function harnessErrors(details: Entry | null, showResult: boolean): Piece[] {
 function* cards(record: SessionRecord, filters: TranscriptFilters, goal: number | undefined, managed: boolean, receipt?: Card, delegated?: ReadonlySet<string>): Generator<Card> {
   const { entry, line } = record, { tier, errors } = filters;
   const message = entry.type === "message" ? object(entry.message) : null;
+  const goalView = managed && filters.documents && tier === 1;
   if (message?.role === "user") {
-    if (line === goal || tier >= 2) {
+    if (line === goal || tier >= 2 || goalView) {
       const body = visibleContent(message.content, true);
       if (body.length) yield line === goal ? { kind: "goal", title: "Submitted goal", body } : { kind: "prompt", title: "User prompt", body };
     }
     return;
   }
-  if (receipt) yield receipt;
+  if (receipt && !(goalView && receipt.kind === 'spawn')) yield receipt;
   if (message?.role === 'assistant') {
     for (const card of assistant(message, filters, delegated)) if (!receipt || card.kind !== 'answer') yield card;
     return;
@@ -444,7 +445,8 @@ function* cards(record: SessionRecord, filters: TranscriptFilters, goal: number 
   if (entry.type === "custom_message" || message?.role === "custom") {
     const custom = message ?? entry, context = string(custom.customType), details = object(custom.details);
     const results = managed ? [...childReports(custom)] : [];
-    yield* results;
+    // Still recognize failed returns so the errors override cannot re-emit their bodies.
+    if (!goalView) yield* results;
     if (managed && tier >= 2) {
       for (const input of array((object(details?.lifecycle) ?? details)?.injected)) {
         const card = rosterCard(object(input)?.roster);
@@ -469,10 +471,9 @@ function* cards(record: SessionRecord, filters: TranscriptFilters, goal: number 
     if (tier >= 2 && card) yield card;
     return;
   }
-  // Harness steering and time-budget notices are conversation information,
-  // not tool activity: mirror entries render at tier 2 with a distinct kind.
+  // Operator instructions belong with the goal; budget notices start at Chat.
   if (entry.type === "custom" && (entry.customType === "refainery-steering" || entry.customType === "refainery-budget")) {
-    if (tier >= 2) {
+    if (tier >= 2 || (goalView && entry.customType === 'refainery-steering')) {
       const data = object(entry.data);
       const kind = string(data?.kind);
       const text = string(data?.text) ?? string(data?.message);

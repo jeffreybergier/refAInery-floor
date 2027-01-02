@@ -652,8 +652,8 @@ export class PiSessionIndex {
       return typeof data?.operationId === 'string' ? [{line,operationId:data.operationId,kind:data.kind}] : [];
     }) : [];
     const scope = cursorHash(JSON.stringify([key, tip, filters.tier, filters.order, filters.errors, filters.usage, goal,
-      // Rebase older managed document caches containing raw delivery envelopes.
-      ...(filters.documents ? [summary.managed ? 'doc-v1-delegations' : 'doc-v1'] : filters.plainText ? ['text'] : [])]));
+      // Changing Goal membership requires a fresh page, not an append to the old projection.
+      ...(filters.documents ? [!summary.managed ? 'doc-v1' : filters.tier === 1 ? 'doc-v1-goal' : 'doc-v1-delegations'] : filters.plainText ? ['text'] : [])]));
     let cursor = `${complete.length}.${selected?.line ?? 0}.${fingerprint}.${scope}`;
     let delta;
     let deltaMore = false;

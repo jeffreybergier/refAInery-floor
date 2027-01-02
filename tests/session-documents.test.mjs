@@ -57,7 +57,17 @@ test('authored projection preserves saved goal, follow-up, steering, delegation,
   const notice = entry('custom_message', 'notice', null, { customType: 'restart', content: 'Restart guidance' });
   assert.deepEqual(project([notice]).flatMap(bodies), ['Restart guidance']);
   assert.deepEqual(bodies(project(saved).at(-1)), [summary]);
-  assert.deepEqual(project(saved, { tier: 1, errors: false }).flatMap(bodies), [goal, report, report]);
+  const outcome = message('assistant', 'final', 'compact', 'Final report');
+  outcome.message.stopReason = 'stop';
+  const goalView = [...saved, entry('custom', 'time', 'compact', { customType: 'refainery-budget', data: { text: 'Budget' } }),
+    entry('message', 'submit', 'time', { message: { role: 'assistant', content: [{ type: 'toolCall', name: 'update_goal', id: 'finish' }] } }),
+    entry('message', 'saved', 'submit', { message: { role: 'toolResult', toolName: 'update_goal', toolCallId: 'finish',
+      details: { saved: true, instanceId: 'agent-001', status: 'complete' } } }), { ...outcome, parentId: 'saved' }];
+  for (const errors of [false, true]) {
+    const entries = project(goalView, { tier: 1, errors });
+    assert.deepEqual(entries.map(c => c.kind), ['goal', 'prompt', 'steering', 'report']);
+    assert.deepEqual(entries.flatMap(bodies), [goal, followup, steer, 'Final report']);
+  }
   assert.deepEqual(saved, original);
 });
 // @relation(RF-SW-TEST-FLOOR-DOC-001, scope=range_end)
