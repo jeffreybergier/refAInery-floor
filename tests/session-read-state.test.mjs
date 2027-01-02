@@ -16,7 +16,7 @@ test('a concurrent receipt rolls back the entire goal without moving a newer anc
   const expected = await state.all();
   await state.record('child','later',2000,'latest');
   const positions = ['root','child'].map(key => ({key,revision:'earlier',readAt:1000,anchor:'old'}));
-  assert.equal(await state.recordGoal(positions,expected),false);
+  assert.equal(await state.recordBatch(positions,expected),false);
   assert.equal(await state.get('root'),undefined);
   assert.deepEqual(await state.get('child'),{revision:'later',readAt:2000,anchor:'latest'});
 });

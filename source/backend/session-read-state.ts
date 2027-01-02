@@ -90,8 +90,8 @@ export class SessionReadState {
     return new Map(rows.map(row => [row.key, { readAt: row.read_at, revision: row.revision, ...(row.anchor && {anchor:row.anchor}) }] as const));
   }
 
-  /** Commit a goal together, without overwriting a concurrent reader's newer position. */
-  async recordGoal(positions: (SessionRead & {key:string})[], expected: Map<string,SessionRead>) {
+  /** Commit a receipt batch together, without overwriting a concurrent reader's newer position. */
+  async recordBatch(positions: (SessionRead & {key:string})[], expected: Map<string,SessionRead>) {
     const db = await this.initialize();
     db.exec('BEGIN IMMEDIATE');
     try {

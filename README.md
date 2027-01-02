@@ -33,6 +33,9 @@ In HELM, **Mark as Unread** on a fully read managed goal marks only its root
 receipt unread. It preserves the last read time and transcript position. This
 brings the goal back to In Progress without reopening the job or extending
 retention. **Mark as Read** acknowledges all unread participants together.
+HELM's **Mark All Read** skips already acknowledged transcripts and commits
+the remaining receipts together, preserving existing positions and timestamps
+for sessions that were already read.
 
 ### Automatic history retention
 

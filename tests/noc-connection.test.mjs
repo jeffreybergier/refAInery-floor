@@ -672,6 +672,19 @@ test('goal unread restores only the root, preserves the reading position and rej
   assert.equal(rowFor(await sessions.snapshot(),'run-root').session.unread,false);
 });
 
+test('bulk read leaves acknowledged goals stable for a queued unread and preserves their anchors', async t => {
+  const {sessions,surface}=await sessionTree(t);
+  const root=rowFor(await sessions.snapshot(),'run-root');
+  await sessions.operate({op:'read-goal',key:root.session.key,query:`at=${root.goalRevision}`});
+  const read=rowFor(await sessions.snapshot(),'run-root'), receipt=await surface.reads.get(root.session.key);
+  assert.deepEqual(await sessions.operate({op:'read'}),{marked:5});
+  const after=await sessions.snapshot();
+  assert.ok(after.rows.every(r=>!r.session.unread));
+  assert.deepEqual(await surface.reads.get(root.session.key),receipt);
+  assert.equal(rowFor(after,'run-root').goalRevision,read.goalRevision);
+  assert.deepEqual(await sessions.operate({op:'unread-goal',key:read.session.key,query:`at=${read.goalRevision}`}),{marked:1});
+});
+
 test('the session snapshot projects native rows, run grouping and active goals for NOC', async t => {
   const { files, sessions, surface } = await sessionTree(t);
   const snapshot = await sessions.snapshot();

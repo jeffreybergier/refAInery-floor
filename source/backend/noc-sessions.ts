@@ -215,7 +215,7 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
         if (!views.get(key)?.isRoot) throw changed();
         // Index revisions are numeric stat tuples. A non-matching marker keeps
         // the last seen timestamp and transcript anchor without touching children.
-        if (!await reads.recordGoal([{...receipt,key,revision:'manual-unread'}],receipts)) throw changed();
+        if (!await reads.recordBatch([{...receipt,key,revision:'manual-unread'}],receipts)) throw changed();
         invalidate();
         return {marked:1};
       }
@@ -226,22 +226,29 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
         if (position.revision !== s.revision) throw changed();
         positions.push({key:s.key,readAt,...position});
       }
-      if (!positions.length || !await reads.recordGoal(positions,receipts)) throw changed();
+      if (!positions.length || !await reads.recordBatch(positions,receipts)) throw changed();
       invalidate();
       return {marked:positions.length};
     }
     if (op === 'read' && (!p.size || (key && p.size === 1 && /^[\w-]{43}$/.test(p.get('at') ?? '')))) {
       if (!key) {
-        const sessions = await index.list();
+        const sessions = await index.list(), receipts = await reads.all();
+        const positions = [], readAt = Date.now();
         for (const session of sessions) {
+          // Don't reopen every transcript or invalidate already-read goals.
+          if (receipts.get(session.key)?.revision === session.revision) continue;
           const position = await index.readPosition(session.key).catch((error:unknown) => {
             if (error instanceof PiSessionError) return undefined;
             throw error;
           });
-          await reads.record(session.key, session.revision, Date.now(),
-            position?.revision === session.revision ? position.anchor : undefined);
+          positions.push({key:session.key,revision:session.revision,readAt,
+            anchor:position?.revision === session.revision ? position.anchor : undefined});
         }
-        invalidate();
+        if (positions.length) {
+          if (!await reads.recordBatch(positions,receipts))
+            throw new PiSessionError(409,'Read state changed. Refresh before marking all read.');
+          invalidate();
+        }
         return { marked: sessions.length };
       }
       const { revision, anchor } = await index.readPosition(key, p.get('at') ?? undefined);
