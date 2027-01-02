@@ -643,6 +643,35 @@ test('goal reads reject a changed child before recording anything and isolate th
   await assert.rejects(read(rowFor(changed,'run-root')),{status:409});
 });
 
+test('goal unread restores only the root, preserves the reading position and rejects stale selections', async t => {
+  const {sessions,surface,files}=await sessionTree(t);
+  const change=(row,op='unread-goal')=>sessions.operate({op,key:row.session.key,query:`at=${row.goalRevision}`});
+  const initial=rowFor(await sessions.snapshot(),'run-root');
+  await assert.rejects(change(initial),{status:409});
+  await change(initial,'read-goal');
+  const snapshot=await sessions.snapshot(), root=rowFor(snapshot,'run-root'), child=rowFor(snapshot,'child');
+  const before=await surface.reads.get(root.session.key), sibling=await surface.reads.get(child.session.key);
+  assert.ok(before.anchor);
+  await assert.rejects(change(child),{status:409});
+  await assert.rejects(change({...rowFor(snapshot,'desktop'),goalRevision:root.goalRevision}),{status:409});
+  assert.deepEqual(await change(root),{marked:1});
+  const unread=await sessions.snapshot(), marked=rowFor(unread,'run-root');
+  assert.equal(marked.session.unread,true);
+  assert.equal(marked.session.readAt,before.readAt);
+  assert.equal((await surface.reads.get(root.session.key)).anchor,before.anchor);
+  assert.deepEqual(await surface.reads.get(child.session.key),sibling);
+  assert.equal(rowFor(unread,'child').session.unread,false);
+  await assert.rejects(change(root),{status:409});
+  await assert.rejects(change(marked),{status:409});
+  assert.deepEqual(await change(marked,'read-goal'),{marked:1});
+  const restored=rowFor(await sessions.snapshot(),'run-root');
+  assert.equal(restored.session.unread,false);
+  await appendFile(join(files.directory,'child.jsonl'),jsonl(message('assistant','later','new','Another result')));
+  await assert.rejects(change(restored),{status:409});
+  await assert.rejects(change(rowFor(await sessions.snapshot(),'run-root')),{status:409});
+  assert.equal(rowFor(await sessions.snapshot(),'run-root').session.unread,false);
+});
+
 test('the session snapshot projects native rows, run grouping and active goals for NOC', async t => {
   const { files, sessions, surface } = await sessionTree(t);
   const snapshot = await sessions.snapshot();

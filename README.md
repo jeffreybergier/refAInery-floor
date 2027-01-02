@@ -29,6 +29,11 @@ last opened them. Opening a session, or using **Mark read** on its row, records
 that you have caught up. **Mark all read** and an **Unread only** filter help you
 clear the list.
 
+In HELM, **Mark as Unread** on a fully read managed goal marks only its root
+receipt unread. It preserves the last read time and transcript position. This
+brings the goal back to In Progress without reopening the job or extending
+retention. **Mark as Read** acknowledges all unread participants together.
+
 ### Automatic history retention
 
 At startup and hourly, FLOOR marks ordinary Pi sessions and whole managed goals

@@ -198,13 +198,27 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     }
     // @relation(RF-SW-FLOOR-105, scope=range_end)
     // @relation(RF-SW-FLOOR-106, scope=range_start, role=Implementation)
-    if (op === 'read-goal') {
+    if (op === 'read-goal' || op === 'unread-goal') {
       const at = p.get('at');
       if (!key || p.size !== 1 || !at || !keyPattern.test(at)) throw invalid();
-      const changed = () => new PiSessionError(409,'Goal changed. Refresh before marking it read.');
+      const changed = () => new PiSessionError(409,'Goal changed. Refresh before changing its read state.');
       const sessions = await index.list(), receipts = await reads.all();
       const target = sessions.find(s => s.key === key), id = target && group(target);
-      if (!id || goalRevisions(sessions,receipts).get(id) !== at) throw changed();
+      if (!target?.managed || !id || goalRevisions(sessions,receipts).get(id) !== at) throw changed();
+      if (op === 'unread-goal') {
+        const members = sessions.filter(s => group(s) === id);
+        const receipt = receipts.get(key);
+        if (!receipt || members.some(s => receipts.get(s.key)?.revision !== s.revision)) throw changed();
+        const source = dispatch.sessionContext(new Set(),new Set([target.managed.runId]));
+        if (!source) throw unavailable();
+        const views = managedRunViews(members,run => source.workflows.get(run));
+        if (!views.get(key)?.isRoot) throw changed();
+        // Index revisions are numeric stat tuples. A non-matching marker keeps
+        // the last seen timestamp and transcript anchor without touching children.
+        if (!await reads.recordGoal([{...receipt,key,revision:'manual-unread'}],receipts)) throw changed();
+        invalidate();
+        return {marked:1};
+      }
       const positions = [], readAt = Date.now();
       for (const s of sessions) {
         if (group(s) !== id || receipts.get(s.key)?.revision === s.revision) continue;
