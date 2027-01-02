@@ -103,6 +103,22 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
   // @relation(RF-SW-FLOOR-107, scope=range_end)
 
   // @relation(RF-SW-FLOOR-103, RF-SW-FLOOR-106, scope=range_start, role=Implementation)
+  function group(session: SessionSummary) {
+    return session.managed?.requestId || session.managed?.runId;
+  }
+
+  function goalRevisions(sessions: SessionSummary[], receipts: Map<string,SessionRead>) {
+    const members = new Map<string,string[]>();
+    for (const s of sessions) {
+      const id = group(s);
+      if (!id) continue;
+      if (!members.has(id)) members.set(id,[]);
+      members.get(id)!.push(JSON.stringify([s.key,s.revision,receipts.get(s.key)]));
+    }
+    return new Map([...members].map(([id,rows]) => [id,createHash('sha256')
+      .update(JSON.stringify([id,rows.sort()])).digest('hex')]));
+  }
+
   async function snapshot() {
     if (!dispatch.enabled()) throw unavailable();
     watchSessions();
@@ -128,6 +144,7 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     const runRevisions = new Map([...runs].map(([id, rows]) => [id, createHash('sha256')
       .update(JSON.stringify([rows, workflows.get(id), source.delivery?.get(id)])).digest('hex')]));
     const runViews = managedRunViews(sessions, id => workflows.get(id));
+    const revisions = goalRevisions(sessions,receipts);
     // @relation(RF-SW-FLOOR-203, scope=range_start, role=Implementation)
     // Observe all members before publishing any member of a managed goal.
     if (history) for (const s of sessions) history.observe(s,s.managed?.requestId ? goals.get(s.managed.requestId)?.updatedAt : undefined);
@@ -135,8 +152,9 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
       const receipt = receipts.get(session.key), managed = session.managed;
       const context = managed?.requestId ? goals.get(managed.requestId) : undefined;
       const retention = history?.view(session);
-      return { session: { ...view(session, receipt, runViews.get(session.key), context), ...retention }, revision: createHash('sha256').update(JSON.stringify([
-        session.revision, receipt, followups.revision(session.key), managed && runRevisions.get(managed.runId), context, retention,
+      const goalRevision = revisions.get(group(session) ?? '');
+      return { ...(goalRevision && {goalRevision}), session: { ...view(session, receipt, runViews.get(session.key), context), ...retention }, revision: createHash('sha256').update(JSON.stringify([
+        session.revision, receipt, followups.revision(session.key), managed && runRevisions.get(managed.runId), context, retention, goalRevision,
       ])).digest('hex') };
       // @relation(RF-SW-FLOOR-203, scope=range_end)
     }), requests: requests.filter(item => activeStatus(item.status)).map(item => {
@@ -180,6 +198,24 @@ export async function openNocSessions(dispatch: RequestDispatcher, invalidate: (
     }
     // @relation(RF-SW-FLOOR-105, scope=range_end)
     // @relation(RF-SW-FLOOR-106, scope=range_start, role=Implementation)
+    if (op === 'read-goal') {
+      const at = p.get('at');
+      if (!key || p.size !== 1 || !at || !keyPattern.test(at)) throw invalid();
+      const changed = () => new PiSessionError(409,'Goal changed. Refresh before marking it read.');
+      const sessions = await index.list(), receipts = await reads.all();
+      const target = sessions.find(s => s.key === key), id = target && group(target);
+      if (!id || goalRevisions(sessions,receipts).get(id) !== at) throw changed();
+      const positions = [], readAt = Date.now();
+      for (const s of sessions) {
+        if (group(s) !== id || receipts.get(s.key)?.revision === s.revision) continue;
+        const position = await index.readPosition(s.key);
+        if (position.revision !== s.revision) throw changed();
+        positions.push({key:s.key,readAt,...position});
+      }
+      if (!positions.length || !await reads.recordGoal(positions,receipts)) throw changed();
+      invalidate();
+      return {marked:positions.length};
+    }
     if (op === 'read' && (!p.size || (key && p.size === 1 && /^[\w-]{43}$/.test(p.get('at') ?? '')))) {
       if (!key) {
         const sessions = await index.list();

@@ -10,6 +10,17 @@ import { SessionReadState } from '../source/backend/session-read-state.ts';
 import { createAppServer } from '../source/server.ts';
 import { jsonl, message, piSessionsFixture } from './helpers/pi-sessions.mjs';
 
+test('a concurrent receipt rolls back the entire goal without moving a newer anchor', async t => {
+  const state = new SessionReadState();
+  t.after(() => state.close());
+  const expected = await state.all();
+  await state.record('child','later',2000,'latest');
+  const positions = ['root','child'].map(key => ({key,revision:'earlier',readAt:1000,anchor:'old'}));
+  assert.equal(await state.recordGoal(positions,expected),false);
+  assert.equal(await state.get('root'),undefined);
+  assert.deepEqual(await state.get('child'),{revision:'later',readAt:2000,anchor:'latest'});
+});
+
 // @relation(RF-SWT-FLOOR-065, scope=line, role=Test)
 test('receipts track revisions, survive reopen, and drop sessions that are gone', async t => {
   const root = await mkdtemp(join(tmpdir(), 'refainery-read-state-'));

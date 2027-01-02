@@ -90,6 +90,27 @@ export class SessionReadState {
     return new Map(rows.map(row => [row.key, { readAt: row.read_at, revision: row.revision, ...(row.anchor && {anchor:row.anchor}) }] as const));
   }
 
+  /** Commit a goal together, without overwriting a concurrent reader's newer position. */
+  async recordGoal(positions: (SessionRead & {key:string})[], expected: Map<string,SessionRead>) {
+    const db = await this.initialize();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const get = db.prepare('SELECT revision, read_at, anchor FROM session_reads WHERE key=?');
+      const put = db.prepare('INSERT OR REPLACE INTO session_reads(key,revision,read_at,anchor) VALUES(?,?,?,?)');
+      for (const {key,revision,readAt,anchor} of positions) {
+        const current = get.get(key), old = expected.get(key);
+        if (current?.revision !== old?.revision || current?.read_at !== old?.readAt ||
+            (current?.anchor ?? undefined) !== old?.anchor) {
+          db.exec('ROLLBACK');
+          return false;
+        }
+        put.run(key,revision,readAt,anchor ?? null);
+      }
+      db.exec('COMMIT');
+      return true;
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+  }
+
   async record(key: string, revision: string, readAt = Date.now(), anchor?: string) {
     const db = await this.initialize();
     db.prepare(`INSERT INTO session_reads(key,revision,read_at,anchor) VALUES (?, ?, ?, ?)

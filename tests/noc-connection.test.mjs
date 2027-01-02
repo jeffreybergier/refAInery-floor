@@ -626,6 +626,23 @@ async function sessionTree(t, options = {}) {
 const rowFor = (snapshot, sessionId) => snapshot.rows.find(row => row.session.sessionId === sessionId);
 
 // @relation(RF-SWT-FLOOR-082, scope=range_start, role=Test)
+test('goal reads reject a changed child before recording anything and isolate the group', async t => {
+  const {files,sessions}=await sessionTree(t);
+  const first=await sessions.snapshot(), root=rowFor(first,'run-root');
+  const read=row=>sessions.operate({op:'read-goal',key:row.session.key,query:`at=${row.goalRevision}`});
+  assert.match(root.goalRevision,/^[a-f0-9]{64}$/);
+  assert.equal(root.goalRevision,rowFor(first,'child').goalRevision);
+  assert.equal(rowFor(first,'desktop').goalRevision,undefined);
+  await appendFile(join(files.directory,'child.jsonl'),jsonl(message('assistant','later','new','Another result')));
+  await assert.rejects(read(root),{status:409});
+  const changed=await sessions.snapshot();
+  assert.ok(changed.rows.every(r=>r.session.unread));
+  assert.deepEqual(await read(rowFor(changed,'run-root')),{marked:2});
+  const after=await sessions.snapshot();
+  for (const {session} of after.rows) assert.equal(session.unread,!['run-root','child'].includes(session.sessionId));
+  await assert.rejects(read(rowFor(changed,'run-root')),{status:409});
+});
+
 test('the session snapshot projects native rows, run grouping and active goals for NOC', async t => {
   const { files, sessions, surface } = await sessionTree(t);
   const snapshot = await sessions.snapshot();
