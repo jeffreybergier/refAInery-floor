@@ -1,13 +1,15 @@
 // @relation(RF-SW-FLOOR-085, RF-SW-FLOOR-094, RF-SW-FLOOR-095, scope=range_start, role=Implementation)
 import { createHash } from "node:crypto";
 import type { ManagedSession } from "../pi-session-marker.ts";
-import type { WorkflowCheckpoint } from "./agent-workflow.ts";
+import type { rosterStatus, WorkflowCheckpoint } from "./agent-workflow.ts";
 import type { SessionSummary } from "./pi-session-index.ts";
 import { sessionExcerpt } from "./session-preview.ts";
 // @relation(RF-SW-FLOOR-085, RF-SW-FLOOR-094, RF-SW-FLOOR-095, scope=range_end)
 
 // @relation(RF-SW-FLOOR-085, RF-SW-FLOOR-094, scope=range_start, role=Implementation)
-export type WorkflowLookup = (runId: string) => WorkflowCheckpoint | undefined;
+type RosterStatus = ReturnType<typeof rosterStatus>;
+export type ReaderWorkflow = WorkflowCheckpoint & { roster?: Record<string, RosterStatus> };
+export type WorkflowLookup = (runId: string) => ReaderWorkflow | undefined;
 export type ManagedTranscript = Pick<SessionSummary, "key" | "revision" | "managed">;
 type Agent = WorkflowCheckpoint["agents"][number];
 // @relation(RF-SW-FLOOR-085, RF-SW-FLOOR-094, scope=range_end)
@@ -20,6 +22,7 @@ export interface Delegation {
   agent: string;
   title: string;
   status: Agent["status"] | NonNullable<Agent["result"]>["status"];
+  rosterStatus?: RosterStatus;
   depth: number;
   transcript: { key: string; revision: string } | null;
   sessionId: string | null;
@@ -31,7 +34,7 @@ function matchesAgent(managed: ManagedSession | null, run: WorkflowCheckpoint, a
 }
 
 /** Resolve only coordinator-owned relationships, with a matching native marker on each saved session. */
-export function workflowTree(run: WorkflowCheckpoint, transcripts: Iterable<ManagedTranscript>) {
+export function workflowTree(run: ReaderWorkflow, transcripts: Iterable<ManagedTranscript>) {
   const agents = new Map(run.agents.map(agent => [agent.id, agent]));
   const saved = new Map<string, ManagedTranscript | null>();
   for (const transcript of transcripts) {
@@ -76,6 +79,7 @@ export function workflowTree(run: WorkflowCheckpoint, transcripts: Iterable<Mana
       seen.add(agent.id);
       const transcript = saved.get(agent.id);
       delegations.push({ id: agent.id, parentId: agent.parentId!, callId, title: agent.title, agent: agent.agent, status: statusOf(agent),
+        ...(run.roster && { rosterStatus: run.roster[agent.id] }),
         depth, transcript: transcript ? { key: transcript.key, revision: transcript.revision } : null,
         sessionId: agent.sessionId });
       const nested = children.get(agent.id) ?? [];
@@ -94,6 +98,8 @@ export interface ManagedRunView {
   depth: number;
   /** Coordinator-reported agent state, when a checkpoint describes this session's agent. */
   status?: string;
+  /** Live agent label, separate from the assignment outcome above. */
+  rosterStatus?: RosterStatus;
   /** Spawned task title and agent kind authored by the parent orchestrator. */
   title?: string;
   kind?: string;
@@ -141,6 +147,7 @@ export function managedRunViews(sessions: ManagedTranscript[], workflow?: Workfl
       }
       const view: ManagedRunView = { parentKey, isRoot, depth: isRoot ? 0 : Math.max(depth, 1),
         ...(agent && { status: agent.result?.status ?? (run!.status !== "running" && !["skipped", "completed"].includes(agent.status) ? "interrupted" : agent.status),
+          ...(!isRoot && run?.roster && { rosterStatus: run.roster[agent.id] }),
           kind: agent.agent, ...(agent.title && !isRoot && { title: sessionExcerpt(agent.title, 160) }),
           ...(agent.result && { report: sessionExcerpt(agent.result.report, 320) }) }) };
       if (isRoot && run) {

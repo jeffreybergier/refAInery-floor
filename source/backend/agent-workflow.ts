@@ -56,6 +56,15 @@ export interface BranchBudget {
   warned?: true;
   expired?: true;
 }
+// One public vocabulary for list_agents and the session reader. A recovered
+// child's durable state can remain running while it waits for a provider seat.
+export function rosterStatus(child: AgentInstance, executing?: ReadonlySet<string>) {
+  if (child.status === 'skipped') return 'cancelled';
+  if (child.status === 'staged' || child.status === 'ready' ||
+      (child.status === 'running' && !executing?.has(child.id))) return 'queued';
+  return child.status;
+}
+
 export interface WorkflowCheckpoint {
   runId: string; requestId: string; objective: string;
   status: "running" | "completed" | "failed" | "blocked" | "interrupted";
@@ -562,16 +571,9 @@ export class AgentWorkflow {
    * that child's report left the delivery queue for this caller. */
   roster(id: string, at = Date.now()) {
     const outstanding = new Set(this.instance(id).waitingFor ?? []);
-    // A recovered session keeps its durable running state while waiting for admission.
     const executing = this.scheduler?.executingAgents(this.state.requestId);
-    const status = (child: AgentInstance) => {
-      if (child.status === 'skipped') return 'cancelled';
-      if (child.status === 'staged' || child.status === 'ready' ||
-          (child.status === 'running' && !executing?.has(child.id))) return 'queued';
-      return child.status;
-    };
     return this.state.agents.filter(child => child.parentId === id).map(child => ({
-      instanceId: child.id, agent: child.agent, title: child.title, status: status(child),
+      instanceId: child.id, agent: child.agent, title: child.title, status: rosterStatus(child, executing),
       reported: !outstanding.has(child.id) && ["completed", "skipped"].includes(child.status),
       budgetRemainingMs: child.budget?.limitAt === undefined ? null : this.branchRemaining(child.id, at),
       objective: child.assignment,

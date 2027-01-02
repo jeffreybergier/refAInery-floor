@@ -99,7 +99,12 @@ test('Goal summarizes direct delegations once in either order, excluding unlinke
     assert.equal(summary[0].context, '88 Delegated · 85 Completed\n3 Interrupted');
   }
   outcomes.set('child87', 'running');
-  assert.match(summarize('asc', outcomes)[0].context, /2 Interrupted · 1 Active/);
+  assert.match(summarize('asc', outcomes)[0].context, /2 Interrupted · 1 Running/);
+  outcomes.set('child86', 'queued');
+  outcomes.set('child85', 'waiting');
+  outcomes.set('child84', 'skipped');
+  assert.equal(summarize('asc', outcomes)[0].context,
+    '88 Delegated · 84 Completed\n1 Cancelled · 1 Queued\n1 Running · 1 Waiting');
 });
 
 test('managed documents carry stable part keys and never carry private thinking', () => {

@@ -597,7 +597,9 @@ export class PiSessionIndex {
     }
     // Historical branches must never borrow later outcomes from the live checkpoint.
     const receipts = workflowReceipts(branch, summary.managed, new Map(groups.map(([child]) => [child.callId, child.id])),
-      tip === null ? new Map(groups.map(([child]) => [child.id, child.status])) : undefined);
+      // Count live queue states, but never turn a finished failure into a success.
+      tip === null ? new Map(groups.map(([child]) => [child.id,
+        child.rosterStatus === 'completed' ? child.status : child.rosterStatus ?? child.status])) : undefined);
 // @relation(RF-SW-FLOOR-128, scope=range_end)
     return { snapshot, selected, choices, branch, tree, groups, receipts };
   }
@@ -638,7 +640,7 @@ export class PiSessionIndex {
     const previews = linked.size ? delegationReports(branch, linked) : undefined;
     const delegations = groups.filter(([child]) => linked.has(child.id)).map(([child, ...descendants]) => {
       const { id, status, transcript, sessionId } = child;
-      return { id, status, preview: previews?.get(id), transcript: transcript && {
+      return { id, status, ...(child.rosterStatus && { rosterStatus: child.rosterStatus }), preview: previews?.get(id), transcript: transcript && {
         key: transcript.key, sessionId, revision: cursorHash(`${transcript.revision}:${rollupRevision(descendants, status)}`),
       } };
     });

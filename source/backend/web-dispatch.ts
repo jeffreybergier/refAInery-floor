@@ -16,7 +16,8 @@ import { prepareHostPi, type HostPi, type InstalledPi } from "./host-models.ts";
 import { setTimeout as delay } from 'node:timers/promises';
 import { listProfileSkills, skillFlags } from "./pi-skills.ts";
 import { SessionReadState } from "./session-read-state.ts";
-import { AgentWorkflow, coordinatorShutdown, replyCheckpoint, steeringLimit, type SteeringKind, type WorkflowCheckpoint } from "./agent-workflow.ts";
+import type { ReaderWorkflow } from './session-rollup.ts';
+import { AgentWorkflow, coordinatorShutdown, replyCheckpoint, rosterStatus, steeringLimit, type SteeringKind, type WorkflowCheckpoint } from "./agent-workflow.ts";
 import type { ManagedSession } from '../pi-session-marker.ts';
 // @relation(RF-SW-FLOOR-177, RF-SW-FLOOR-178, scope=range_start, role=Implementation)
 import { budgetCheckIntervalMs, budgetElapsedMs, budgetWarningMs, defaultTimeBound, timeBounds, type TimeBound } from "./time-bound.ts";
@@ -145,11 +146,18 @@ export class RequestDispatcher implements WebDispatch {
   }
   // @relation(RF-SW-FLOOR-103, scope=range_end)
 
-  private readerWorkflow(checkpoint: WorkflowCheckpoint) {
+  private readerWorkflow(checkpoint: ReaderWorkflow) {
     // Execution-only state is not part of the reader projection.
     delete checkpoint.recovery;
     delete checkpoint.steering;
-    for (const agent of checkpoint.agents ?? []) delete agent.sessionFile;
+    // Include the roster in the reader revision, never in the durable checkpoint.
+    const executing = checkpoint.status === 'running' ? this.runtime?.scheduler.executingAgents(checkpoint.requestId) : undefined;
+    for (const agent of checkpoint.agents ?? []) {
+      delete agent.sessionFile;
+      if (!agent.parentId) continue;
+      const retired = checkpoint.status !== 'running' && !['completed', 'skipped'].includes(agent.status);
+      (checkpoint.roster ??= {})[agent.id] = retired ? 'interrupted' : rosterStatus(agent, executing);
+    }
     return checkpoint;
   }
   // @relation(RF-SW-FLOOR-137, scope=range_end)

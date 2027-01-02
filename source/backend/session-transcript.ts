@@ -217,13 +217,14 @@ function activitySummary(children: Map<string, number>, outcomes: ReadonlyMap<st
     const status = outcomes.get(id);
     if (!status) continue;
     const label = status === 'complete' ? 'Completed' : status === 'failed' ? 'Failed' :
-      status === 'blocked' ? 'Blocked' : status === 'skipped' ? 'Skipped' :
+      status === 'blocked' ? 'Blocked' : status === 'skipped' || status === 'cancelled' ? 'Cancelled' :
       status === 'interrupted' || status === 'timed_out' ? 'Interrupted' :
-      ['staged', 'ready', 'running', 'waiting', 'queued'].includes(status) ? 'Active' : undefined;
+      status === 'running' ? 'Running' : status === 'waiting' ? 'Waiting' :
+      ['staged', 'ready', 'queued'].includes(status) ? 'Queued' : undefined;
     if (label) counts.set(label, (counts.get(label) ?? 0) + 1);
   }
   const labels = [`${children.size} Delegated`];
-  for (const label of ['Completed', 'Failed', 'Blocked', 'Interrupted', 'Skipped', 'Active']) {
+  for (const label of ['Completed', 'Failed', 'Blocked', 'Interrupted', 'Cancelled', 'Queued', 'Running', 'Waiting']) {
     if (counts.has(label)) labels.push(`${counts.get(label)} ${label}`);
   }
   const lines = [];

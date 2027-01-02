@@ -567,6 +567,39 @@ test('the workflow checkpoint keeps execution state out of the reader projection
   assert.equal(dispatcher.workflow('run-missing'), undefined);
 });
 
+test('session rows and delegation links share live roster labels without replacing outcomes', async t => {
+  const { managedRunViews, workflowTree, rollupRevision } = await import('../source/backend/session-rollup.ts');
+  const { db, scheduler, dispatcher } = await liveCoordinator(t);
+  const { request } = db.submit({ prompt: 'Roster', rootAgent: 'orchestrator', source: 'web' });
+  assert(db.claim(request.id));
+  const requestId = request.id, runId = 'run-roster';
+  const agents = ['running', 'running', 'skipped', 'completed'].map((status, i) => ({
+    id: `agent-00${i+1}`, parentId: i ? 'agent-001' : null, sessionId: `s${i}`, status,
+    ...(i === 3 && { result: { status: 'failed', report: 'failed check' } }),
+  }));
+  const receipts = Object.fromEntries(agents.slice(1).map(a => [`s0:${a.id}`, { action: 'spawn_agent', result: { agentID: a.id } }]));
+  db.checkpoint({ runId, requestId, agents, receipts, objective: 'Roster', status: 'running' }, true);
+  const rows = agents.map(a => ({ key: a.id, managed: { runId, requestId, agentId: a.id, sessionId: a.sessionId } }));
+  const read = expected => {
+    const { workflows } = dispatcher.sessionContext(new Set([requestId]), new Set([runId]));
+    const views = managedRunViews(rows, id => workflows.get(id));
+    const tree = workflowTree(dispatcher.workflow(runId), rows)(rows[0].managed);
+    const labels = [expected, 'cancelled', 'completed'];
+    assert.deepEqual(tree.delegations.map(d => d.rosterStatus), labels);
+    assert.deepEqual(rows.slice(1).map(r => views.get(r.key).rosterStatus), labels);
+    assert.equal(views.get('agent-004').status, 'failed');
+    assert.equal(views.get('agent-001').rosterStatus, undefined);
+    return rollupRevision(tree.delegations);
+  };
+  const before = read('queued');
+  const slot = scheduler.session({ requestId, agentId: 'agent-002', provider: 'acme', model: 'opus', priority: 'agent' });
+  await slot.acquire();
+  assert.notEqual(read('running'), before);
+  slot.close();
+  assert.equal(read('queued'), before);
+  assert.equal(db.workflow(runId).roster, undefined);
+});
+
 // @relation(RF-SWT-FLOOR-106, scope=range_start, role=Test)
 test('a surface without a live runtime withholds every capability and every secret', async t => {
   const { RequestDispatcher } = await import('../source/backend/web-dispatch.ts');
