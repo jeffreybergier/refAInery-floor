@@ -7,6 +7,7 @@ import { parse, stringify } from 'yaml';
 import { tmpdir } from 'node:os';
 import { loadAgentConfiguration } from '../source/backend/agent-config.ts';
 import { CoordinatorState } from '../source/backend/coordinator-state.ts';
+import { ProviderScheduler } from '../source/backend/scheduler.ts';
 import { AgentWorkflow } from '../source/backend/agent-workflow.ts';
 
 const json = (path, value) => writeFile(path, JSON.stringify(value));
@@ -260,7 +261,7 @@ test('every child report is delivered as it arrives, coalesced in spawn order, w
   // The roster is the caller's own children in spawn order, none reported yet.
   const roster = await flow.action('agent-001', 'session-root', 'roster', 'list_agents', {});
   assert.deepEqual(roster.map(child => [child.instanceId, child.agent, child.title, child.status, child.reported]),
-    [[first.agentID, 'implementer', 'First', 'staged', false], [second.agentID, 'tester', 'Second', 'staged', false]]);
+    [[first.agentID, 'implementer', 'First', 'queued', false], [second.agentID, 'tester', 'Second', 'queued', false]]);
   assert.equal(roster[1].budgetRemainingMs, null, 'a branch clock starts only at admission');
   assert.match(roster[0].objective, /Assignment for implementer/);
   const settleMessage = (callId, details) => [{ role: 'toolResult', toolCallId: callId, toolName: 'spawn_agent', details }];
@@ -281,7 +282,7 @@ test('every child report is delivered as it arrives, coalesced in spawn order, w
   // The woken parent sees its delivered report marked and the sibling still owed.
   const woke = await flow.action('agent-001', 'session-root', 'roster2', 'list_agents', {});
   assert.deepEqual(woke.map(child => [child.instanceId, child.status, child.reported]),
-    [[first.agentID, 'completed', true], [second.agentID, 'ready', false]]);
+    [[first.agentID, 'completed', true], [second.agentID, 'queued', false]]);
   // A second spawn round keeps the outstanding report queued and appends the new child.
   const third = await flow.action('agent-001', 'session-root', 'sc', 'spawn_agent',
     { ...spawn('coordinator', 'tester').arguments, title: 'Third' });
@@ -324,6 +325,36 @@ test('every child report is delivered as it arrives, coalesced in spawn order, w
 });
 
 // @relation(RF-SWT-FLOOR-163, scope=line, role=Test)
+test('list_agents distinguishes recovery queues from held seats without changing checkpoints', async t => {
+  const { config } = await setup(t);
+  const value = await loadAgentConfiguration(config), db = CoordinatorState.memory();
+  t.after(() => db.close());
+  const { request } = db.submit({ prompt: 'Test', rootAgent: 'coordinator', source: 'test' });
+  db.claim(request.id);
+  const original = new AgentWorkflow(db, request, value);
+  original.startSession('agent-001', 'session-root');
+  const saved = structuredClone(original.state);
+  for (const status of ['running', 'waiting', 'skipped', 'interrupted']) {
+    saved.agents.push({ ...saved.agents[0], id: `agent-00${saved.agents.length + 1}`, parentId: 'agent-001', status });
+  }
+  const scheduler = new ProviderScheduler({ local: 1 });
+  const flow = new AgentWorkflow(db, request, value, undefined, saved, scheduler);
+  const identity = { provider: 'local', model: 'test', priority: 'agent', agentId: 'agent-002' };
+  const other = scheduler.session({ ...identity, requestId: 'different-job' });
+  await other.acquire();
+  const slot = scheduler.session({ ...identity, requestId: request.id });
+  const admission = slot.acquire();
+  const statuses = async () => (await flow.action('agent-001', 'session-root', 'read', 'list_agents', {})).map(a => a.status);
+  assert.deepEqual(await statuses(), ['queued', 'waiting', 'cancelled', 'interrupted']);
+  other.close();
+  await admission;
+  assert.equal((await statuses())[0], 'running');
+  slot.close();
+  assert.equal((await statuses())[0], 'queued');
+  assert.deepEqual(saved.agents.slice(1).map(a => a.status), ['running', 'waiting', 'skipped', 'interrupted']);
+});
+
+// @relation(RF-SWT-FLOOR-163, scope=line, role=Test)
 test('list_agents is caller-scoped, argument-free, and holds no seat or report of its own', async t => {
   const { config } = await setup(t);
   const value = await loadAgentConfiguration(config), db = CoordinatorState.memory();
@@ -344,7 +375,7 @@ test('list_agents is caller-scoped, argument-free, and holds no seat or report o
   const read = await flow.action('agent-001', 'session-root', 'rr', 'list_agents', {});
   assert.deepEqual(read, await flow.action('agent-001', 'session-root', 'rr', 'list_agents', {}));
   assert.equal(flow.state.receipts['session-root:rr'], undefined);
-  assert.deepEqual(read.map(entry => [entry.instanceId, entry.status]), [[child.agentID, 'staged']]);
+  assert.deepEqual(read.map(entry => [entry.instanceId, entry.status]), [[child.agentID, 'queued']]);
   flow.settle('agent-001', [{ role: 'toolResult', toolCallId: 'spawn', toolName: 'spawn_agent', details: child }]);
   // A grandchild belongs to its own parent and never appears in the root roster.
   flow.startSession(child.agentID, 'session-child');

@@ -73,7 +73,7 @@ export async function runAgentTree({ db, request, signal, ...options }: RunOptio
       if (level !== undefined) definition.thinkingLevel = level;
     }
     // @relation(RF-SW-FLOOR-183, scope=range_end)
-    const workflow = flow = new AgentWorkflow(db, request, config, cwd, options.checkpoint);
+    const workflow = flow = new AgentWorkflow(db, request, config, cwd, options.checkpoint, options.execution.scheduler);
     const rootId = workflow.rootId;
     // @relation(RF-SW-FLOOR-041, scope=line, role=Implementation)
     const host = new HostAdapter(options.pi, workflow, cwd, options.execution, options.models, options.checkBudget);

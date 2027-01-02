@@ -54,6 +54,13 @@ export class ProviderScheduler {
     this.stopped = true;
     for (const pool of this.pools.values()) for (const slot of pool.sessions) slot.cancelWait();
   }
+  executingAgents(requestId: string) {
+    const ids = new Set<string>();
+    for (const pool of this.pools.values()) for (const slot of pool.sessions) {
+      if (slot.held && slot.identity.requestId === requestId) ids.add(slot.identity.agentId);
+    }
+    return ids;
+  }
   snapshot() {
     return [...this.pools].map(([provider, pool]) => ({ provider,
       allowedSimultaneousSessions: pool.limit,

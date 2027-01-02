@@ -4,6 +4,8 @@ Only the root owns a persistent goal. FLOOR adds a non-interactive notice to Pi.
 
 `spawn_agent({agent_type, task_name, message})` describes the caller's allowed roles in its schema. Each message starts an independent Pi conversation in the shared workspace. After the whole spawn round settles, the parent releases its seat. With `wait_agent` granted, parent and children queue independently. Without that grant the parent keeps the older automatic wait. `list_agents({})` shows direct children. Ready reports arrive as structured `agent_returned` evidence in spawn order, on admission or between tool rounds.
 
+`list_agents` reports `queued` until a child can execute, including staged spawns and recovered sessions waiting for capacity. Only a running child holding a provider slot shows `running`. A child waiting for its own reports shows `waiting`. Terminal states are `completed` (check the report for the outcome), `interrupted` (partial work may exist), and `cancelled` (never started). `reported` tracks delivery separately. These labels are a live view, not changes to saved checkpoints or spawn receipts.
+
 `wait_agent({})` is optional. Called alone with outstanding children, it parks the parent until at least one report is available. Waiting uses no provider slot. If a parent keeps polling while its own child is queued in the same full pool, FLOOR parks it at a completed tool boundary. It never interrupts an active inference or tool to free a slot.
 
 Root work retains its intake priority. Spawned agents use an internal `agent` tier below `background`, FIFO among equals. Priority only orders runnable work; a waiting parent re-enters the queue on notification. No slots are reserved. Unrelated higher-priority requests can still delay workers.

@@ -1,3 +1,4 @@
+import type { ProviderScheduler } from './scheduler.ts';
 import { createHash } from "node:crypto";
 import { identity, localIdentity, requireText } from "./storage.ts";
 // @relation(RF-SW-FLOOR-178, scope=line, role=Implementation)
@@ -114,9 +115,11 @@ export class AgentWorkflow {
   readonly state: WorkflowCheckpoint;
   readonly configuration: AgentConfiguration;
   private db: CoordinatorState;
+  private readonly scheduler: ProviderScheduler | undefined;
 
   constructor(db: CoordinatorState, request: RequestRecord, configuration: AgentConfiguration, cwd?: string,
-    checkpoint?: WorkflowCheckpoint) {
+    checkpoint?: WorkflowCheckpoint, scheduler?: ProviderScheduler) {
+    this.scheduler = scheduler;
     this.db = db; this.configuration = configuration;
     if (checkpoint) {
       this.state = checkpoint;
@@ -559,8 +562,16 @@ export class AgentWorkflow {
    * that child's report left the delivery queue for this caller. */
   roster(id: string, at = Date.now()) {
     const outstanding = new Set(this.instance(id).waitingFor ?? []);
+    // A recovered session keeps its durable running state while waiting for admission.
+    const executing = this.scheduler?.executingAgents(this.state.requestId);
+    const status = (child: AgentInstance) => {
+      if (child.status === 'skipped') return 'cancelled';
+      if (child.status === 'staged' || child.status === 'ready' ||
+          (child.status === 'running' && !executing?.has(child.id))) return 'queued';
+      return child.status;
+    };
     return this.state.agents.filter(child => child.parentId === id).map(child => ({
-      instanceId: child.id, agent: child.agent, title: child.title, status: child.status,
+      instanceId: child.id, agent: child.agent, title: child.title, status: status(child),
       reported: !outstanding.has(child.id) && ["completed", "skipped"].includes(child.status),
       budgetRemainingMs: child.budget?.limitAt === undefined ? null : this.branchRemaining(child.id, at),
       objective: child.assignment,

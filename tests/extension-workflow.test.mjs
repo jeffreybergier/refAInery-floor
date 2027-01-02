@@ -23,7 +23,15 @@ test('agents expose only configured workflow tools and delegation choices', () =
     const spawn = tools.find(t => t.name === 'spawn_agent');
     if (spawn) assert.deepEqual(spawn.parameters.properties.agent_type.anyOf.map(item => item.const), ['implementer', 'tester']);
     assert.ok(tools.every(t => t.executionMode === 'sequential'));
-    for (const tool of tools) assert.equal(tool.description, descriptions[tool.name]);
+    for (const tool of tools) {
+      if (tool.name !== 'list_agents') assert.equal(tool.description, descriptions[tool.name]);
+      else {
+        assert.ok(tool.description.startsWith(descriptions.list_agents));
+        for (const status of ['queued', 'running', 'waiting', 'completed', 'interrupted', 'cancelled']) {
+          assert.ok(tool.description.includes(`${status}:`), status);
+        }
+      }
+    }
   }
 });
 
