@@ -28,7 +28,7 @@ test('authored projection preserves saved goal, follow-up, steering, delegation,
       id: 'delegate', arguments: { message: report, agent_type: 'reader' } }] } }),
     entry('message', 'receipt', 'delegate', { message: { role: 'toolResult', toolName: 'spawn_agent', toolCallId: 'delegate',
       details: { status: 'staged', title: 'Read', agentID: 'agent-002' } } }),
-    entry('custom_message', 'return', 'receipt', { customType: 'refainery-child-result', details: {
+    entry('custom_message', 'return', 'receipt', { customType: 'refainery-child-result', content: 'RAW DELIVERY', details: {
       source: 'harness-event', event: 'agent_returned', result: { event: 'agent_returned', children: [
         { agentInstanceId: 'agent-002', agent: 'reader', title: 'Read', status: 'failed', report },
       ] },
@@ -44,7 +44,18 @@ test('authored projection preserves saved goal, follow-up, steering, delegation,
   assert.equal(cards[4].returnedBy, 'agent-002');
   assert.equal(cards[4].actor, 'agent');
   assert.equal(cards[2].actor, 'user');
-  assert.equal(cards[3].actor, 'harness');
+  assert.equal(cards[3].actor, 'agent');
+  const activity = project(saved);
+  assert.ok(!activity.some(c => c.title === 'Harness message' || c.context === 'spawn_agent'));
+  assert.equal(project(saved, {}, { agentId: 'agent-002' })[0].actor, 'agent');
+  const restarted = structuredClone(saved);
+  restarted[5].details.harnessPrompt = 'Restart guidance';
+  for (const tier of [2, 3, 4]) {
+    const notices = project(restarted, { tier }).filter(c => c.title === 'Harness message');
+    assert.deepEqual(notices.flatMap(bodies), ['Restart guidance']);
+  }
+  const notice = entry('custom_message', 'notice', null, { customType: 'restart', content: 'Restart guidance' });
+  assert.deepEqual(project([notice]).flatMap(bodies), ['Restart guidance']);
   assert.deepEqual(bodies(project(saved).at(-1)), [summary]);
   assert.deepEqual(project(saved, { tier: 1, errors: false }).flatMap(bodies), [goal, report, report]);
   assert.deepEqual(saved, original);

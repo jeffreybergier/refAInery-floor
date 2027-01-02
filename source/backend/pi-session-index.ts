@@ -652,7 +652,8 @@ export class PiSessionIndex {
       return typeof data?.operationId === 'string' ? [{line,operationId:data.operationId,kind:data.kind}] : [];
     }) : [];
     const scope = cursorHash(JSON.stringify([key, tip, filters.tier, filters.order, filters.errors, filters.usage, goal,
-      ...(filters.documents ? ['doc-v1'] : filters.plainText ? ['text'] : [])]));
+      // Rebase older managed document caches containing raw delivery envelopes.
+      ...(filters.documents ? [summary.managed ? 'doc-v1-delegations' : 'doc-v1'] : filters.plainText ? ['text'] : [])]));
     let cursor = `${complete.length}.${selected?.line ?? 0}.${fingerprint}.${scope}`;
     let delta;
     let deltaMore = false;

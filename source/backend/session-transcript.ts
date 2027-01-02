@@ -202,10 +202,14 @@ export function stagedSpawn(message: Entry) {
       saved?.status === "staged" && agentId?.trim() && title?.trim()) return { agentId, title };
 }
 
+class WorkflowReceipts extends Map<number, Card> {
+  readonly delegated = new Set<string>();
+}
+
 // Project successful workflow receipts, not attempted, rejected or off-branch tool calls.
 export function workflowReceipts(branch: SessionRecord[], managed: ManagedSession | null,
   delegations?: ReadonlyMap<string, string>) {
-  const receipts = new Map<number, Card>();
+  const receipts = new WorkflowReceipts();
   if (!managed) return receipts;
   let answering: string | undefined;
   let childAnswer: number | undefined;
@@ -251,6 +255,7 @@ export function workflowReceipts(branch: SessionRecord[], managed: ManagedSessio
       if (!spawn || !goal?.trim() || !kind?.trim()) continue;
       const { agentId, title } = spawn;
       const delegationId = delegations?.get(message.toolCallId) === agentId ? agentId : undefined;
+      receipts.delegated.add(message.toolCallId);
       receipts.set(line, { kind: "spawn", title: "Agent spawned", context: `${title} · ${kind}`, body: [md(goal)], delegationId });
     }
   }
@@ -340,7 +345,7 @@ export function terminalResponseStop(branch: readonly SessionRecord[]) {
 // @relation(RF-SW-NOC-028, scope=range_end)
 
 // @relation(RF-SW-FLOOR-023, scope=range_start, role=Implementation)
-function* assistant(message: Entry, { tier, errors, documents }: TranscriptFilters): Generator<Card> {
+function* assistant(message: Entry, { tier, errors, documents }: TranscriptFilters, delegated?: ReadonlySet<string>): Generator<Card> {
   const model = modelLabel(message.provider, message.model);
   const answer = (body: Piece[]): Card => ({ kind: "answer", title: "Agent reply", context: model, body });
   if (tier >= 2 && typeof message.content === "string" && message.content.trim()) yield answer([md(message.content)]);
@@ -354,6 +359,7 @@ function* assistant(message: Entry, { tier, errors, documents }: TranscriptFilte
         const body = block.redacted ? [plain("Thinking was redacted by the provider.")] : text?.trim() ? [md(text)] : [];
         if (body.length) card = { kind: "thinking", title: "Thinking", context: model, body };
       } else if (block?.type === "toolCall" && tier >= 3) {
+        if (block.name === 'spawn_agent' && typeof block.id === 'string' && delegated?.has(block.id)) continue;
         card = { kind: "call", title: "Tool call", context: string(block.name), body: json(block.arguments) };
       } else {
         const body = visibleBlock(block, true);
@@ -394,7 +400,7 @@ function harnessErrors(details: Entry | null, showResult: boolean): Piece[] {
 }
 
 // @relation(RF-SW-FLOOR-023, scope=range_start, role=Implementation)
-function* cards(record: SessionRecord, filters: TranscriptFilters, goal: number | undefined, managed: boolean, receipt?: Card): Generator<Card> {
+function* cards(record: SessionRecord, filters: TranscriptFilters, goal: number | undefined, managed: boolean, receipt?: Card, delegated?: ReadonlySet<string>): Generator<Card> {
   const { entry, line } = record, { tier, errors } = filters;
   const message = entry.type === "message" ? object(entry.message) : null;
   if (message?.role === "user") {
@@ -406,14 +412,14 @@ function* cards(record: SessionRecord, filters: TranscriptFilters, goal: number 
   }
   if (receipt) yield receipt;
   if (message?.role === 'assistant') {
-    for (const card of assistant(message, filters)) if (!receipt || card.kind !== 'answer') yield card;
+    for (const card of assistant(message, filters, delegated)) if (!receipt || card.kind !== 'answer') yield card;
     return;
   }
   if (message?.role === "toolResult") {
     if (tier < 3 && !errors) return;
     const context = string(message.toolName);
     const failed = message.isError === true;
-    if (failed || tier >= 3) {
+    if (failed || (tier >= 3 && !(filters.documents && receipt?.kind === 'spawn'))) {
       const body = visibleContent(message.content, false);
       yield { kind: "result", title: failed ? "Tool failed" : "Tool result", context, failed,
         body: body.length ? body : json(message.details) };
@@ -447,8 +453,11 @@ function* cards(record: SessionRecord, filters: TranscriptFilters, goal: number 
     }
     const lifecycle = object(details?.lifecycle) ?? details;
     const harnessPrompt = managed && lifecycle?.source === "harness-event" ? string(lifecycle.harnessPrompt) : undefined;
-    if (tier >= 3 || (tier >= 2 && harnessPrompt)) yield { kind: "activity", actor: 'harness', title: "Harness message", context,
-      body: visibleContent(tier >= 3 ? custom.content : harnessPrompt, true) };
+    // The child-result content is a transport copy, not a new authored message.
+    const delivery = managed && filters.documents && context === 'refainery-child-result';
+    const raw = tier >= 3 && !delivery;
+    if (raw || (tier >= 2 && harnessPrompt?.trim())) yield { kind: "activity", actor: 'harness', title: "Harness message", context,
+      body: visibleContent(raw ? custom.content : harnessPrompt, true) };
     if (tier >= 3 || errors) {
       const body = harnessErrors(details, !results.length);
       if (body.length) yield { kind: "error", title: "Harness failure", context, failed: true, body };
@@ -519,7 +528,8 @@ function scopedCards(record: SessionRecord, managed: ManagedSession | null, goal
   filters: TranscriptFilters, receipts: ReadonlyMap<number, Card>, miss?: CacheMissView) {
   // List and continuation must use the same gates and the same within-line order.
   // @relation(RF-SW-FLOOR-042, scope=line, role=Implementation)
-  const scoped = [...cards(record, filters, goal, managed !== null, receipts.get(record.line))];
+  const delegated = filters.documents && receipts instanceof WorkflowReceipts ? receipts.delegated : undefined;
+  const scoped = [...cards(record, filters, goal, managed !== null, receipts.get(record.line), delegated)];
   // @relation(RF-SW-FLOOR-024, scope=range_start, role=Implementation)
   const usage = usageCard(record, filters, miss);
   if (usage) {
@@ -534,7 +544,7 @@ function scopedCards(record: SessionRecord, managed: ManagedSession | null, goal
       const index = parts.get(card.kind) ?? 0;
       parts.set(card.kind, index + 1);
       card.partKey = `${card.kind}:${index}`;
-      card.actor ??= card.kind === 'spawn' ? 'harness' :
+      card.actor ??= card.kind === 'goal' && managed.agentId !== 'agent-001' ? 'agent' :
         ['goal', 'prompt', 'steering'].includes(card.kind) ? 'user' : 'agent';
       if (card.kind === 'thinking') {
         const count = card.body.reduce((n, p) => n + (p.format === 'markdown' ? p.text.length : 0), 0);
