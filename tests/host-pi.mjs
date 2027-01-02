@@ -496,6 +496,9 @@ test('per-agent steering reaches only the addressed running child, not the queue
   const card = detail.entries.find(e => e.kind === 'steering' && e.actor === 'user');
   assert.deepEqual(detail.confirmations, [{line:card.line, requestId:accepted.requestId, operationId:'change',
     multiple:false, targets:[{id:'agent-002',title:'First branch'}]}]);
+  const goal = await desk.web.get(`/api/pi-sessions/${child.key}?tier=1&format=doc-v1`).then(r => r.json());
+  assert.equal(goal.entries.find(e => e.kind === 'steering').line, card.line);
+  assert.deepEqual(goal.confirmations, detail.confirmations);
   assert.equal(f.calls.length, 8);
   assert.deepEqual(f.fixtureErrors, []);
   // A finished request steers nothing again, for any agent.

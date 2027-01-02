@@ -649,7 +649,8 @@ export class PiSessionIndex {
     const seenLine = Number(seenRow), length = Number(size);
     const anchored = seenLine && length <= complete.length && branch.some(r => r.line === seenLine) &&
       hash === (length === complete.length ? fingerprint : cursorHash(complete.slice(0,length)));
-    const steering = includeResponseStop && summary.managed && filters.tier >= 2 ? branch.flatMap(({line,entry}) => {
+    // Managed Goal documents include operator steering, just like Chat.
+    const steering = includeResponseStop && summary.managed && (filters.documents || filters.tier >= 2) ? branch.flatMap(({line,entry}) => {
       const data = entry.type === 'custom' && entry.customType === 'refainery-steering' ? object(entry.data) : undefined;
       return typeof data?.operationId === 'string' ? [{line,operationId:data.operationId,kind:data.kind}] : [];
     }) : [];
